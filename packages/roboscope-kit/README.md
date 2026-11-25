@@ -206,6 +206,7 @@ seeds, initial states and instructions, and refuses more than the full evaluatio
 | --- | --- |
 | CALVIN | the first `N` sequences |
 | SimplerEnv | at most `N` episodes of every variant |
+| BEHAVIOR (candidate) | SDK-native adapter and a worker that runs the pinned BEHAVIOR Challenge evaluator for one instance per process | Isaac Sim 5.1, BEHAVIOR-1K v3.9.3-post1 (OmniGibson, BDDL), and the pinned 2026 challenge assets and task instances |
 | ManiSkill, RoboCasa365 | `N` is a multiple of 10 and of 5 |
 | LIBERO-Plus | 1 only, the full evaluation |
 | All others | `N` episodes of every selected task |
@@ -497,6 +498,11 @@ The exact contracts are in the protocol documents:
   the Google Robot visual-matching and variant-aggregation suites and the WidowX visual-matching suite, kept
   separate; the frozen pose sweeps, episode loop, termination, aggregation, the native comparison, and the
   baseline.
+- [BEHAVIOR](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/BEHAVIOR_EVALUATION_PROTOCOL.md):
+  the 2026 BEHAVIOR Challenge public-test profile (100 tasks, not all of BEHAVIOR-1K) with the full-resolution
+  RGB-D `challenge_2026` and the 224x224 RGB `challenge_2026_rgb224` suites: licence gates, pinned stack,
+  instances, observation and whole-body action contract, Q score and success aggregation, and the native
+  comparison. Integration candidate: not yet accepted.
 - [RoboDojo](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md):
   environment build, suites, observation and action layouts, step observation updates, and experimental
   runtime switches.
