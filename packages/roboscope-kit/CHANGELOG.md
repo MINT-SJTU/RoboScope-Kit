@@ -40,6 +40,11 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   one instance) and filled the disk over a full run.
 - The BEHAVIOR worker records the time spent building observations, and the GR00T example logs per episode
   its request packing, server round trips and the server's inference time.
+- Merging BEHAVIOR shard results recomputes each task's mean Q from the summed scores (it kept the first
+  shard's value) and adds the overall mean Q, mean success rate, metric and formal flag of an unsharded
+  run; an episode reported by two shards is rejected.
+- The GR00T and BEHAVIOR2026VLA examples replace an episode that never ended (its worker died) when the
+  next episode resets on the same replica, instead of failing the replica.
 
 ## 0.12.0rc1 - 2026-12-01
 
