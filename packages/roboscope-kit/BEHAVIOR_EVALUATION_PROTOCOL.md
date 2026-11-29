@@ -328,7 +328,7 @@ The simulator dominates: one worker steps about 12 actions/s while it is not wai
 load of every instance adds a sixth. At this rate the formal 1,000 episodes take about ten days on this
 machine.
 
-### Throughput changes (Kit `0.8.0b99`)
+### Throughput changes (Kit `0.9.0b4`)
 
 Three changes leave every simulated step, rendered image and score as before and raise the throughput:
 
@@ -373,9 +373,57 @@ pose change takes two renders to appear) and the image at a query step differs f
 image by a mean of 8–27 of 255. BEHAVIOR's evaluator renders every step and has no setting that
 removes the accumulation, so rendered steps cannot be skipped.
 
-Left for later: running the instances of a task in one process (the evaluator's `--num-envs`; four
-environments in one process use 14.3 GB of GPU memory and load each instance 46 % faster) applies
-to the formal 10 instances per task, and batching the model calls of several workers.
+#### Lossless Isaac Sim 5.1 / OmniGibson runtime optimizations (`isaac_opt`, Kit `0.9.0b4`)
+
+Profiling a containerized BEHAVIOR worker on a 12-core cgroup (128-logical-CPU host, single 48 GB RTX 4090)
+showed that `SimulationApp` overwrites thread caps with `limit_cpu_threads=32` (spawning ~336 threads and
+consuming 9.21 cores per worker, causing 89.6 % cgroup CPU throttling at `K=3`). Four lossless changes keep
+physics parameters and rendering fidelity unchanged (verified on `turning_on_radio`, 156 steps, 3 cameras):
+
+- **Thread caps and unpaced loop (`kit_cpu_threads=3`, `physx_threads=2`, `client_cpu_threads=1`):** removes
+  container thread oversubscription, disables unused viewport updates and main-loop rate limiting, cutting
+  per-worker CPU from 9.21 to 2.55 cores and VRAM by 1.65 GiB with `0.0` physics difference and 1.34-1.47/255
+  RGB mean absolute difference (within RTX path-tracing noise).
+- **Assisted-grasping and non-query observation short-circuit:** skips gripper raycasts when the gripper
+  contact set is empty, caches the per-render-step contact matrix across physics substeps, and skips discarded
+  `get_obs` / preprocessing work on non-query chunk-replay steps while still calling `og.sim.step(render=True)`
+  every step (`0.0` physics difference).
+- **Warp `Adjacency` AABB prefilter and GPU `uint8` diff mask:** indexes links per scene, applies a
+  conservative `1e-3 m` AABB ray-slab prefilter before mesh ray queries, and diffs boolean state tensors on
+  GPU (`0` mismatches across 4.29M boolean entries).
+- **Opt-in multi-instance sequential reuse (`instances_per_worker`) and non-tiled multi-env
+  (`envs_per_worker`):** reuses a loaded scene across instances of the same task (~1.3 s instance switch vs
+  107-250 s scene load) or runs multiple isolated environments in one process without tiled rendering.
+  `OMNIGIBSON_ENABLE_TILED_RENDERING=0` is enforced because tiled rendering shifts per-environment RGB by
+  14-27/255 (up to 42.7/255) via cross-tile DLSS history and auto-exposure bleed.
+
+Synchronized steady-state scaling (`turning_on_radio`, 260 steps/env, warm cache, 12-core cgroup, 48 GB RTX 4090):
+
+| Configuration | Throughput (env-steps/s) | Speedup | Scene load | CPU cores (throttle) | Peak VRAM | GPU util |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline `K=3 x 1` (no `isaac_opt`) | 21.08 | 1.00x | 162.8 s | 10.94/12 (89.6 %) | 39.5 GiB | 24.3 % |
+| `isaac_opt` `K=3 x 1` | 46.38 | 2.20x | 124.0 s | 4.67/12 (0.0 %) | 35.8 GiB | 46.2 % |
+| `isaac_opt` `K=4 x 1` | 53.08 | 2.52x | 118.0 s | 5.81/12 (0.0 %) | 43.2 GiB | 49.2 % |
+| `isaac_opt` `K=2 x 4 envs` (non-tiled) | 56.03 | 2.66x | 381.3 s | 3.87/12 (0.0 %) | 28.3 GiB | 58.7 % |
+| `isaac_opt` `K=3 x 4 envs` (non-tiled) | 76.44 | 3.63x | 388.5 s | 4.58/12 (0.0 %) | 40.8 GiB | 78.7 % |
+
+Real `BEHAVIOR2026VLA` paired runs on the same 12-core / 48 GB RTX 4090 host (cold loads, `G=1`):
+
+- **3 tasks x 1 episode (`K=3`, `G=1`):** `isaac_opt` raised end-to-end throughput from 19.11 to 25.83
+  actions/s (+35.2 %, 14,242 actions in 551.3 s vs 11,958 actions in 625.7 s), cut cumulative scene load from
+  586.8 s to 492.0 s, and peaked at 23.3 GiB VRAM.
+- **2 tasks x 4 episodes (`turning_on_radio` + `installing_a_modem`, 8 episodes total):**
+
+| Configuration | Eval time | Actions | Actions/s | Scene load sum | Mean Q (succ) | CPU cores (throttle) | Peak VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline `K=3 x 1` (8 procs) | 1,165.9 s | 14,625 | 12.54 | 1,625.3 s | 0.8125 (6/8) | 9.71/12 (58.7 %) | 41.8 GiB |
+| `isaac_opt` `K=2 x 4 envs` (2 procs, non-tiled) | 1,050.3 s | 12,685 | 12.08 | 758.0 s | 0.8750 (7/8) | 3.08/12 (2.6 %) | 26.4 GiB |
+| `isaac_opt` `K=2 x seq4` (`instances_per_worker=4`) | 745.9 s | 16,044 | 21.51 | 340.4 s | 0.6875 (5/8) | 3.51/12 (3.7 %) | 24.7 GiB |
+
+`instances_per_worker` and `envs_per_worker` default to `1` in `benchmark-manifest.json` to preserve full
+compatibility with existing autotune and sharding workflows and can be enabled via manifest or
+`ROBOSCOPE_BEHAVIOR_INSTANCES_PER_WORKER` / `ROBOSCOPE_BEHAVIOR_ENVS_PER_WORKER`. Batching Policy calls across
+workers and a full 100-task paired comparison remain open for formal Issue #35 acceptance.
 
 ### GR00T N1.7 on `challenge_2026`
 

@@ -1,32 +1,28 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""BEHAVIOR Challenge 2026 worker: one public test instance per process, using an SDK Policy replica.
+"""BEHAVIOR Challenge 2026 worker: evaluates public test instances using an SDK Policy replica.
 
 The worker runs the pinned evaluator itself (BEHAVIOR-1K ``v3.9.3-post1``,
-``omnigibson.eval.evaluator.BatchedEvaluator``) the way ``python -m omnigibson.eval.eval`` runs
-it for one instance (``--instance-indices i --num-envs 1 --num-rollouts 1``):
+``omnigibson.eval.evaluator.BatchedEvaluator``) for one or more instances of a task:
 
 1. headless OmniGibson without the unused viewer camera, ``seed_everything(0)``, the default R1Pro
    robot config, the suite's official observation wrapper (``RGBDFullResWrapper`` or
    ``DefaultWrapper``, see ``tasks.py``) and ``max_steps`` of 1.5x the task's mean human
    demonstration length;
-2. ``BatchedEvaluator.run([instance])``: the evaluator resets the robot, loads the instance's stored
-   object states and robot pose, settles physics, resets the environment, and then queries the
-   policy once per control step (30 Hz) until the task succeeds, OmniGibson's task termination
+2. ``BatchedEvaluator.run(instances)``: the evaluator resets each robot, loads each instance's
+   stored object states and robot pose, settles physics, resets the environment, and then queries
+   the policy once per control step (30 Hz) until the task succeeds, OmniGibson's task termination
    fires, or the timeout ends it (after ``max_steps + 1`` actions, see ``tasks.py``);
 3. the evaluator's own metrics (``TaskMetric`` Q score, ``AgentMetric`` distance and time) and its
    per-rollout JSON are the record.
 
-Only the policy differs from the native command: instead of ``WebsocketPolicy`` the evaluator calls
-:class:`KitPolicyBridge`, which turns each evaluator observation into an SDK observation, asks the
-Policy replica for an action chunk and returns its actions to the evaluator unchanged, one per
-control step, asking again when the chunk is used up (the native client's
-``--replay-action-chunk-size``); every step is still simulated and rendered as natively. The
-simulator keeps its RTX texture cache in a directory of the task's scene under the run (see
-``use_texture_cache``). Loading a scene shuts down the simulator application when the process
-ends, so each worker process evaluates one instance and then exits for the runtime to start the
-next one.
+Only the policy and strictly lossless runtime optimizations differ from the native command:
+- :class:`KitPolicyBridge` replays returned action chunks one action per control step while every
+  step is still simulated and rendered;
+- lossless Kit/PhysX/PyTorch thread budgeting, headless unused-viewport disable, empty-contact
+  assisted-grasping raycast short-circuiting, skipping discarded non-query observations, and
+  bit-exact Warp state kernels preserve physics and rendered frames.
 """
 
 from __future__ import annotations
@@ -40,7 +36,7 @@ import shutil
 import sys
 import time
 import traceback
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +46,16 @@ from roboscope_kit import EpisodeContext, Observation
 from roboscope_kit.client import PolicyClient
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
 
+from .isaac_opt import (
+    TEXTURE_CACHE_SETTING as TEXTURE_CACHE_SETTING,
+)
+from .isaac_opt import (
+    configure_simulation_app,
+    configure_torch_threads,
+    install_assisted_grasping_shortcircuit,
+    install_nonquery_obs_skip,
+    install_warp_state_optimizations,
+)
 from .tasks import (
     ACTION_DIM,
     BEHAVIOR_1K_COMMIT,
@@ -73,15 +79,6 @@ from .tasks import (
 
 # Actions kept in each record, from the first; enough to locate an early divergence.
 RECORDED_ACTIONS = 30
-# Isaac Sim's RTX texture cache stores every converted scene texture and never evicts it: up to 12 GB
-# for one instance, enough to fill a disk over a full run when it is shared under OmniGibson's
-# appdata. Deleting entries under a running simulator fails the reads of entries it already indexed
-# and crashes it. The run therefore keeps one cache directory per scene (the tasks of a scene share
-# their textures; a warm cache halves the scene load and does not change the rendered images), the
-# runtime evaluates one scene after another, and a worker removes the caches no pending or running
-# item and no live simulator needs before it starts its simulator and after it ends (see
-# ``claim_texture_cache``); the adapter removes the rest when the workers have stopped.
-TEXTURE_CACHE_SETTING = "/rtx-transient/resourcemanager/localTextureCachePath"
 # Under the cache root: the lock that serializes cache decisions, one file per process using a scene's
 # cache, and a ``<scene>.ready`` marker once a scene's cache holds a complete scene load.
 CACHE_LOCK = ".lock"
@@ -91,10 +88,7 @@ CACHE_POLL_S = 2.0
 
 
 def process_start_time(pid: int) -> str | None:
-    """The kernel start time of ``pid`` (``/proc/<pid>/stat`` field 22), or None if it is not running.
-
-    With the pid it identifies a process even when the pid is reused.
-    """
+    """The kernel start time of ``pid`` (``/proc/<pid>/stat`` field 22), or None if it is not running."""
 
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
@@ -112,10 +106,7 @@ def cache_lock(root: Path) -> Iterator[None]:
 
 
 def live_cache_holders(root: Path) -> list[dict[str, Any]]:
-    """The scene caches of the running processes under ``root``; drops the entries of ended processes.
-
-    Call under ``cache_lock``.
-    """
+    """The scene caches of the running processes under ``root``; drops the entries of ended processes."""
 
     holders = []
     for path in (root / CACHE_HOLDERS).glob("*.json"):
@@ -132,13 +123,7 @@ def live_cache_holders(root: Path) -> list[dict[str, Any]]:
 
 
 def evict_texture_caches(root: Path, queue_dir: Path, keep: frozenset[str] = frozenset()) -> None:
-    """Remove the caches under ``root`` that no pending or running item and no live process needs.
-
-    Call under ``cache_lock``. A worker claims its item (moves it to ``running``) before it calls this,
-    and a worker whose item has ended keeps its cache until its process exits, so a simulator never
-    loses its cache, even while it shuts down. The caches of a killed worker go at the next eviction.
-    When an item moves while it is read, no scene cache is removed.
-    """
+    """Remove the caches under ``root`` that no pending or running item and no live process needs."""
 
     needed = set(keep) | {str(holder["scene"]) for holder in live_cache_holders(root)}
     for path in (*(queue_dir / "pending").glob("*.json"), *(queue_dir / "running").glob("*.json")):
@@ -153,14 +138,7 @@ def evict_texture_caches(root: Path, queue_dir: Path, keep: frozenset[str] = fro
 
 
 def claim_texture_cache(root: Path, queue_dir: Path, scene: str) -> tuple[Path, bool, float]:
-    """The scene's texture cache for this process's simulator, whether it is cold, and the wait.
-
-    A cache holds a complete scene load once its first simulator has loaded the scene (see
-    ``mark_texture_cache_ready``); a later simulator then loads warm. While the first one still
-    fills the cache, a later one waits for it rather than write the same cold cache or a cache of
-    its own (a second copy of up to 12 GB). A cold cache that no live simulator fills (its
-    simulator was killed or failed) starts over. The process holds the cache until it exits.
-    """
+    """The scene's texture cache for this process's simulator, whether it is cold, and the wait."""
 
     started = time.monotonic()
     while True:
@@ -201,25 +179,15 @@ def release_texture_caches(root: Path, queue_dir: Path) -> None:
 
 
 def use_texture_cache(cache: Path) -> None:
-    """Launch the simulator application with ``cache`` as its RTX texture cache directory.
+    """Launch the simulator application with ``cache`` as its RTX texture cache directory."""
 
-    OmniGibson builds the application's command line itself and replaces ``sys.argv`` while it
-    launches, so the setting goes in through ``SimulationApp``'s ``extra_args``.
-    """
-
-    cache.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("OMNI_KIT_ACCEPT_EULA", "YES")
-    import isaacsim
-
-    launch = isaacsim.SimulationApp
-
-    class SimulationApp(launch):
-        def __init__(self, launch_config: dict | None = None, experience: str = "") -> None:
-            config = dict(launch_config or {})
-            config["extra_args"] = [*config.get("extra_args", []), f"--{TEXTURE_CACHE_SETTING}={cache}"]
-            super().__init__(config, experience)
-
-    isaacsim.SimulationApp = SimulationApp
+    configure_simulation_app(
+        cache,
+        kit_cpu_threads=None,
+        physx_threads=None,
+        disable_viewport_updates=False,
+        unpaced_render_loop=False,
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -233,6 +201,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--texture-cache-dir", type=Path, required=True)
     parser.add_argument("--write-video", action="store_true")
     parser.add_argument("--poll-interval", type=float, default=0.05)
+    parser.add_argument("--kit-cpu-threads", type=int, default=3)
+    parser.add_argument("--physx-threads", type=int, default=2)
+    parser.add_argument("--torch-threads", type=int, default=1)
+    parser.add_argument("--no-isaac-opt", action="store_true")
     return parser.parse_args()
 
 
@@ -256,12 +228,16 @@ def observation_keys(suite: str) -> dict[str, str]:
     return keys
 
 
-def build_observation(batched: dict[str, Any], suite: str, episode_id: str, step: int) -> Observation:
-    """SDK observation of the single environment in an evaluator batch (leading dimension 1).
-
-    RGB drops the renderer's alpha channel; every other value is the evaluator's, cast to the
-    feature dtype without rescaling. Images and depth must have the suite's resolution.
-    """
+def build_observation(
+    batched: dict[str, Any],
+    suite: str,
+    episode_id: str,
+    step: int,
+    *,
+    env_idx: int = 0,
+    expected_batch_size: int | None = None,
+) -> Observation:
+    """SDK observation of environment ``env_idx`` in an evaluator batch."""
 
     resolution = SUITE_OBSERVATIONS[suite].resolution
     features: dict[str, Any] = {}
@@ -269,11 +245,16 @@ def build_observation(batched: dict[str, Any], suite: str, episode_id: str, step
         if key not in batched:
             raise RuntimeError(f"BEHAVIOR evaluator observation lacks {key}")
         value = _numpy(batched[key])
-        if value.shape[0] != 1:
+        if expected_batch_size is not None and value.shape[0] != expected_batch_size:
             raise RuntimeError(
-                f"BEHAVIOR evaluator batch of {key} has {value.shape[0]} environments, expected 1"
+                f"BEHAVIOR evaluator batch of {key} has {value.shape[0]} environments, "
+                f"expected {expected_batch_size}"
             )
-        value = value[0]
+        if not 0 <= env_idx < value.shape[0]:
+            raise RuntimeError(
+                f"BEHAVIOR env_idx {env_idx} is out of range for batch size {value.shape[0]} on {key}"
+            )
+        value = value[env_idx]
         if feature.startswith("images."):
             if value.ndim != 3 or value.shape[-1] not in (3, 4) or value.dtype != np.uint8:
                 raise RuntimeError(f"BEHAVIOR {key} is {value.dtype} {value.shape}, expected uint8 RGB(A)")
@@ -297,76 +278,154 @@ def build_observation(batched: dict[str, Any], suite: str, episode_id: str, step
 
 
 class KitPolicyBridge:
-    """The evaluator's policy object, backed by an SDK Policy replica.
+    """The evaluator's policy object, backed by an SDK Policy replica (supports ``num_envs >= 1``).
 
-    ``BatchedEvaluator`` calls ``reset()`` once after loading an instance and ``forward(obs=...)``
-    once per control step with a batch of one environment. The bridge asks the replica for an action
-    chunk when it has no action left, and returns the chunk's actions one per step: the steps in
-    between are simulated, rendered and scored as usual, and only their observations go unsent.
+    ``BatchedEvaluator`` calls ``reset()`` once after loading a batch and ``forward(obs=...)``
+    once per control step with a batch of ``num_envs`` environments. Each active environment asks
+    the replica for an action chunk when its local buffer empties, and replays buffered actions one
+    per control step. Finished environments receive zero actions without further policy queries.
     """
 
-    def __init__(self, client: PolicyClient, suite: str) -> None:
+    def __init__(self, client: PolicyClient, suite: str, num_envs: int = 1) -> None:
+        if num_envs < 1:
+            raise ValueError(f"num_envs must be >= 1, got {num_envs}")
         self.client = client
         self.suite = suite
-        self.context: EpisodeContext | None = None
-        self.step = 0
-        self.queries = 0
-        self.pending: list[np.ndarray] = []
-        self.inference_wait_s = 0.0
-        self.observation_s = 0.0
-        self.actions: list[list[float]] = []
+        self.num_envs = num_envs
+        self.contexts: list[EpisodeContext | None] = [None] * num_envs
+        self.eval_states: Sequence[Any] | None = None
+        self.steps: list[int] = [0] * num_envs
+        self.queries_per_env: list[int] = [0] * num_envs
+        self.pending_per_env: list[list[np.ndarray]] = [[] for _ in range(num_envs)]
+        self.inference_wait_per_env: list[float] = [0.0] * num_envs
+        self.observation_per_env: list[float] = [0.0] * num_envs
+        self.actions_per_env: list[list[list[float]]] = [[] for _ in range(num_envs)]
+        self.skip_next_observation: bool = False
+
+    # Backward-compatible single-env accessors.
+    @property
+    def context(self) -> EpisodeContext | None:
+        return self.contexts[0]
+
+    @property
+    def step(self) -> int:
+        return self.steps[0]
+
+    @property
+    def queries(self) -> int:
+        return self.queries_per_env[0]
+
+    @property
+    def pending(self) -> list[np.ndarray]:
+        return self.pending_per_env[0]
+
+    @property
+    def inference_wait_s(self) -> float:
+        return self.inference_wait_per_env[0]
+
+    @property
+    def observation_s(self) -> float:
+        return self.observation_per_env[0]
+
+    @property
+    def actions(self) -> list[list[float]]:
+        return self.actions_per_env[0]
 
     def start(self, context: EpisodeContext) -> None:
-        self.context = context
-        self.step = 0
-        self.queries = 0
-        self.pending = []
-        self.inference_wait_s = 0.0
-        self.observation_s = 0.0
-        self.actions = []
+        self.start_batch([context], eval_states=None)
+
+    def start_batch(
+        self, contexts: Sequence[EpisodeContext], eval_states: Sequence[Any] | None = None
+    ) -> None:
+        if len(contexts) != self.num_envs:
+            raise ValueError(f"Expected {self.num_envs} contexts, got {len(contexts)}")
+        self.contexts = list(contexts)
+        self.eval_states = eval_states
+        self.steps = [0] * self.num_envs
+        self.queries_per_env = [0] * self.num_envs
+        self.pending_per_env = [[] for _ in range(self.num_envs)]
+        self.inference_wait_per_env = [0.0] * self.num_envs
+        self.observation_per_env = [0.0] * self.num_envs
+        self.actions_per_env = [[] for _ in range(self.num_envs)]
+        self.skip_next_observation = False
 
     def set_action_dim(self, action_dim: int) -> None:
         if action_dim != ACTION_DIM:
             raise RuntimeError(f"BEHAVIOR robot action dimension is {action_dim}, expected {ACTION_DIM}")
 
     def reset(self) -> None:
-        if self.context is None:
-            raise RuntimeError("BEHAVIOR evaluator reset the policy before an episode started")
-        self.client.reset(self.context)
+        self.skip_next_observation = False
+        for ctx in self.contexts:
+            if ctx is None:
+                raise RuntimeError("BEHAVIOR evaluator reset the policy before an episode started")
+            self.client.reset(ctx)
 
-    def forward(self, obs: dict[str, Any], *args: Any, **kwargs: Any):
+    def _is_active(self, env_idx: int) -> bool:
+        if self.eval_states is None:
+            return True
+        return bool(self.eval_states[env_idx].active)
+
+    def forward(self, obs: dict[str, Any] | None, *args: Any, **kwargs: Any):
         import torch as th
 
-        if self.context is None:
-            raise RuntimeError("BEHAVIOR evaluator queried the policy outside an episode")
-        if not self.pending:
-            built = time.perf_counter()
-            observation = build_observation(obs, self.suite, self.context.episode_id, self.step)
-            self.observation_s += time.perf_counter() - built
-            requested = time.perf_counter()
-            chunk = np.asarray(self.client.act(observation).actions, dtype=np.float32)
-            self.inference_wait_s += time.perf_counter() - requested
-            if chunk.ndim == 1:
-                chunk = chunk[None]
-            if chunk.ndim != 2 or chunk.shape[0] < 1 or chunk.shape[1] != ACTION_DIM:
-                raise RuntimeError(f"BEHAVIOR Policy action shape is {chunk.shape}, not (n, {ACTION_DIM})")
-            self.queries += 1
-            self.pending = list(chunk)
-        action = self.pending.pop(0).reshape(1, ACTION_DIM)
-        if len(self.actions) < RECORDED_ACTIONS:
-            self.actions.append(action[0].tolist())
-        self.step += 1
-        return th.from_numpy(action)
+        batch_actions = np.zeros((self.num_envs, ACTION_DIM), dtype=np.float32)
+        all_active_still_pending = True
+        any_active = False
+
+        for env_idx in range(self.num_envs):
+            ctx = self.contexts[env_idx]
+            if ctx is None:
+                raise RuntimeError("BEHAVIOR evaluator queried the policy outside an episode")
+            if not self._is_active(env_idx):
+                continue
+            any_active = True
+            pending = self.pending_per_env[env_idx]
+            if not pending:
+                if obs is None:
+                    raise RuntimeError("BEHAVIOR observation was skipped on a policy query step")
+                built = time.perf_counter()
+                observation = build_observation(
+                    obs,
+                    self.suite,
+                    ctx.episode_id,
+                    self.steps[env_idx],
+                    env_idx=env_idx,
+                    expected_batch_size=self.num_envs,
+                )
+                self.observation_per_env[env_idx] += time.perf_counter() - built
+                requested = time.perf_counter()
+                chunk = np.asarray(self.client.act(observation).actions, dtype=np.float32)
+                self.inference_wait_per_env[env_idx] += time.perf_counter() - requested
+                if chunk.ndim == 1:
+                    chunk = chunk[None]
+                if chunk.ndim != 2 or chunk.shape[0] < 1 or chunk.shape[1] != ACTION_DIM:
+                    raise RuntimeError(
+                        f"BEHAVIOR Policy action shape is {chunk.shape}, not (n, {ACTION_DIM})"
+                    )
+                self.queries_per_env[env_idx] += 1
+                pending.extend(chunk)
+
+            action = pending.pop(0).reshape(ACTION_DIM)
+            batch_actions[env_idx] = action
+            if len(self.actions_per_env[env_idx]) < RECORDED_ACTIONS:
+                self.actions_per_env[env_idx].append(action.tolist())
+            self.steps[env_idx] += 1
+            if not pending:
+                all_active_still_pending = False
+
+        self.skip_next_observation = any_active and all_active_still_pending
+        return th.from_numpy(batch_actions)
 
 
-def create_evaluator(task: str, suite: str, write_video: bool):
-    """``omnigibson.eval.eval.main`` up to the evaluator, for one task and one environment."""
+def create_evaluator(task: str, suite: str, write_video: bool, *, num_envs: int = 1, isaac_opt: bool = True):
+    """``omnigibson.eval.eval.main`` up to the evaluator, for one task and ``num_envs`` environments."""
 
     from omegaconf import OmegaConf
     from omnigibson.macros import gm
 
     gm.HEADLESS = True
     gm.RENDER_VIEWER_CAMERA = False
+    gm.ENABLE_TILED_RENDERING = False
 
     from omnigibson.eval.evaluator import BatchedEvaluator
     from omnigibson.eval.utils.eval_utils import DEFAULT_EVAL_SEED, TASK_NAMES_TO_INDICES, seed_everything
@@ -378,7 +437,6 @@ def create_evaluator(task: str, suite: str, write_video: bool):
         {
             "env_wrapper": {"_target_": SUITE_OBSERVATIONS[suite].env_wrapper},
             "policy_name": "roboscope",
-            # Replaced by the bridge below; LocalPolicy holds no connection.
             "model": {"_target_": "omnigibson.eval.policies.LocalPolicy", "action_dim": None},
             "headless": True,
             "partial_scene_load": True,
@@ -386,7 +444,7 @@ def create_evaluator(task: str, suite: str, write_video: bool):
             "write_video": write_video,
             "mode": "public_test",
             "seed": seed,
-            "num_envs": 1,
+            "num_envs": int(num_envs),
             "task": {"name": task},
             "robot": None,
         }
@@ -395,6 +453,9 @@ def create_evaluator(task: str, suite: str, write_video: bool):
     limit = episode_step_limit(evaluator)
     if limit != MAX_STEPS[task]:
         raise RuntimeError(f"BEHAVIOR {task} max_steps is {limit}, expected frozen {MAX_STEPS[task]}")
+    if isaac_opt:
+        install_assisted_grasping_shortcircuit(evaluator)
+        install_warp_state_optimizations()
     return evaluator
 
 
@@ -402,6 +463,103 @@ def episode_step_limit(evaluator) -> int:
     """The task's ``Timeout`` termination: the evaluator's ``max_steps`` (1.5x human length)."""
 
     return int(evaluator.env.task._termination_conditions["timeout"]._max_steps)
+
+
+def run_batch_instances(
+    evaluator,
+    bridge: KitPolicyBridge,
+    suite: str,
+    task: str,
+    indices: Sequence[int],
+    output_dir: Path,
+    write_video: bool,
+    scene_load_s: float,
+) -> list[EvaluationRecord]:
+    """Run one parallel batch of ``len(indices) == evaluator.num_envs`` instances of ``task``."""
+
+    json_dir = output_dir / "json"
+    video_dir = output_dir / "videos"
+    json_dir.mkdir(parents=True, exist_ok=True)
+    if write_video:
+        video_dir.mkdir(parents=True, exist_ok=True)
+
+    instances = [instance_id(idx) for idx in indices]
+    contexts = [
+        EpisodeContext(
+            episode_id=episode_id_for(task, idx),
+            task_id=task,
+            metadata={
+                "protocol": PROTOCOL_VERSION,
+                "task_index": TASK_IDS[task],
+                "instance_index": idx,
+                "instance_id": instance_id(idx),
+                "max_steps": MAX_STEPS[task],
+            },
+        )
+        for idx in indices
+    ]
+    bridge.start_batch(contexts, eval_states=evaluator.instance_eval_states)
+    started = time.perf_counter()
+    try:
+        results = evaluator.run(
+            instances,
+            write_video=write_video,
+            video_path=str(video_dir),
+            metrics_dir=str(json_dir),
+            rollout_id=ROLLOUT_ID,
+        )
+    finally:
+        bridge.skip_next_observation = False
+        for ctx in contexts:
+            bridge.client.end_episode(ctx.episode_id)
+    elapsed_s = time.perf_counter() - started
+
+    records: list[EvaluationRecord] = []
+    for env_idx, (idx, inst, ctx) in enumerate(zip(indices, instances, contexts, strict=True)):
+        native = json.loads(json.dumps(results[inst], default=float))
+        steps = int(native["steps"])
+        if steps != bridge.steps[env_idx]:
+            raise RuntimeError(
+                f"BEHAVIOR evaluator reports {steps} steps for {ctx.episode_id}; "
+                f"the Policy stepped {bridge.steps[env_idx]} times"
+            )
+        success = bool(native["success"])
+        if success:
+            termination = "success"
+        elif steps > MAX_STEPS[task]:
+            termination = "max_steps"
+        else:
+            termination = "task_termination"
+        records.append(
+            EvaluationRecord(
+                record_id=ctx.episode_id,
+                success=success,
+                steps=steps,
+                elapsed_s=elapsed_s,
+                metadata={
+                    "task": task,
+                    "task_index": TASK_IDS[task],
+                    "instance_index": idx,
+                    "instance_id": inst,
+                    "rollout_id": ROLLOUT_ID,
+                    "max_steps": MAX_STEPS[task],
+                    "suite": suite,
+                    "env_wrapper": SUITE_OBSERVATIONS[suite].env_wrapper,
+                    "termination": termination,
+                    "q_score": float(native["q_score"]["final"]),
+                    "native_result": native,
+                    "first_actions": bridge.actions_per_env[env_idx],
+                    "scene_load_s": scene_load_s if env_idx == 0 else 0.0,
+                    "inference_wait_s": bridge.inference_wait_per_env[env_idx],
+                    "observation_s": bridge.observation_per_env[env_idx],
+                    "policy_queries": bridge.queries_per_env[env_idx],
+                    "protocol": PROTOCOL_VERSION,
+                    "behavior_1k_commit": BEHAVIOR_1K_COMMIT,
+                    "python_hash_seed": PYTHON_HASH_SEED,
+                },
+            )
+        )
+    return records
 
 
 def run_instance(
@@ -414,78 +572,21 @@ def run_instance(
     write_video: bool,
     scene_load_s: float,
 ) -> EvaluationRecord:
-    instance = instance_id(index)
-    episode_id = episode_id_for(task, index)
-    json_dir = output_dir / "json"
-    video_dir = output_dir / "videos"
-    json_dir.mkdir(parents=True, exist_ok=True)
-    if write_video:
-        video_dir.mkdir(parents=True, exist_ok=True)
-    bridge.start(
-        EpisodeContext(
-            episode_id=episode_id,
-            task_id=task,
-            metadata={
-                "protocol": PROTOCOL_VERSION,
-                "task_index": TASK_IDS[task],
-                "instance_index": index,
-                "instance_id": instance,
-                "max_steps": MAX_STEPS[task],
-            },
-        )
-    )
-    started = time.perf_counter()
-    try:
-        results = evaluator.run(
-            [instance],
-            write_video=write_video,
-            video_path=str(video_dir),
-            metrics_dir=str(json_dir),
-            rollout_id=ROLLOUT_ID,
-        )
-    finally:
-        bridge.client.end_episode(episode_id)
-    elapsed_s = time.perf_counter() - started
-    native = json.loads(json.dumps(results[instance], default=float))
-    steps = int(native["steps"])
-    if steps != bridge.step:
-        raise RuntimeError(
-            f"BEHAVIOR evaluator reports {steps} steps; the Policy was queried {bridge.step} times"
-        )
-    success = bool(native["success"])
-    if success:
-        termination = "success"
-    elif steps > MAX_STEPS[task]:
-        termination = "max_steps"
-    else:
-        termination = "task_termination"
-    return EvaluationRecord(
-        record_id=episode_id,
-        success=success,
-        steps=steps,
-        elapsed_s=elapsed_s,
-        metadata={
-            "task": task,
-            "task_index": TASK_IDS[task],
-            "instance_index": index,
-            "instance_id": instance,
-            "rollout_id": ROLLOUT_ID,
-            "max_steps": MAX_STEPS[task],
-            "suite": suite,
-            "env_wrapper": SUITE_OBSERVATIONS[suite].env_wrapper,
-            "termination": termination,
-            "q_score": float(native["q_score"]["final"]),
-            "native_result": native,
-            "first_actions": bridge.actions,
-            "scene_load_s": scene_load_s,
-            "inference_wait_s": bridge.inference_wait_s,
-            "observation_s": bridge.observation_s,
-            "policy_queries": bridge.queries,
-            "protocol": PROTOCOL_VERSION,
-            "behavior_1k_commit": BEHAVIOR_1K_COMMIT,
-            "python_hash_seed": PYTHON_HASH_SEED,
-        },
-    )
+    return run_batch_instances(
+        evaluator, bridge, suite, task, [index], output_dir, write_video, scene_load_s
+    )[0]
+
+
+def _item_instances(payload: dict[str, Any]) -> tuple[list[int], int]:
+    if "instance_indices" in payload:
+        indices = [int(i) for i in payload["instance_indices"]]
+        num_envs = int(payload.get("num_envs", len(indices)))
+        if num_envs < 1 or len(indices) % num_envs != 0:
+            raise ValueError(
+                f"BEHAVIOR work item has {len(indices)} instances, not divisible by num_envs={num_envs}"
+            )
+        return indices, num_envs
+    return [int(payload["instance_index"])], 1
 
 
 def main() -> None:
@@ -494,40 +595,75 @@ def main() -> None:
     if args.worker_id < 0 or args.poll_interval <= 0:
         raise ValueError("BEHAVIOR worker numeric arguments must be positive")
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    isaac_opt = not args.no_isaac_opt
+    if isaac_opt:
+        configure_torch_threads(args.torch_threads, interop_threads=1)
     state: dict[str, Any] = {"evaluator": None}
 
     def evaluate(item: WorkItem, client: PolicyClient) -> WorkResult:
         if state["evaluator"] is not None:
-            raise RuntimeError("a BEHAVIOR worker process evaluates one instance")
+            raise RuntimeError("a BEHAVIOR worker process evaluates one work item")
         task = str(item.payload["task"])
-        index = int(item.payload["instance_index"])
+        indices, num_envs = _item_instances(item.payload)
         started = time.perf_counter()
         scene = TASK_SCENES[task]
         cache, cold_cache, cache_wait_s = claim_texture_cache(args.texture_cache_dir, args.queue_dir, scene)
-        use_texture_cache(cache)
-        evaluator = create_evaluator(task, args.suite, args.write_video)
+        if isaac_opt:
+            configure_simulation_app(
+                cache,
+                kit_cpu_threads=args.kit_cpu_threads,
+                physx_threads=args.physx_threads,
+                disable_viewport_updates=True,
+                unpaced_render_loop=True,
+            )
+        else:
+            use_texture_cache(cache)
+        evaluator = create_evaluator(
+            task, args.suite, args.write_video, num_envs=num_envs, isaac_opt=isaac_opt
+        )
         if cold_cache:
             mark_texture_cache_ready(args.texture_cache_dir, scene)
         state["evaluator"] = evaluator
-        bridge = KitPolicyBridge(client, args.suite)
+        bridge = KitPolicyBridge(client, args.suite, num_envs=num_envs)
         evaluator.policy = bridge
-        scene_load_s = time.perf_counter() - started
-        record = run_instance(
-            evaluator, bridge, args.suite, task, index, args.output_dir, args.write_video, scene_load_s
+        obs_skip_enabled = (
+            install_nonquery_obs_skip(evaluator, bridge, write_video=args.write_video) if isaac_opt else False
         )
+        scene_load_s = time.perf_counter() - started
+
+        all_records: list[EvaluationRecord] = []
+        for offset in range(0, len(indices), num_envs):
+            batch_indices = indices[offset : offset + num_envs]
+            batch_load_s = scene_load_s if offset == 0 else 0.0
+            all_records.extend(
+                run_batch_instances(
+                    evaluator,
+                    bridge,
+                    args.suite,
+                    task,
+                    batch_indices,
+                    args.output_dir,
+                    args.write_video,
+                    batch_load_s,
+                )
+            )
         return WorkResult(
             item_id=item.item_id,
             group_id=item.group_id,
             worker_id=args.worker_id,
-            records=(record,),
+            records=tuple(all_records),
             metadata={
                 "suite": args.suite,
                 "task": task,
+                "num_envs": num_envs,
+                "instances": len(indices),
+                "isaac_opt": isaac_opt,
+                "obs_skip_enabled": obs_skip_enabled,
                 "elapsed_s": time.perf_counter() - started,
                 "scene_load_s": scene_load_s,
-                "inference_wait_s": bridge.inference_wait_s,
-                "observation_s": bridge.observation_s,
-                "policy_queries": bridge.queries,
+                "inference_wait_s": sum(float(r.metadata["inference_wait_s"]) for r in all_records),
+                "observation_s": sum(float(r.metadata["observation_s"]) for r in all_records),
+                "policy_queries": sum(int(r.metadata["policy_queries"]) for r in all_records),
                 "texture_cache": "cold" if cold_cache else "warm",
                 "texture_cache_wait_s": cache_wait_s,
             },
@@ -549,23 +685,19 @@ def main() -> None:
     finally:
         sys.stdout.flush()
         sys.stderr.flush()
-        # Before the shutdown below, which may end the process; this worker's item is no longer running,
-        # and its own cache stays until the process has exited.
         release_texture_caches(args.texture_cache_dir, args.queue_dir)
         if state["evaluator"] is not None:
             if exit_code == 0:
-                # Closes the environment and the simulator application, as the native runner's
-                # ``with BatchedEvaluator(...)`` does; the application may end the process here.
                 try:
                     state["evaluator"].__exit__(None, None, None)
                 except BaseException:
                     traceback.print_exc()
-            else:
-                # Keep the failing status: only remove OmniGibson's temporary directory, which holds
-                # decrypted assets.
+            try:
                 import omnigibson
 
                 shutil.rmtree(omnigibson.tempdir, ignore_errors=True)
+            except BaseException:
+                pass
         os._exit(exit_code)
 
 

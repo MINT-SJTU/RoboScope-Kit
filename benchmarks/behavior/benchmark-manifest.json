@@ -9,11 +9,16 @@
   },
   "defaults": {
     "episodes": 10,
-    "client_cpu_threads": 4,
+    "client_cpu_threads": 1,
+    "kit_cpu_threads": 3,
+    "physx_threads": 2,
+    "envs_per_worker": 1,
+    "instances_per_worker": 1,
+    "isaac_opt": true,
     "write_video": false,
     "ready_timeout_s": 1200,
     "probe_tasks": 1,
-    "worker_cpu_cores": 4,
+    "worker_cpu_cores": 2,
     "autotune_candidate_timeout_s": 2700,
     "autotune_total_budget_s": 10800
   },

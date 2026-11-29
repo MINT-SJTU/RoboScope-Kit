@@ -32,6 +32,20 @@ from .tasks import (
 PROBE_BASE_TASKS = 3
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return int(raw)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
 class BehaviorBenchmarkFactory:
     @staticmethod
     def validate_suite(suite: str) -> None:
@@ -61,10 +75,6 @@ class BehaviorBenchmarkFactory:
         manifest: BenchmarkManifest,
         concurrency: int,
     ) -> BehaviorBenchmarkAdapter:
-        # The shortest tasks (PROBE_TASKS): the first three with more instances as the probe grows,
-        # then more tasks at ten instances each. The episodes stay short enough for the manifest's
-        # candidate time limit, and each probe repeats every episode of a smaller probe (the task
-        # count never falls as the instance count rises). At most 80 episodes.
         items = max(
             int(manifest.defaults.get("probe_tasks", 1)),
             probe_items_per_worker(manifest.defaults) * concurrency,
@@ -78,9 +88,6 @@ class BehaviorBenchmarkFactory:
         for name, path in paths.items():
             if not path.exists():
                 raise RuntimeError(f"BEHAVIOR runtime {name} is missing: {path}")
-        # Checks the pinned data, then, once per suite (each with its own observation wrapper), loads
-        # the quick-test task's scene and its first public test instance headless and maps the first
-        # rendered observation to the suite's SDK features.
         output_dir.mkdir(parents=True, exist_ok=True)
         checks = {}
         for suite in SUITES:
@@ -130,6 +137,7 @@ class BehaviorBenchmarkFactory:
     ) -> BehaviorBenchmarkAdapter:
         self.validate_suite(request.suite)
         paths = self._runtime_paths(manifest)
+        defaults = manifest.defaults
         return BehaviorBenchmarkAdapter(
             BehaviorRuntimeConfig(
                 python=paths["python"],
@@ -137,8 +145,23 @@ class BehaviorBenchmarkFactory:
                 suite=request.suite,
                 tasks=tasks,
                 instances_per_task=instances,
-                write_video=bool(manifest.defaults.get("write_video", False)),
-                cpu_threads=int(manifest.defaults.get("client_cpu_threads", 4)),
+                write_video=bool(defaults.get("write_video", False)),
+                cpu_threads=_env_int(
+                    "ROBOSCOPE_BEHAVIOR_CPU_THREADS", int(defaults.get("client_cpu_threads", 1))
+                ),
+                kit_cpu_threads=_env_int(
+                    "ROBOSCOPE_BEHAVIOR_KIT_THREADS", int(defaults.get("kit_cpu_threads", 3))
+                ),
+                physx_threads=_env_int(
+                    "ROBOSCOPE_BEHAVIOR_PHYSX_THREADS", int(defaults.get("physx_threads", 2))
+                ),
+                envs_per_worker=_env_int(
+                    "ROBOSCOPE_BEHAVIOR_ENVS_PER_WORKER", int(defaults.get("envs_per_worker", 1))
+                ),
+                instances_per_worker=_env_int(
+                    "ROBOSCOPE_BEHAVIOR_INSTANCES_PER_WORKER", int(defaults.get("instances_per_worker", 1))
+                ),
+                isaac_opt=_env_bool("ROBOSCOPE_BEHAVIOR_ISAAC_OPT", bool(defaults.get("isaac_opt", True))),
             )
         )
 

@@ -49,7 +49,12 @@ class BehaviorRuntimeConfig:
     tasks: tuple[str, ...]
     instances_per_task: int
     write_video: bool = False
-    cpu_threads: int = 4
+    cpu_threads: int = 1
+    kit_cpu_threads: int = 3
+    physx_threads: int = 2
+    envs_per_worker: int = 1
+    instances_per_worker: int = 1
+    isaac_opt: bool = True
 
     def __post_init__(self) -> None:
         if self.suite not in SUITES:
@@ -66,12 +71,55 @@ class BehaviorRuntimeConfig:
             )
         if self.cpu_threads < 1:
             raise ValueError("BEHAVIOR cpu_threads must be positive")
+        if self.kit_cpu_threads < 1:
+            raise ValueError("BEHAVIOR kit_cpu_threads must be positive")
+        if self.physx_threads < 1:
+            raise ValueError("BEHAVIOR physx_threads must be positive")
+        if not 1 <= self.envs_per_worker <= INSTANCES_PER_TASK:
+            raise ValueError(f"BEHAVIOR envs_per_worker must be in [1, {INSTANCES_PER_TASK}]")
+        if not 1 <= self.instances_per_worker <= INSTANCES_PER_TASK:
+            raise ValueError(f"BEHAVIOR instances_per_worker must be in [1, {INSTANCES_PER_TASK}]")
 
     @property
     def formal(self) -> bool:
         """Only all 100 tasks with instance indices 0-9 are the suite's full evaluation."""
 
         return self.tasks == TASK_NAMES and self.instances_per_task == INSTANCES_PER_TASK
+
+
+def _split_task_batches(
+    instances_per_task: int,
+    envs_per_worker: int,
+    instances_per_worker: int,
+) -> list[tuple[list[int], int]]:
+    """Partition ``range(instances_per_task)`` into ``(indices, num_envs)`` work items.
+
+    Every emitted work item satisfies ``len(indices) % num_envs == 0`` so ``BatchedEvaluator``
+    never allocates idle environments, while reusing one simulator load across up to
+    ``max(envs_per_worker, instances_per_worker)`` instances of the same task.
+    """
+
+    all_indices = list(range(instances_per_task))
+    if instances_per_task == 1 or (envs_per_worker == 1 and instances_per_worker == 1):
+        return [([idx], 1) for idx in all_indices]
+
+    epw = min(envs_per_worker, instances_per_task)
+    ipw = max(instances_per_worker, epw)
+    # Round ipw down to a multiple of epw when larger than epw so full items run evenly sized batches.
+    full_item_size = (ipw // epw) * epw if ipw >= epw else epw
+
+    batches: list[tuple[list[int], int]] = []
+    pos = 0
+    while pos < instances_per_task:
+        chunk = all_indices[pos : pos + full_item_size]
+        pos += len(chunk)
+        full_count = (len(chunk) // epw) * epw
+        if full_count > 0:
+            batches.append((chunk[:full_count], epw))
+        rem = chunk[full_count:]
+        if rem:
+            batches.append((rem, len(rem)))
+    return batches
 
 
 class BehaviorBenchmarkAdapter:
@@ -82,11 +130,6 @@ class BehaviorBenchmarkAdapter:
         self.texture_cache_dirs: set[Path] = set()
 
     def work_items(self) -> Sequence[WorkItem]:
-        # One item per instance: each worker process loads one scene and evaluates one instance, as
-        # the native command with one instance index does. One scene after another, so the run keeps
-        # few scene texture caches (see the worker): every instance of a scene's tasks before the next
-        # scene, the scene with the most steps first and, within a scene, the longest tasks first, so the
-        # tail of a run is not one long episode.
         scene_steps: dict[str, int] = {}
         for task in self.config.tasks:
             scene_steps[TASK_SCENES[task]] = scene_steps.get(TASK_SCENES[task], 0) + MAX_STEPS[task]
@@ -101,16 +144,33 @@ class BehaviorBenchmarkAdapter:
         )
         items: list[WorkItem] = []
         for task in tasks:
-            for index in range(self.config.instances_per_task):
-                items.append(
-                    WorkItem(
-                        ordinal=len(items),
-                        item_id=episode_id_for(task, index),
-                        group_id=task,
-                        payload={"task": task, "instance_index": index},
-                        expected_results=1,
+            batches = _split_task_batches(
+                self.config.instances_per_task,
+                self.config.envs_per_worker,
+                self.config.instances_per_worker,
+            )
+            for indices, num_envs in batches:
+                if len(indices) == 1 and num_envs == 1:
+                    idx = indices[0]
+                    items.append(
+                        WorkItem(
+                            ordinal=len(items),
+                            item_id=episode_id_for(task, idx),
+                            group_id=task,
+                            payload={"task": task, "instance_index": idx},
+                            expected_results=1,
+                        )
                     )
-                )
+                else:
+                    items.append(
+                        WorkItem(
+                            ordinal=len(items),
+                            item_id=f"{task}__i{indices[0]}-{indices[-1]}",
+                            group_id=task,
+                            payload={"task": task, "instance_indices": indices, "num_envs": num_envs},
+                            expected_results=len(indices),
+                        )
+                    )
         return items
 
     def worker_process(self, context: WorkerContext) -> ProcessSpec:
@@ -135,16 +195,24 @@ class BehaviorBenchmarkAdapter:
             str(context.output_dir / "behavior"),
             "--texture-cache-dir",
             str(texture_cache_dir),
+            "--kit-cpu-threads",
+            str(self.config.kit_cpu_threads),
+            "--physx-threads",
+            str(self.config.physx_threads),
+            "--torch-threads",
+            threads,
         )
         if self.config.write_video:
             command += ("--write-video",)
+        if not self.config.isaac_opt:
+            command += ("--no-isaac-opt",)
         return ProcessSpec(
             command=command,
             env={
                 "PYTHONPATH": ":".join((str(kit_import_root()), os.environ.get("PYTHONPATH", ""))),
                 "OMNIGIBSON_DATA_PATH": str(self.config.data_path),
-                # Building the runtime with --accept-licenses accepted the Isaac Sim EULA.
                 "OMNI_KIT_ACCEPT_EULA": "YES",
+                "OMNIGIBSON_ENABLE_TILED_RENDERING": "0",
                 "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 "OMP_NUM_THREADS": threads,
                 "MKL_NUM_THREADS": threads,
@@ -167,9 +235,6 @@ class BehaviorBenchmarkAdapter:
         if self.config.formal and missing:
             raise RuntimeError(f"BEHAVIOR formal result is incomplete: {', '.join(missing)}")
         return {
-            # The challenge ranks by Q: each task's mean Q over its instances, averaged over the
-            # tasks (score_utils.compute_final_q_score). A full success has Q = 1; success rate is
-            # reported alongside and is not the ranking metric.
             "metric": "q_score",
             "formal": self.config.formal,
             "tasks": rows,
@@ -210,7 +275,6 @@ class BehaviorBenchmarkAdapter:
             "episodes": episodes,
             "successes": successes,
             "success_rate": successes / episodes if episodes else 0.0,
-            # Sharded runs sum score_sum per task (shard_reduce) into mean_score.
             "score_sum": q_sum,
             "mean_q_score": q_sum / episodes if episodes else 0.0,
         }
@@ -257,8 +321,6 @@ class BehaviorBenchmarkAdapter:
                     raise RuntimeError(
                         f"BEHAVIOR record {record.record_id} has an unexpected execution contract"
                     )
-                # The timeout fires on the step after max_steps (see tasks.py), so an episode executes at
-                # most max_steps + 1 actions.
                 if not 1 <= record.steps <= MAX_STEPS[task] + 1:
                     raise RuntimeError(f"BEHAVIOR record {record.record_id} has invalid steps {record.steps}")
                 termination = record.metadata.get("termination")
@@ -309,16 +371,14 @@ class BehaviorBenchmarkAdapter:
             "action_dim": ACTION_DIM,
             "action_representation": ACTION_REPRESENTATION,
             "write_video": self.config.write_video,
+            "isaac_opt": self.config.isaac_opt,
+            "envs_per_worker": self.config.envs_per_worker,
+            "instances_per_worker": self.config.instances_per_worker,
         }
 
 
 def complete_merged_result(official: dict[str, Any], partials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Finish the per-task table ``shard_reduce`` summed from BEHAVIOR shard partials.
-
-    Recomputes each task's mean Q from its summed ``score_sum`` and adds what ``aggregate`` reports for
-    an unsharded run (metric, overall mean Q and success rate, formal), after checking that no episode
-    appears in two shards and that the episode identities match the per-task counts.
-    """
+    """Finish the per-task table ``shard_reduce`` summed from BEHAVIOR shard partials."""
 
     episodes = [episode for partial in partials for episode in partial.get("episodes", [])]
     identities = [(episode["task"], int(episode["instance_id"])) for episode in episodes]
