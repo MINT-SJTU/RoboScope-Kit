@@ -15,6 +15,7 @@ with, the Policy file, and the configuration merged into the checkpoint's `confi
 | [`libero_pro/`](libero_pro/demo.yaml) | [`StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1`](https://huggingface.co/StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1) | the 16 `libero_{goal,spatial,10,object}_{object,swap,lan,task}` suites | `7e4a473` | `starvla_policy.py` |
 | [`libero_plus/`](libero_plus/demo.yaml) | [`StarVLA/Qwen3-VL-OFT-LIBERO-4in1`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-LIBERO-4in1) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` | `985c223` | `starvla_policy.py` |
 | [`robotwin/`](robotwin/demo.yaml) | [`StarVLA/Qwen3-VL-OFT-Robotwin2`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robotwin2) | `demo_clean`, `demo_randomized` | `7e4a473` | `starvla_policy.py` |
+| [`robodojo/`](robodojo/demo.yaml) | [`StarVLA/Qwen3vl4b-OFT-RoboDojo`](https://huggingface.co/StarVLA/Qwen3vl4b-OFT-RoboDojo) | `arx_x5`, `arx_x5_randomized` | `fcb0075` | `starvla_policy.py` |
 | [`robocasa/`](robocasa/demo.yaml) | [`StarVLA/Qwen3-VL-OFT-Robocasa`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robocasa) | `tabletop` | `985c223` | `starvla_policy.py` |
 | [`calvin/`](calvin/demo.yaml) | [`Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D`](https://huggingface.co/Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D) | `task_D_D` | `985c223` | `starvla_policy.py` |
 | [`metaworld/`](metaworld/demo.yaml) | [`MINT-SJTU/starvla_metaworld_qwenpiv3_baseline_finetune`](https://huggingface.co/MINT-SJTU/starvla_metaworld_qwenpiv3_baseline_finetune) | `mt50` | `985c223` | `starvla_policy.py` |
@@ -22,8 +23,10 @@ with, the Policy file, and the configuration merged into the checkpoint's `confi
 StarVLA publishes LIBERO-trained checkpoints for LIBERO-Plus and evaluates them zero-shot; the LIBERO-Plus
 demo does the same. The LIBERO-Pro demo evaluates the LIBERO demo's checkpoint zero-shot with
 `starvla_policy.py`, which preprocesses like the LIBERO client of StarVLA `7e4a473`, the native evaluator it
-was compared against. StarVLA publishes no CALVIN or MetaWorld checkpoint, so those demos use community
-StarVLA checkpoints.
+was compared against. The RoboDojo demo pins `StarVLA/Qwen3vl4b-OFT-RoboDojo` (predicting 50-step absolute
+joint chunks and executing 16 steps per replanning cycle with 14-D `state.joints`). StarVLA publishes no
+CALVIN, MetaWorld, or RoboCasa365 checkpoint, so CALVIN and MetaWorld use community checkpoints while
+RoboCasa365 is supported directly by `starvla_policy.py` for user-exported snapshots (see [Run snapshot](#run-snapshot)).
 
 ## Run a demo
 
@@ -90,12 +93,16 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
 ## Behavior
 
 - `load` declares the benchmark and suite of the session, the features named in `config.yaml`, one
-  action-chunk size equal to the checkpoint's `action_horizon`, and an observation stride equal to that
-  horizon. On RoboTwin the stride lets the runtime render only at chunk boundaries.
-- `act` resizes each camera image to the 224x224 model input the same way the pinned StarVLA client of that
-  benchmark does: OpenCV `INTER_AREA` for RoboTwin, RoboCasa GR-1 Tabletop, LIBERO-Plus, and MetaWorld; PIL bilinear for
-  LIBERO and LIBERO-Pro; StarVLA's resize-and-pad for CALVIN. It then unnormalizes the predicted actions with
-  the training statistics and applies the configured action transforms.
+  action-chunk size equal to `inference.execute_horizon` (defaulting to `framework.action_model.action_horizon`),
+  and an observation stride equal to that horizon. On RoboTwin the stride lets the runtime render only at
+  chunk boundaries.
+- `act` / `act_batch` resizes each camera image to the 224x224 model input the same way the pinned StarVLA
+  client of that benchmark does: OpenCV `INTER_AREA` for RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop,
+  RoboCasa365, LIBERO-Plus, and MetaWorld; PIL bilinear for LIBERO and LIBERO-Pro; StarVLA's resize-and-pad
+  for CALVIN. When a benchmark sends temporal history stacks (such as RoboCasa365's 2-step `(2, H, W, 3)`
+  images and `(2, D)` state vectors), the Policy selects the latest frame/state step. It then unnormalizes
+  the predicted `(action_horizon, action_dim)` chunk with the training statistics, slices the leading
+  `execute_horizon` steps, and applies the configured action transforms.
 - `starvla_libero_policy.py` instead resizes LIBERO images with OpenCV `INTER_AREA`, clips the normalized
   actions to [-1, 1], binarizes the gripper, and then unnormalizes with the min/max statistics.
 - To coalesce CALVIN requests with the pinned QwenGR00T demo, apply the action-noise patch to the
@@ -127,12 +134,14 @@ action transforms it applies; the demo files show one per benchmark:
 inference:
   dtype: bfloat16                    # required: bfloat16, float16 or float32
   unnorm_key: franka                 # optional: training normalization statistics key
+  execute_horizon: 8                 # optional: executed chunk length (<= action_horizon)
+  max_batch_size: 1                  # optional: max observations per act_batch (set 5 for RoboCasa365)
   inputs:                            # required
     images:                          # required, non-empty; order is the camera order
       - images.primary
       - images.wrist
     language: language.instruction   # required
-    state: state.proprioception      # optional, only if the model reads state
+    state: state.proprioception      # optional: single feature name or ordered list of state features
   kwargs:                            # optional, forwarded to predict_action
     do_sample: false
   action_transforms:                 # optional, applied in order
@@ -144,8 +153,33 @@ inference:
 ```
 
 `action_transforms` supports `threshold` (`index`, `threshold`, `above`, `below`) and `affine` (`index`,
-`scale`, `offset`). The example reproduces the LIBERO gripper binarization. Camera order and transforms must
-match training; the runtime cannot detect a wrong but well-formed choice.
+`scale`, `offset`). The example reproduces the LIBERO gripper binarization. Camera order, state feature
+order, and transforms must match training; the runtime cannot detect a wrong but well-formed choice.
+
+For a self-exported StarVLA RoboCasa365 checkpoint (`robocasa365-multitask-v1`, 5 native slots per worker,
+8-step action chunks), add an `inference` section matching the checkpoint's training inputs (list the cameras
+your checkpoint was trained with from `images.agentview_left`, `images.agentview_right`, and `images.wrist`;
+omit `state` for stateless checkpoints, or list all five PandaOmron state features in StarVLA's training
+order):
+
+```yaml
+inference:
+  dtype: bfloat16
+  unnorm_key: new_embodiment
+  execute_horizon: 8
+  max_batch_size: 5
+  inputs:
+    images: [images.agentview_left]
+    language: language.instruction
+    state:
+      - state.base_position
+      - state.base_rotation
+      - state.end_effector_position_relative
+      - state.end_effector_rotation_relative
+      - state.gripper_qpos
+  kwargs:
+    do_sample: false
+```
 
 A training run usually references resources by absolute paths on the training host. Export it before
 evaluation:

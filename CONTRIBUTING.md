@@ -10,8 +10,10 @@ performance work all help, and questions are contributions too. If you are unsur
   expected, and the relevant logs from `--output-dir`.
 - **Contribute a new benchmark.** New benchmarks are very welcome! Add its adapter under
   `packages/roboscope-kit/`, and its `benchmark-manifest.json` and `build-runtime.sh` under
-  `benchmarks/<benchmark>/`, following the existing benchmarks. Keep its official rules and scoring unchanged,
-  and show that results match its official evaluator.
+  `benchmarks/<benchmark>/`, following the existing benchmarks. Pick a benchmark whose source, assets,
+  success checker and baseline checkpoints are all public
+  ([acceptance §0](packages/roboscope-kit/BENCHMARK_ACCEPTANCE.md)). Keep its official rules and scoring
+  unchanged, and show that results match its official evaluator.
 - **Propose larger design changes first.** For a change to the runtime's design or the public API, open an
   Issue so we can agree on the approach before you invest the time.
 - **Open a pull request** from a branch of your fork. Keep it to one problem, describe what changed, why, and
@@ -46,8 +48,9 @@ performance work all help, and questions are contributions too. If you are unsur
 
 ## Coding agents are welcome
 
-You may use coding agents and AI assistants (Claude Code, Codex) to write code,
-tests, or documentation; point them to [`AGENTS.md`](AGENTS.md) for the repository rules. You remain the
+You may use coding agents and AI assistants (Claude Code, Codex, Antigravity) to write code,
+tests, or documentation; point them to [`AGENTS.md`](AGENTS.md) for the repository rules. We especially
+recommend Claude Opus 5.5 at medium reasoning effort and Gemini 4 Neon at high to xhigh reasoning effort. You remain the
 author of what you submit: read and understand the whole change, run the checks yourself, be ready to explain
 it in review, and make sure every number and test result in the description comes from a run that actually
 happened.

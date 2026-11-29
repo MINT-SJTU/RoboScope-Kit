@@ -8,20 +8,13 @@ import inspect
 import json
 import math
 import os
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import cv2 as cv
 import numpy as np
-from PIL import Image
-from starvla_base_assets import ensure_starvla_base_model
-from starvla_full_checkpoint import (
-    CHECKPOINT_SUFFIXES,
-    LoadedStarVLA,
-    load_full_checkpoint,
-)
 
 from roboscope_kit.policy import (
     ActionChunk,
@@ -33,6 +26,10 @@ from roboscope_kit.policy import (
 )
 from roboscope_kit.server import run
 
+if TYPE_CHECKING:
+    from starvla_full_checkpoint import LoadedStarVLA
+
+CHECKPOINT_SUFFIXES = frozenset({".pt", ".safetensors"})
 DTYPES = frozenset({"bfloat16", "float16", "float32"})
 OFFLINE_ENVIRONMENT = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE")
 # Pinned StarVLA training and native evaluation clients both use 224x224 inputs.
@@ -44,11 +41,11 @@ ImagePreprocessor = Callable[[np.ndarray], np.ndarray]
 class InputConfig:
     images: tuple[str, ...]
     language: str
-    state: str | None
+    state: tuple[str, ...] = ()
 
     @property
     def required_features(self) -> tuple[str, ...]:
-        names = (*self.images, self.language, *((self.state,) if self.state is not None else ()))
+        names = (*self.images, self.language, *self.state)
         if len(names) != len(set(names)):
             raise ValueError("StarVLA inference input feature names must be unique")
         return names
@@ -78,6 +75,7 @@ class InferenceConfig:
     transforms: tuple[ActionTransform, ...]
     action_dim: int
     action_horizon: int
+    execute_horizon: int
     max_batch_size: int = 1
     action_noise_seed: int | None = None
 
@@ -90,13 +88,22 @@ class StarVLAPolicy(Policy):
         self.image_preprocessor: ImagePreprocessor | None = None
         self.original_cwd: Path | None = None
         self.original_environment: dict[str, str | None] = {}
+        self._original_hf_hub_offline: bool | None = None
 
     def load(self, context: SessionContext) -> PolicyCapabilities:
+        from starvla_base_assets import ensure_starvla_base_model
+
         image_preprocessor = _image_preprocessor(context.benchmark.name)
         checkpoint, run_dir = resolve_starvla_run_snapshot(context.checkpoint_path)
         ensure_starvla_base_model(run_dir)
-        self._enter_offline_run(run_dir)
+        self._enter_offline_environment()
         try:
+            # Import before chdir(run_dir) so STARVLA_ROOT still resolves from the
+            # StarVLA checkout cwd, and after setting HF_HUB_OFFLINE so huggingface_hub
+            # initializes in offline mode.
+            from starvla_full_checkpoint import load_full_checkpoint
+
+            os.chdir(run_dir)
             loaded = load_full_checkpoint(checkpoint)
             config = parse_inference_config(loaded.config)
             self._initialize_runtime(checkpoint, loaded, config)
@@ -110,23 +117,26 @@ class StarVLAPolicy(Policy):
             required_features=config.inputs.required_features,
             max_batch_size=config.max_batch_size,
             coalesce_action_requests=config.max_batch_size > 1 and config.action_noise_seed is not None,
-            supported_action_chunk_sizes=(config.action_horizon,),
+            supported_action_chunk_sizes=(config.execute_horizon,),
             action_representations={
                 context.benchmark.name: context.benchmark.default_action_representation
             },
-            # A new chunk is requested every action_horizon steps; the
+            # A new chunk is requested every execute_horizon steps; the
             # observations in between are never sent to the Policy.
-            observation_strides={context.benchmark.name: config.action_horizon},
+            observation_strides={context.benchmark.name: config.execute_horizon},
         )
 
-    def _enter_offline_run(self, run_dir: Path) -> None:
+    def _enter_offline_environment(self) -> None:
         if self.original_cwd is not None:
             raise RuntimeError("StarVLA Policy is already loaded")
         self.original_cwd = Path.cwd()
         self.original_environment = {name: os.environ.get(name) for name in OFFLINE_ENVIRONMENT}
-        os.chdir(run_dir)
         for name in OFFLINE_ENVIRONMENT:
             os.environ[name] = "1"
+        hf_constants = sys.modules.get("huggingface_hub.constants")
+        if hf_constants is not None and hasattr(hf_constants, "HF_HUB_OFFLINE"):
+            self._original_hf_hub_offline = bool(hf_constants.HF_HUB_OFFLINE)
+            hf_constants.HF_HUB_OFFLINE = True
 
     def _initialize_runtime(
         self,
@@ -197,14 +207,14 @@ class StarVLAPolicy(Policy):
         return tuple(self._action_chunk(row) for row in normalized)
 
     def _action_chunk(self, normalized: np.ndarray) -> ActionChunk:
-        """Unnormalize and transform one observation's (action_horizon, action_dim) prediction."""
+        """Unnormalize, slice, and transform one (action_horizon, action_dim) prediction."""
         expected = (self.config.action_horizon, self.config.action_dim)
         actions = np.asarray(self.norm_processor.unapply_actions(normalized), dtype=np.float32)
         if actions.shape != expected:
             raise ValueError(
                 f"StarVLA returned unnormalized action shape {actions.shape}; expected {expected}"
             )
-        actions = np.array(actions, dtype=np.float32, copy=True, order="C")
+        actions = np.array(actions[: self.config.execute_horizon], dtype=np.float32, copy=True, order="C")
         for transform in self.config.transforms:
             transform.apply(actions)
         if not np.isfinite(actions).all():
@@ -225,8 +235,16 @@ class StarVLAPolicy(Policy):
             else:
                 os.environ[name] = value
         self.original_environment = {}
+        if self._original_hf_hub_offline is not None:
+            hf_constants = sys.modules.get("huggingface_hub.constants")
+            if hf_constants is not None and hasattr(hf_constants, "HF_HUB_OFFLINE"):
+                hf_constants.HF_HUB_OFFLINE = self._original_hf_hub_offline
+            self._original_hf_hub_offline = None
         gc.collect()
-        import torch
+        try:
+            import torch
+        except ModuleNotFoundError:
+            return
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -275,7 +293,14 @@ def parse_inference_config(config: Mapping[str, Any]) -> InferenceConfig:
     _require_keys(
         inference,
         required={"dtype", "inputs"},
-        optional={"unnorm_key", "kwargs", "action_transforms", "max_batch_size", "action_noise_seed"},
+        optional={
+            "unnorm_key",
+            "kwargs",
+            "action_transforms",
+            "execute_horizon",
+            "max_batch_size",
+            "action_noise_seed",
+        },
         field="inference",
     )
     dtype = _required_string(inference, "dtype")
@@ -285,6 +310,16 @@ def parse_inference_config(config: Mapping[str, Any]) -> InferenceConfig:
     action_model = _mapping(_mapping(config, "framework"), "action_model")
     action_dim = _positive_integer(action_model, "action_dim")
     action_horizon = _positive_integer(action_model, "action_horizon")
+    execute_horizon = (
+        _positive_integer(inference, "execute_horizon")
+        if "execute_horizon" in inference
+        else action_horizon
+    )
+    if execute_horizon > action_horizon:
+        raise ValueError(
+            f"StarVLA inference.execute_horizon ({execute_horizon}) cannot exceed "
+            f"framework.action_model.action_horizon ({action_horizon})"
+        )
     transforms = _parse_action_transforms(inference.get("action_transforms", ()), action_dim)
     kwargs = _optional_mapping(inference, "kwargs")
     if any(not isinstance(key, str) for key in kwargs):
@@ -302,6 +337,7 @@ def parse_inference_config(config: Mapping[str, Any]) -> InferenceConfig:
         transforms=transforms,
         action_dim=action_dim,
         action_horizon=action_horizon,
+        execute_horizon=execute_horizon,
         max_batch_size=_positive_integer(inference, "max_batch_size") if "max_batch_size" in inference else 1,
         action_noise_seed=action_noise_seed,
     )
@@ -319,7 +355,7 @@ def _parse_inputs(config: Mapping[str, Any]) -> InputConfig:
     inputs = InputConfig(
         images=images,
         language=language,
-        state=_optional_string(config, "state"),
+        state=_optional_state_features(config, "state"),
     )
     _ = inputs.required_features
     return inputs
@@ -365,12 +401,15 @@ def _build_example(
     image_preprocessor: ImagePreprocessor,
 ) -> dict[str, Any]:
     example: dict[str, Any] = {
-        "image": [image_preprocessor(_array_feature(features, name)) for name in config.images],
+        "image": [
+            image_preprocessor(_latest_image_frame(_array_feature(features, name), name))
+            for name in config.images
+        ],
         "lang": _string_feature(features, config.language),
     }
-    if config.state is not None:
+    if config.state:
         example["state"] = _prepare_state(
-            _array_feature(features, config.state),
+            _concatenate_state_features(features, config.state),
             norm_processor,
         )
     return example
@@ -380,6 +419,8 @@ def _image_preprocessor(benchmark_name: str) -> ImagePreprocessor:
     preprocessors = {
         "robotwin": _resize_image_with_opencv,
         "robocasa": _resize_image_with_opencv,
+        "robocasa365": _resize_image_with_opencv,
+        "robodojo": _resize_image_with_opencv,
         "libero_plus": _resize_image_with_opencv,
         "libero": _resize_image_with_pil,
         "libero_pro": _resize_image_with_pil,
@@ -392,7 +433,36 @@ def _image_preprocessor(benchmark_name: str) -> ImagePreprocessor:
         raise ValueError(f"StarVLA Policy does not support benchmark {benchmark_name!r}") from None
 
 
+def _latest_image_frame(image: np.ndarray, name: str) -> np.ndarray:
+    if image.ndim == 3:
+        return image
+    if image.ndim == 4 and image.shape[0] >= 1:
+        return np.ascontiguousarray(image[-1])
+    raise ValueError(
+        f"StarVLA image input {name!r} must have shape (H, W, C) or (T, H, W, C); received {image.shape}"
+    )
+
+
+def _concatenate_state_features(features: Mapping[str, Any], names: tuple[str, ...]) -> np.ndarray:
+    parts: list[np.ndarray] = []
+    for name in names:
+        value = _array_feature(features, name)
+        if value.ndim == 1:
+            parts.append(value[None, :])
+        elif value.ndim == 2 and value.shape[0] >= 1:
+            parts.append(value[-1:])
+        else:
+            raise ValueError(
+                f"StarVLA state input {name!r} must have shape (D,) or (T, D); received {value.shape}"
+            )
+    if len(parts) == 1:
+        return np.ascontiguousarray(parts[0])
+    return np.ascontiguousarray(np.concatenate(parts, axis=-1))
+
+
 def _resize_image_with_opencv(image: np.ndarray) -> np.ndarray:
+    import cv2 as cv
+
     height, width = STARVLA_IMAGE_SIZE
     return np.ascontiguousarray(cv.resize(image, (width, height), interpolation=cv.INTER_AREA))
 
@@ -400,6 +470,8 @@ def _resize_image_with_opencv(image: np.ndarray) -> np.ndarray:
 def _resize_image_with_pil(image: np.ndarray) -> np.ndarray:
     if image.shape[:2] == STARVLA_IMAGE_SIZE:
         return image
+    from PIL import Image
+
     height, width = STARVLA_IMAGE_SIZE
     return np.ascontiguousarray(Image.fromarray(image).resize((width, height), Image.BILINEAR))
 
@@ -412,8 +484,21 @@ def _resize_calvin_image(image: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(image_tools.convert_to_uint8(resized))
 
 
+def _apply_state_transform(transform: Any, values: dict[str, np.ndarray]) -> Mapping[str, Any]:
+    sub_transforms = getattr(transform, "transforms", None)
+    if isinstance(sub_transforms, Sequence):
+        data: dict[str, Any] = dict(values)
+        for sub_transform in sub_transforms:
+            apply_to = getattr(sub_transform, "apply_to", None)
+            if apply_to and not any(key in data for key in apply_to):
+                continue
+            data = sub_transform(data)
+        return data
+    return transform.apply(values)
+
+
 def _prepare_state(state: np.ndarray, norm_processor: Any) -> np.ndarray:
-    state = np.asarray(state)
+    state = np.asarray(state, dtype=np.float32)
     if state.ndim == 1:
         state = state[None, :]
     if state.ndim != 2 or state.shape[0] != 1:
@@ -421,6 +506,8 @@ def _prepare_state(state: np.ndarray, norm_processor: Any) -> np.ndarray:
 
     state_keys = tuple(norm_processor.state_keys)
     state_key_dims = getattr(norm_processor, "_state_key_dims", None)
+    if not isinstance(state_key_dims, Mapping):
+        state_key_dims = getattr(norm_processor, "state_key_dims", None)
     if not state_keys or not isinstance(state_key_dims, Mapping):
         raise RuntimeError("StarVLA normalization processor does not expose state feature dimensions")
 
@@ -435,9 +522,9 @@ def _prepare_state(state: np.ndarray, norm_processor: Any) -> np.ndarray:
     values: dict[str, np.ndarray] = {}
     cursor = 0
     for key, dimension in zip(state_keys, ordered_dims, strict=True):
-        values[key] = np.ascontiguousarray(state[:, cursor : cursor + dimension])
+        values[key] = np.ascontiguousarray(state[:, cursor : cursor + dimension], dtype=np.float32)
         cursor += dimension
-    transformed = norm_processor.transform.apply(values)
+    transformed = _apply_state_transform(norm_processor.transform, values)
     if "state" in transformed:
         prepared = _numpy_value(transformed["state"])
     else:
@@ -517,6 +604,17 @@ def _optional_string(config: Mapping[str, Any], key: str) -> str | None:
     if value is None:
         return None
     return _required_string(config, key)
+
+
+def _optional_state_features(config: Mapping[str, Any], key: str) -> tuple[str, ...]:
+    value = config.get(key)
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (_required_string(config, key),)
+    if isinstance(value, Sequence) and not isinstance(value, bytes):
+        return _string_list(config, key)
+    raise ValueError(f"StarVLA config field {key} must be a non-empty string or list of strings")
 
 
 def _integer(config: Mapping[str, Any], key: str) -> int:

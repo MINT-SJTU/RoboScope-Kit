@@ -2,7 +2,7 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
-## 0.8.0b95 - 2026-11-28
+## 0.8.0b101 - 2026-11-29
 
 - RoboTwin's standalone `PolicySocketClient` (`benchmarks/robotwin/roboscope_robotwin_launcher.py`) now sends
   MessagePack (`RSKM`) frames, with `ndarray` values as raw `bin`, after the Policy server's `health` reply
@@ -11,6 +11,21 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   imported in RoboTwin's interpreter. The launcher still parses as CPython 3.8. Unset
   `ROBOSCOPE_POLICY_ENCODING` now means negotiated MessagePack for RoboTwin, as the issue proposes; the other
   benchmarks keep their JSON default (#146).
+
+## 0.8.0b100 - 2026-11-29
+
+- Add RoboInF `test` and `test_random` (all eight tasks, 861 cases each) with absolute joint14 actions, scored
+  by the public RoboInF physics replay judge, a pinned simulator builder (`benchmarks/roboinf`) and a policy
+  example for pi_05, OpenWAM (`qpos`) and GR00T (`examples/roboinf`).
+
+## 0.8.0b97 - 2026-11-29
+
+- Add a StarVLA RoboDojo demo (`examples/starvla/robodojo/demo.yaml`) pinned to `StarVLA/Qwen3vl4b-OFT-RoboDojo`,
+  and extend `examples/starvla/starvla_policy.py` for RoboDojo and RoboCasa365: optional
+  `inference.execute_horizon` (executing the leading steps of a longer predicted chunk), list-valued
+  `inference.inputs.state` concatenation, latest-frame extraction for temporal observation stacks,
+  selective `ComposedModalityTransform` state application, and OpenCV `INTER_AREA` preprocessing for both
+  benchmarks.
 
 ## 0.8.0b93 - 2026-11-27
 
