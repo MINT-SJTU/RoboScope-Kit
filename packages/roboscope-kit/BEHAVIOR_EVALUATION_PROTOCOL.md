@@ -328,7 +328,7 @@ The simulator dominates: one worker steps about 12 actions/s while it is not wai
 load of every instance adds a sixth. At this rate the formal 1,000 episodes take about ten days on this
 machine.
 
-### Throughput changes (Kit `0.8.0b92`)
+### Throughput changes (Kit `0.8.0b99`)
 
 Three changes leave every simulated step, rendered image and score as before and raise the throughput:
 

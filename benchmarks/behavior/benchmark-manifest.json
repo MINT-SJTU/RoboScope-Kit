@@ -12,7 +12,10 @@
     "client_cpu_threads": 4,
     "write_video": false,
     "ready_timeout_s": 1200,
-    "probe_tasks": 1
+    "probe_tasks": 1,
+    "worker_cpu_cores": 4,
+    "autotune_candidate_timeout_s": 2700,
+    "autotune_total_budget_s": 10800
   },
   "benchmark_protocols": {}
 }

@@ -320,6 +320,20 @@ _SCENE_TASKS = {
 TASK_SCENES = {task: scene for scene, tasks in _SCENE_TASKS.items() for task in tasks}
 assert sorted(TASK_SCENES) == sorted(TASK_NAMES), "every task has one scene"
 
+# Autotune probe episodes: the shortest tasks of the Quick Test task's scene (house_double_floor_lower),
+# shortest first. A mid-length episode alone outlasts a probe candidate's time limit, and one scene
+# keeps the probe's scene loads alike.
+PROBE_TASKS = (
+    "turning_on_radio",
+    "hanging_pictures",
+    "installing_smoke_detectors",
+    "make_microwave_popcorn",
+    "sweeping_garage",
+    "make_rose_centerpieces",
+    "picking_up_trash",
+    "chop_an_onion",
+)
+
 
 def instance_id(index: int) -> int:
     """The public test instance at challenge instance index ``index``."""
@@ -355,6 +369,7 @@ __all__ = [
     "INSTANCES_PER_TASK",
     "MAX_STEPS",
     "PROPRIOCEPTION_DIM",
+    "PROBE_TASKS",
     "PROTOCOL_VERSION",
     "PUBLIC_TEST_INSTANCE_IDS",
     "PYTHON_HASH_SEED",

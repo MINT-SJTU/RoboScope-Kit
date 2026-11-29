@@ -6,19 +6,30 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
-from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
+from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import BehaviorBenchmarkAdapter, BehaviorRuntimeConfig
-from .tasks import INSTANCES_PER_TASK, PYTHON_HASH_SEED, QUICK_TEST_TASK, SUITES, TASK_NAMES
+from .tasks import (
+    INSTANCES_PER_TASK,
+    PROBE_TASKS,
+    PYTHON_HASH_SEED,
+    QUICK_TEST_TASK,
+    SUITES,
+    TASK_NAMES,
+)
+
+# Probe tasks that take more instances before the probe adds tasks.
+PROBE_BASE_TASKS = 3
 
 
 class BehaviorBenchmarkFactory:
@@ -50,14 +61,17 @@ class BehaviorBenchmarkFactory:
         manifest: BenchmarkManifest,
         concurrency: int,
     ) -> BehaviorBenchmarkAdapter:
-        # Instance 0 of a growing, spread-out prefix of the tasks: each probe repeats every episode
-        # of a smaller probe.
+        # The shortest tasks (PROBE_TASKS): the first three with more instances as the probe grows,
+        # then more tasks at ten instances each. The episodes stay short enough for the manifest's
+        # candidate time limit, and each probe repeats every episode of a smaller probe (the task
+        # count never falls as the instance count rises). At most 80 episodes.
         items = max(
             int(manifest.defaults.get("probe_tasks", 1)),
             probe_items_per_worker(manifest.defaults) * concurrency,
         )
-        tasks = tuple(TASK_NAMES[index] for index in nested_task_prefix(len(TASK_NAMES), items))
-        return self._create(request, manifest, tasks, 1)
+        instances = min(INSTANCES_PER_TASK, math.ceil(items / PROBE_BASE_TASKS))
+        count = max(min(items, PROBE_BASE_TASKS), math.ceil(items / instances))
+        return self._create(request, manifest, PROBE_TASKS[:count], instances)
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
         paths = self._runtime_paths(manifest)
