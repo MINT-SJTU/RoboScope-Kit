@@ -274,6 +274,7 @@ class TaskEnvironment:
         self.env = CPUParallelEnv(
             task_id=task.task_id, env_kwargs=initial_kwargs, num_envs=NATIVE_ENVS,
             action_bounds_policy=ACTION_BOUNDS_POLICY, worker_timeout=self.args.worker_timeout,
+            build_lock_dir=self.args.worker_state_dir / "evodex-build-locks",
         )
         self.task = task
         return self.env, time.perf_counter() - started

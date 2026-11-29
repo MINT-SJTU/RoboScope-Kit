@@ -30,6 +30,8 @@ from .protocol import (
     plan_sha256,
 )
 
+DEFAULT_MALLOC_ARENA_MAX = "4"
+
 
 @dataclass(frozen=True)
 class EvoDexBenchRuntimeConfig:
@@ -100,6 +102,7 @@ class EvoDexBenchBenchmarkAdapter:
                 ),
                 "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 **asset_environment(self.config.asset_root),
+                **allocator_environment(),
                 "OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads, "NUMEXPR_NUM_THREADS": threads,
                 "PYTHONDONTWRITEBYTECODE": "1",
@@ -158,6 +161,11 @@ class EvoDexBenchBenchmarkAdapter:
             "control_freq_hz": CONTROL_FREQ_HZ, "sim_freq_hz": SIM_FREQ_HZ,
             "plan_sha256": plan_sha256(self.config.tasks, self.config.episodes_per_task),
         }
+
+
+def allocator_environment() -> dict[str, str]:
+    """Cap glibc malloc arenas so SAPIEN's loader threads do not inflate host memory."""
+    return {"MALLOC_ARENA_MAX": os.environ.get("MALLOC_ARENA_MAX") or DEFAULT_MALLOC_ARENA_MAX}
 
 
 def asset_environment(root: Path) -> dict[str, str]:

@@ -15,7 +15,12 @@ from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, neste
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 
-from .adapter import EvoDexBenchBenchmarkAdapter, EvoDexBenchRuntimeConfig, asset_environment
+from .adapter import (
+    EvoDexBenchBenchmarkAdapter,
+    EvoDexBenchRuntimeConfig,
+    allocator_environment,
+    asset_environment,
+)
 from .protocol import (
     ACTION_BOUNDS_POLICY,
     ACTION_REPRESENTATION,
@@ -76,7 +81,8 @@ class EvoDexBenchBenchmarkFactory:
             (str(python), "-c", check),
             check=True, cwd=root,
             env={
-                **os.environ, "PYTHONPATH": str(kit_import_root()), **asset_environment(assets),
+                **os.environ, "PYTHONPATH": str(kit_import_root()),
+                **asset_environment(assets), **allocator_environment(),
                 "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
             },
         )

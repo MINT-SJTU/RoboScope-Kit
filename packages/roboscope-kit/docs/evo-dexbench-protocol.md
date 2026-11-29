@@ -40,26 +40,32 @@ under `native-logs/<task>-wave-<NN>.jsonl`; a retried wave keeps the failed atte
 ## Host memory
 
 A simulator subprocess needs much more memory while its scene loads than afterwards. While the
-render resources load, SAPIEN's native layer runs about 1,100 (`kitchen` scenes) to 2,700
-(`studio` scenes) threads per environment, independent of CPU affinity, and their working memory
-peaks at 8–22 GiB per environment; once reset, a `studio` environment needs about 1.3 GiB. Until
+render resources load, SAPIEN's native layer (`SVModel::loadAsync`) runs about 1,100 (`kitchen`
+scenes) to 2,700 (`studio` scenes) short-lived threads per environment, independent of CPU affinity.
+Under glibc's default arena ceiling (`8 * nproc`, up to 1,024 arenas on 128-core hosts), those
+threads allocate hundreds of 64 MiB non-main arenas that each retain 16–32 MiB during the build and
+leave fragmented arenas pinned even after `malloc_trim(0)`. Until
 [Evo-DexBench #2](https://github.com/MINT-SJTU/Evo-DexBench/pull/2), the four environments of a
 wave loaded at once and glibc kept most of the freed peak, so a Worker held 27–36 GiB (`kitchen`)
-or 79–89 GiB (`studio`) for its whole run.
+or 79–89 GiB (`studio`) for its whole run; with #2 alone, one `studio` Worker still peaked at
+23–28 GiB while loading (`m01_v1`: 26.7 GiB on a 128-core RTX 4090 host, glibc 2.35; `m04_v1`:
+13.3 GiB).
 
-The pinned revision includes that fix: the environments load one at a time and return freed heap
-memory to the system after every build. Measured with four environments on 2026-11-25, one RTX 4090
-host, glibc 2.35:
+Workers and `--self-test` therefore default `MALLOC_ARENA_MAX=4` (honoring any explicit
+`MALLOC_ARENA_MAX` in the caller's environment) and pass a shared `build_lock_dir` under
+`worker-state/evodex-build-locks` to upstream `CPUParallelEnv`, so both environments within a Worker
+and multiple Workers in one run build scenes one at a time. Measured with four environments on
+2026-11-29 (glibc 2.35, `MALLOC_ARENA_MAX=4`, cgroup v2 hard memory cap):
 
-| Scene | Tasks | Peak while loading | After loading | First load |
-|---|---|---:|---:|---:|
-| `studio` (m01) | m01 m03 m05 m07 m13–m15, b02 b04 b06 b09 b11–b15 | 26.7 GiB | 6.1 GiB | 177 s |
-| `kitchen` (m04) | the other 14 | 13.3 GiB | 5.7 GiB | 92 s |
+| Scene | Tasks | Peak while loading (default glibc → `MALLOC_ARENA_MAX=4`) | After loading |
+|---|---|---:|---:|
+| `studio` (`m01_v1`) | m01 m03 m05 m07 m13–m15, b02 b04 b06 b09 b11–b15 | 22.9–28.4 GiB → **6.0–7.3 GiB** | ~5–6 GiB |
+| `kitchen` (`m04_v1`) | the other 14 | 13.3–16.0 GiB → **~7.9 GiB** | ~5 GiB |
 
-Memory grows about 35% during a rollout. Size a host for the load peak per Worker that may load at
-the same time; a Worker that exceeds its container's memory limit loses environment subprocesses
-(`BrokenPipeError`/`EOFError`), usually with no OOM kill reported. Loading one at a time changes no
-result: the upstream pull request compared observations, rewards and episode records bit for bit.
+Memory grows about 35% during a rollout. A Worker that exceeds its container's memory limit loses
+environment subprocesses (`BrokenPipeError`/`EOFError`), usually with no OOM kill reported. Capping
+malloc arenas and serializing scene builds changes no simulation result: observations, rewards and
+episode records match bit for bit.
 
 ## Policy interface
 
