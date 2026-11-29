@@ -15,7 +15,7 @@ with, the Policy file, and the configuration merged into the checkpoint's `confi
 | [`libero_pro/`](libero_pro/demo.yaml) | [`StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1`](https://huggingface.co/StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1) | the 16 `libero_{goal,spatial,10,object}_{object,swap,lan,task}` suites | `7e4a473` | `starvla_policy.py` |
 | [`libero_plus/`](libero_plus/demo.yaml) | [`StarVLA/Qwen3-VL-OFT-LIBERO-4in1`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-LIBERO-4in1) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` | `985c223` | `starvla_policy.py` |
 | [`robotwin/`](robotwin/demo.yaml) | [`StarVLA/Qwen3-VL-OFT-Robotwin2`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robotwin2) | `demo_clean`, `demo_randomized` | `7e4a473` | `starvla_policy.py` |
-| [`robodojo/`](robodojo/demo.yaml) | [`StarVLA/Qwen3vl4b-OFT-RoboDojo`](https://huggingface.co/StarVLA/Qwen3vl4b-OFT-RoboDojo) | `arx_x5`, `arx_x5_randomized` | `fcb0075` | `starvla_policy.py` |
+| [`robodojo/`](robodojo/demo.yaml) | [`StarVLA/Qwen3vl4b-OFT-RoboDojo`](https://huggingface.co/StarVLA/Qwen3vl4b-OFT-RoboDojo) | `arx_x5` | `fcb0075` | `starvla_policy.py` |
 | [`robocasa/`](robocasa/demo.yaml) | [`StarVLA/Qwen3-VL-OFT-Robocasa`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robocasa) | `tabletop` | `985c223` | `starvla_policy.py` |
 | [`calvin/`](calvin/demo.yaml) | [`Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D`](https://huggingface.co/Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D) | `task_D_D` | `985c223` | `starvla_policy.py` |
 | [`metaworld/`](metaworld/demo.yaml) | [`MINT-SJTU/starvla_metaworld_qwenpiv3_baseline_finetune`](https://huggingface.co/MINT-SJTU/starvla_metaworld_qwenpiv3_baseline_finetune) | `mt50` | `985c223` | `starvla_policy.py` |
@@ -195,3 +195,30 @@ STARVLA_ROOT=/path/to/starVLA /path/to/envs/starVLA/bin/python \
 
 The exporter copies the local resources referenced by the `framework` and `inference` sections, rewrites them
 to relative paths, and checks that the snapshot loads strictly.
+
+## RoboDojo Demo Evaluation
+
+Measured on 2026-11-29 with `starvla_policy.py` and `robodojo/demo.yaml` at `096033b` (0.8.0b97)
+(`StarVLA/Qwen3vl4b-OFT-RoboDojo` @ `97123d6ef9f88b99801d07f3ad0720ca7c539777`, upstream
+`starVLA@fcb00759f3b0fcc02aae71cc67aa7a3306317d5a`, `bfloat16`, `unnorm_key: arx_x5`, `execute_horizon: 16`,
+`state.joints` enabled, `do_sample: false`, `replicas=1`, `concurrency=1`, RTX 4090 D simulator + RTX 4090
+Policy server over LAN) on the four highest-success RoboDojo tasks (50 layouts each, 200 episodes total,
+`140,021` steps, `254.5 min` / `4.24 h` wall time). The simulator host ran a RoboDojo runtime built with
+roboscope-kit 0.8.0b35; the RoboDojo adapter and simulator patches have changed since only by negotiated
+camera sizes, and this Policy requests none, so its cameras render at 480 × 640 either way. The official
+columns are QwenOFT's per-task results in StarVLA's
+[RoboDojo README](https://github.com/starVLA/starVLA/blob/fcb00759f3b0fcc02aae71cc67aa7a3306317d5a/examples/simBenchmarks/RoboDojo/README.md#per-task-results):
+
+| Task | Layouts | Kit SR | Kit Mean Score | Kit Time | Official QwenOFT SR | Official Mean Score |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `insert_tubes` (`arx_x5`) | 50 | 38.00% (19/50) | 49.60 | 40.9 min | 40.00% | 51.60 |
+| `build_tower` (`arx_x5`) | 50 | 26.00% (13/50) | 43.80 | 79.0 min | 36.00% | 50.60 |
+| `put_bottles_into_dustbin` (`arx_x5`) | 50 | 24.00% (12/50) | 40.60 | 60.1 min | 22.00% | 40.90 |
+| `stack_bowls` (25 `arx_x5` + 25 `arx_x5_randomized`) | 50 | 14.00% (7/50) | 16.70 | 74.5 min | 18.00% | 21.00 |
+| **4-task Mean** | **200** | **25.50% (51/200)** | **37.68** | **254.5 min** | **29.00%** | **41.03** |
+
+Per RoboDojo's `summarize_result.py` Generalization protocol, `stack_bowls` pools 25 base (`arx_x5`) and 25
+randomized (`arx_x5_randomized`) layouts for the 50-episode figure; the per-split breakdown is `stack_bowls`
+(`arx_x5`): `28.00%` (`7/25`), mean score `33.40`, `33.3 min`, and `stack_bowls_random` (`arx_x5_randomized`):
+`0.00%` (`0/25`), mean score `0.00`, `41.2 min` (which also matches narrowing `robodojo/demo.yaml` `suites`
+to `[arx_x5]`).
