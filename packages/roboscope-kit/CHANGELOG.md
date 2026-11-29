@@ -2,6 +2,15 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.8.0b97 - 2026-11-29
+
+- Add a StarVLA RoboDojo demo (`examples/starvla/robodojo/demo.yaml`) pinned to `StarVLA/Qwen3vl4b-OFT-RoboDojo`,
+  and extend `examples/starvla/starvla_policy.py` for RoboDojo and RoboCasa365: optional
+  `inference.execute_horizon` (executing the leading steps of a longer predicted chunk), list-valued
+  `inference.inputs.state` concatenation, latest-frame extraction for temporal observation stacks,
+  selective `ComposedModalityTransform` state application, and OpenCV `INTER_AREA` preprocessing for both
+  benchmarks.
+
 ## 0.8.0b93 - 2026-11-27
 
 - Describe the options of the RoboCasa365 Diffusion Policy example scripts in `--help`. `compare_native.py` and
