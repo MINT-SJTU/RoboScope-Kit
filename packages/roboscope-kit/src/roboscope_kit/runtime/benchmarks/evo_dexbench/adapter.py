@@ -103,6 +103,7 @@ class EvoDexBenchBenchmarkAdapter:
                 "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 **asset_environment(self.config.asset_root),
                 **allocator_environment(),
+                **runtime_tuning_environment(),
                 "OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads, "NUMEXPR_NUM_THREADS": threads,
                 "PYTHONDONTWRITEBYTECODE": "1",
@@ -166,6 +167,16 @@ class EvoDexBenchBenchmarkAdapter:
 def allocator_environment() -> dict[str, str]:
     """Cap glibc malloc arenas so SAPIEN's loader threads do not inflate host memory."""
     return {"MALLOC_ARENA_MAX": os.environ.get("MALLOC_ARENA_MAX") or DEFAULT_MALLOC_ARENA_MAX}
+
+
+def runtime_tuning_environment() -> dict[str, str]:
+    """Forward optional Evo-DexBench throughput switches to Worker processes."""
+    env: dict[str, str] = {}
+    for key in ("EVO_DEXBENCH_CONCURRENT_BUILDS", "EVO_DEXBENCH_SKIP_DONE_INFERENCE"):
+        value = os.environ.get(key)
+        if value:
+            env[key] = value
+    return env
 
 
 def asset_environment(root: Path) -> dict[str, str]:

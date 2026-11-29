@@ -35,7 +35,13 @@ from roboscope_kit.runtime.benchmarks.evo_dexbench.protocol import (
     SIM_FREQ_HZ,
     TASKS_BY_ID,
 )
-from roboscope_kit.runtime.benchmarks.evo_dexbench.worker import TaskEnvironment
+from roboscope_kit.runtime.benchmarks.evo_dexbench.worker import (
+    DEFAULT_CONCURRENT_BUILDS,
+    KitWaveSession,
+    TaskEnvironment,
+    _WaveDoneTrackingEnv,
+    concurrent_build_slots,
+)
 
 
 def _manifest(tmp_path: Path) -> BenchmarkManifest:
@@ -201,4 +207,120 @@ def test_task_environment_shares_build_lock_dir_across_workers(
     expected_lock_dir = shared_state_dir / "evodex-build-locks"
     assert [call["task_id"] for call in calls] == ["m01_v1", "m04_v1", "m02_v1"]
     assert all(call["build_lock_dir"] == expected_lock_dir for call in calls)
+    assert all(call["concurrent_builds"] == DEFAULT_CONCURRENT_BUILDS for call in calls)
     assert closed == ["m01_v1", "m02_v1", "m04_v1"]
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [
+        (None, DEFAULT_CONCURRENT_BUILDS),
+        ("", DEFAULT_CONCURRENT_BUILDS),
+        ("1", 1),
+        ("4", 4),
+    ],
+)
+def test_concurrent_build_slots_respects_env(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str | None,
+    expected: int,
+) -> None:
+    if env_value is None:
+        monkeypatch.delenv("EVO_DEXBENCH_CONCURRENT_BUILDS", raising=False)
+    else:
+        monkeypatch.setenv("EVO_DEXBENCH_CONCURRENT_BUILDS", env_value)
+    assert concurrent_build_slots() == expected
+
+
+@pytest.mark.parametrize("bad_value", ["0", "-2", "abc"])
+def test_concurrent_build_slots_rejects_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_value: str,
+) -> None:
+    monkeypatch.setenv("EVO_DEXBENCH_CONCURRENT_BUILDS", bad_value)
+    with pytest.raises(ValueError, match="EVO_DEXBENCH_CONCURRENT_BUILDS"):
+        concurrent_build_slots()
+
+
+def test_kit_wave_session_skips_finished_slots_in_policy_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+
+    fake_policy_api = types.ModuleType("dex_benchmark.policy_api")
+    fake_features = types.ModuleType("dex_benchmark.policy_api.policy_features")
+    fake_features.decode_semantic_action = lambda arr, emb: {"right": {"arr": arr.copy()}}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "dex_benchmark", types.ModuleType("dex_benchmark"))
+    monkeypatch.setitem(sys.modules, "dex_benchmark.policy_api", fake_policy_api)
+    monkeypatch.setitem(sys.modules, "dex_benchmark.policy_api.policy_features", fake_features)
+
+    frame_calls: list[str] = []
+
+    def _fake_frame(model_input: Any, embodiment: str) -> dict[str, Any]:
+        frame_calls.append(model_input["slot"])
+        return {"state": np.zeros((7,), dtype=np.float32)}
+
+    monkeypatch.setattr(
+        "roboscope_kit.runtime.benchmarks.evo_dexbench.worker.frame",
+        _fake_frame,
+    )
+
+    batches_sent: list[tuple[str, ...]] = []
+
+    class _FakeClient:
+        def reset(self, context: Any) -> None:
+            pass
+
+        def end_episode(self, episode_id: str) -> None:
+            pass
+
+        def act_batch(self, observations: tuple[Any, ...]) -> tuple[Any, ...]:
+            batches_sent.append(tuple(obs.episode_id for obs in observations))
+            return tuple(
+                roboscope_kit.ActionChunk(np.ones((2, 30), dtype=np.float32) * (idx + 1))
+                for idx in range(len(observations))
+            )
+
+    task = TASKS_BY_ID["m04_v1"]
+    session = KitWaveSession(_FakeClient(), task, skip_done=True)  # type: ignore[arg-type]
+    contexts = [
+        roboscope_kit.EpisodeContext(f"ep-{i}", task.task_id, {}) for i in range(NATIVE_ENVS)
+    ]
+    session.begin(contexts)
+    session.reset()
+
+    class _FakeEnv:
+        num_envs = NATIVE_ENVS
+
+        def reset(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+            return {}, {}
+
+        def step(self, actions: Any) -> tuple[dict[str, Any], Any, Any, Any, dict[str, Any]]:
+            return {}, 0.0, [True, False, True, False], [False, False, False, False], {}
+
+    tracked = _WaveDoneTrackingEnv(_FakeEnv(), session)
+    tracked.reset()
+
+    inputs = [{"slot": f"s{i}", "instruction": "press slider"} for i in range(NATIVE_ENVS)]
+    # Step 0: all 4 slots active -> batch of 4
+    out0 = session.act_batch(inputs)
+    assert batches_sent == [("ep-0", "ep-1", "ep-2", "ep-3")]
+    assert len(out0) == 4
+    # Env step finishes slots 0 and 2
+    tracked.step(out0)
+    assert session.done == [True, False, True, False]
+    # Step 1 (remaining=1 < 2): frame only called for active slots 1 and 3
+    frame_calls.clear()
+    session.act_batch(inputs)
+    assert frame_calls == ["s1", "s3"]
+    # Step 2 (remaining=0): only active slots 1 and 3 sent to policy
+    frame_calls.clear()
+    out2 = session.act_batch(inputs)
+    assert frame_calls == ["s1", "s3"]
+    assert batches_sent[-1] == ("ep-1", "ep-3")
+    assert session.skipped_slot_inferences == 2
+    # Finished slots received finite zero dummy actions, active slots got policy actions
+    assert np.all(out2[0]["right"]["arr"] == 0.0)
+    assert np.all(out2[2]["right"]["arr"] == 0.0)
+    assert np.all(out2[1]["right"]["arr"] == 1.0)
+    assert np.all(out2[3]["right"]["arr"] == 2.0)
