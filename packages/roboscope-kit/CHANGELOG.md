@@ -2,6 +2,11 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.8.0b103 - 2026-11-30
+
+- Add one-line `--help` descriptions for the seven undocumented options of the XPolicyLab
+  example's `compare_native.py`, and fix its Ruff findings. Behavior is unchanged.
+
 ## 0.8.0b100 - 2026-11-29
 
 - Add RoboInF `test` and `test_random` (all eight tasks, 861 cases each) with absolute joint14 actions, scored
