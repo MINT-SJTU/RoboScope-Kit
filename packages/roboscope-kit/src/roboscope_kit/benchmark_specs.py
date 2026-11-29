@@ -21,6 +21,7 @@ class BenchmarkName(str, Enum):  # noqa: UP042 -- benchmark environments include
     ROBOCASA365 = "robocasa365"
     EVO_DEXBENCH = "evo_dexbench"
     ROBOTWIN = "robotwin"
+    ROBOINF = "roboinf"
     CALVIN = "calvin"
     METAWORLD = "metaworld"
     ROBODOJO = "robodojo"
@@ -317,6 +318,20 @@ class RoboTwinBenchmarkDefinition(BenchmarkDefinition):
 
     def action(self, _suite: str) -> ActionSpec:
         return ActionSpec("action.robot", "Absolute dual-arm joint and gripper target.", 14)
+
+
+class RoboInFBenchmarkDefinition(RoboTwinBenchmarkDefinition):
+    """Fixed native camera views and absolute bimanual joint targets."""
+
+    name = BenchmarkName.ROBOINF
+    protocol_version = "roboinf-test-v1"
+    supported_action_representations = ("roboinf.joint14_absolute",)
+    default_action_representation = "roboinf.joint14_absolute"
+
+    def action(self, _suite: str) -> ActionSpec:
+        return ActionSpec(
+            "action.robot", "Absolute dual-arm joint and gripper target.", 14, additional_dtypes=("float64",)
+        )
 
 
 class RoboDojoBenchmarkDefinition(BenchmarkDefinition):
@@ -649,6 +664,7 @@ _DEFINITIONS: dict[BenchmarkName, BenchmarkDefinition] = {
         RoboCasa365BenchmarkDefinition(),
         EvoDexBenchBenchmarkDefinition(),
         RoboTwinBenchmarkDefinition(),
+        RoboInFBenchmarkDefinition(),
         RoboDojoBenchmarkDefinition(),
         CalvinBenchmarkDefinition(),
         MetaworldBenchmarkDefinition(),
