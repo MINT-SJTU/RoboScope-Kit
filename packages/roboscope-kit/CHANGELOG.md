@@ -2,14 +2,16 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
-## 0.8.0b94 - 2026-11-27
+## 0.8.0b99 - 2026-11-29
 
 - Add Evo-DexBench (partial: 10 of 30 tasks compared with the native evaluator so far; `evo_dexbench`,
   suites `single_hand` and `bimanual`): the standard `evaluation_v1`
   protocol of the pinned source (30 tasks, 100 episodes per task over five conditions), run as
   upstream waves of four CPU environments through the upstream evaluator with a Kit Policy session.
   Workers raise their open-file limit to the hard limit, since PartNet-heavy scenes exceed the common
-  1,024. The runtime builder pins the source, packages and asset bundle and takes PartNet-Mobility from
+  1,024, default `MALLOC_ARENA_MAX=4` (honoring any explicit caller override) to eliminate glibc arena
+  build spikes, and share a `build_lock_dir` across Workers under `worker-state/evodex-build-locks`.
+  The runtime builder pins the source, packages and asset bundle and takes PartNet-Mobility from
   the user's own download or token. Shard results merge per task and per condition, for any
   episode count. Native logs share one directory, so a wave retried on any Worker keeps the failed
   attempt's log as `.failed-N.jsonl`. The protocol notes document the host memory a Worker needs
@@ -22,6 +24,15 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   CUDA device the example replays the 100-step DDPM loop as a CUDA graph, bit-identical to eager
   sampling: a batch of four takes 71 ms instead of 435 ms on an RTX 4090, and with four evaluations
   sharing the host under CUDA MPS a Kit Worker steps 48 instead of 28 steps/s, with the same results.
+
+## 0.8.0b97 - 2026-11-29
+
+- Add a StarVLA RoboDojo demo (`examples/starvla/robodojo/demo.yaml`) pinned to `StarVLA/Qwen3vl4b-OFT-RoboDojo`,
+  and extend `examples/starvla/starvla_policy.py` for RoboDojo and RoboCasa365: optional
+  `inference.execute_horizon` (executing the leading steps of a longer predicted chunk), list-valued
+  `inference.inputs.state` concatenation, latest-frame extraction for temporal observation stacks,
+  selective `ComposedModalityTransform` state application, and OpenCV `INTER_AREA` preprocessing for both
+  benchmarks.
 
 ## 0.8.0b93 - 2026-11-27
 
