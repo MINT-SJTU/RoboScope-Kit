@@ -254,12 +254,12 @@ class Recorder:
         args_list = list(args)
         kwargs_dict = dict(kwargs)
         cls_name = type(self).__name__
-        if cls_name == "RenderShapeTriangleMesh":
-            if args_list and isinstance(args_list[0], (str, Path)):
-                args_list[0] = _abs_if_path_arg(args_list[0])
-            if "filename" in kwargs_dict:
-                kwargs_dict["filename"] = _abs_if_path_arg(kwargs_dict["filename"])
-        elif cls_name in ("RenderTexture2D", "RenderTexture", "RenderCubemap"):
+        if cls_name in (
+            "RenderShapeTriangleMesh",
+            "RenderTexture2D",
+            "RenderTexture",
+            "RenderCubemap",
+        ):
             if args_list and isinstance(args_list[0], (str, Path)):
                 args_list[0] = _abs_if_path_arg(args_list[0])
             if "filename" in kwargs_dict:
@@ -1243,8 +1243,8 @@ def install_worker(address: str) -> None:
     sapien.Scene.set_ambient_light = set_ambient_light
 
     import torch
-    from mani_skill.envs.utils.system import backend as ms_backend
     from mani_skill.envs import sapien_env as ms_sapien_env
+    from mani_skill.envs.utils.system import backend as ms_backend
 
     orig_parse_backend = ms_backend.parse_sim_and_render_backend
 

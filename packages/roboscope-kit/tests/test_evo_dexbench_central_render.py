@@ -38,7 +38,6 @@ from roboscope_kit.runtime.benchmarks.evo_dexbench.protocol import (
     TASKS_BY_ID,
 )
 
-
 FAKE_SERVICE_MODULE = """
 import argparse, os, signal, socket, sys, time
 parser = argparse.ArgumentParser()
