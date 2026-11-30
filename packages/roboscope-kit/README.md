@@ -140,13 +140,13 @@ scripts, and `roboscope build` runs them:
 roboscope build libero
 ```
 
-The runtime is built into `~/.roboscope/<benchmark>`. Runtimes take several GB to tens of GB, so the command
+The runtime is built into `~/.roboscope/benchmarks/<benchmark>`. Runtimes take several GB to tens of GB, so the command
 refuses a first build, before it downloads anything, when the disk has less free space than the benchmark
 needs. To build elsewhere, give the directory (`roboscope build libero <dir>`) or set `ROBOSCOPE_HOME` to
-build every runtime into `$ROBOSCOPE_HOME/<benchmark>`. A failed build continues from its finished steps when
+build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`. A failed build continues from its finished steps when
 the same command runs again. A runtime records its own path, so to move one to another disk, move the
 directory and leave a symbolic link at the old path. After the build
-it records the install directory in `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json`, where `roboscope eval`
+it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
 and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa
 GR-1 Tabletop, RoboInF and RoboTwin; the other benchmarks build from a clone of this repository with
 `bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
@@ -162,7 +162,7 @@ roboscope eval libero libero_10 \
 `--checkpoint` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
 before starting the evaluation. `toy` defaults to the reference controller it ships. The Policy command is checked
 before every run. Without `--runtime`, the runtime `roboscope build` registered is used, then
-`$ROBOSCOPE_HOME/<benchmark>`.
+`$ROBOSCOPE_HOME/benchmarks/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
 scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
 `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
@@ -279,7 +279,7 @@ Renderer memory per Worker can leave room for another replica on each GPU but no
 ### Reusing what an evaluation learned
 
 After an evaluation, the runtime stores the searched `K`/`g` and the mean episode time of each task in a run
-cache (`$XDG_CACHE_HOME/roboscope-kit/run-cache/`, or `ROBOSCOPE_RUN_CACHE_DIR`). The entry is keyed by the
+cache (`~/.roboscope/cache/run-cache/`, `$ROBOSCOPE_HOME/cache/run-cache/`, or `ROBOSCOPE_RUN_CACHE_DIR`). The entry is keyed by the
 kit version and benchmark manifest, the benchmark, suite and episode count, the checkpoint files and Policy
 config, the GPU models, the CPU quota, the host memory limit, CUDA MPS and the evaluation mode (`--eval-mode`). The next evaluation with the same key skips the search
 and records `"autotune": {"mode": "cached", ...}`. A run reduced by `--tasks` or `--episodes` first uses the

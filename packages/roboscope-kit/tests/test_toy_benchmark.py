@@ -58,9 +58,9 @@ if __name__ == "__main__":
 def isolated(tmp_path, monkeypatch):
     """A host without a GPU, a runtime registry or ROBOSCOPE_HOME, working in ``tmp_path``."""
 
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
+    monkeypatch.delenv("ROBOSCOPE_RUN_CACHE_DIR", raising=False)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     monkeypatch.chdir(tmp_path)
     return tmp_path
@@ -253,13 +253,13 @@ def test_readme_shows_the_shipped_policy() -> None:
 def test_build_uses_roboscope_home(isolated, monkeypatch) -> None:
     monkeypatch.setenv("ROBOSCOPE_HOME", str(isolated / "home"))
     assert cli.main(["build", "toy"]) == cli.EXIT_OK
-    assert (isolated / "home" / "toy" / cli.MANIFEST_NAME).is_file()
+    assert (isolated / "home" / "benchmarks" / "toy" / cli.MANIFEST_NAME).is_file()
 
 
 def test_build_without_a_directory_uses_the_default_home(isolated, monkeypatch, capsys) -> None:
     monkeypatch.setenv("HOME", str(isolated / "user"))
     assert cli.main(["build", "toy"]) == cli.EXIT_OK
-    runtime = isolated / "user" / ".roboscope" / "toy"
+    runtime = isolated / "user" / ".roboscope" / "benchmarks" / "toy"
     assert (runtime / cli.MANIFEST_NAME).is_file()
     assert (runtime / "reach_policy.py").is_file()
     assert cli.registered_runtimes() == {"toy": str(runtime)}

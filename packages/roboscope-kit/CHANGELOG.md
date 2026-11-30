@@ -20,6 +20,16 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   reduced by `--tasks` or `--episodes` says so. Such a run reuses the `K`/`g` of this host's full evaluation.
 - Shards merge only when their tasks and episode counts are equal.
 
+## 0.10.0b3 - 2026-11-30
+
+- Consolidate all local RoboScope Kit files under `~/.roboscope` (or `$ROBOSCOPE_HOME` when set), with
+  separate top-level subdirectories so benchmark names cannot collide with Kit metadata:
+  - Built benchmark runtimes move to `~/.roboscope/benchmarks/<benchmark>`.
+  - The runtime registry moves from `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json` to
+    `~/.roboscope/runtimes.json`.
+  - `policy-configs/` and `run-cache/` move from `$XDG_CACHE_HOME/roboscope-kit/` to `~/.roboscope/cache/`
+    (`ROBOSCOPE_RUN_CACHE_DIR` still overrides the run cache).
+
 ## 0.10.0b2 - 2026-11-30
 
 - `roboscope build <benchmark>` builds into `~/.roboscope/<benchmark>` when no install directory is given and

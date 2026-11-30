@@ -28,14 +28,13 @@ PYTHON = os.path.abspath(sys.executable)
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    """Isolate the runtime registry and ROBOSCOPE_HOME, and run from an empty working directory."""
+    """Isolate ~/.roboscope and ROBOSCOPE_HOME, and run from an empty working directory."""
 
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     which = cli.shutil.which
     monkeypatch.setattr(cli.shutil, "which",
                         lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else which(name))
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
+    monkeypatch.delenv("ROBOSCOPE_RUN_CACHE_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
     monkeypatch.delenv("KIT_PYTHON", raising=False)
     work = tmp_path / "work"
@@ -122,15 +121,25 @@ def test_manifest_comes_from_the_registry_then_roboscope_home(home, monkeypatch)
     with pytest.raises(cli.UsageError, match="roboscope build libero"):
         cli.plan_eval(args, NOW)
     monkeypatch.setenv("ROBOSCOPE_HOME", str(home / "rh"))
-    _runtime(home / "rh" / "libero")
+    _runtime(home / "rh" / "benchmarks" / "libero")
     assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
-        home / "rh" / "libero" / "benchmark-manifest.json")
+        home / "rh" / "benchmarks" / "libero" / "benchmark-manifest.json")
     registered = _runtime(home / "data" / "libero-runtime")
     cli.register_runtime(BenchmarkName.LIBERO, registered)
     assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
         registered / "benchmark-manifest.json")
-    stored = json.loads((home / "config" / "roboscope-kit" / "runtimes.json").read_text())
+    stored = json.loads((home / "rh" / "runtimes.json").read_text())
     assert stored == {"schema_version": 1, "runtimes": {"libero": str(registered)}}
+
+
+def test_run_cache_lives_under_roboscope_home(home, monkeypatch):
+    from roboscope_kit.runtime.benchmark import run_cache
+
+    assert run_cache.cache_root() == home / "user" / ".roboscope" / "cache" / "run-cache"
+    monkeypatch.setenv("ROBOSCOPE_HOME", str(home / "rh"))
+    assert run_cache.cache_root() == home / "rh" / "cache" / "run-cache"
+    monkeypatch.setenv("ROBOSCOPE_RUN_CACHE_DIR", str(home / "explicit-cache"))
+    assert run_cache.cache_root() == home / "explicit-cache"
 
 
 def test_missing_manifest_is_a_usage_error(home, capsys):
@@ -161,7 +170,7 @@ def test_policy_script_runs_with_this_python_in_the_current_directory(home):
     path = cli.policy_from_args(args, BenchmarkName.LIBERO)
     text = path.read_text()
     assert json.loads(text) == {"schema_version": 2, "command": [PYTHON, str(script)], "cwd": str(Path.cwd())}
-    assert path == home / "cache" / "roboscope-kit" / "policy-configs" / (
+    assert path == home / "user" / ".roboscope" / "cache" / "policy-configs" / (
         hashlib.sha256(text.encode()).hexdigest() + ".json")
     assert cli.policy_from_args(args, BenchmarkName.LIBERO) == path  # same input, same file
     _runtime(home / "sim")
@@ -873,7 +882,7 @@ def test_build_defaults_to_the_roboscope_directory_in_the_home(home, monkeypatch
     calls = []
     run = lambda command, env, check: calls.append(command) or SimpleNamespace(returncode=0)  # noqa: E731
     assert cli.command_build(_parse("build", "libero"), run=run) == cli.EXIT_OK
-    default = home / "user" / ".roboscope" / "libero"
+    default = home / "user" / ".roboscope" / "benchmarks" / "libero"
     assert calls[0][2] == str(default)
     _runtime(default)
     cli.registry_path().unlink()
@@ -907,9 +916,10 @@ def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
     assert cli.command_build(args, run=run) == cli.EXIT_OK
     command, kit_python = calls[0]
     assert command[0] == "bash" and Path(command[1]).name == "build-runtime.sh"
-    assert Path(command[1]).parent.name == "libero" and command[2] == str(home / "rh" / "libero")
+    expected = home / "rh" / "benchmarks" / "libero"
+    assert Path(command[1]).parent.name == "libero" and command[2] == str(expected)
     assert kit_python == PYTHON
-    assert cli.registered_runtimes() == {"libero": str(home / "rh" / "libero")}
+    assert cli.registered_runtimes() == {"libero": str(expected)}
     failed = cli.command_build(args, run=lambda *a, **k: SimpleNamespace(returncode=4))
     assert failed == cli.EXIT_FAILED
 

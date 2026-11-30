@@ -118,15 +118,18 @@ class _ParseError(Exception):
 
 
 def roboscope_home() -> Path:
-    """Where runtimes are built by default: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``."""
+    """Kit home for runtimes, registry and cache: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``."""
 
     value = os.environ.get("ROBOSCOPE_HOME", "").strip()
     return _absolute(value) if value else Path.home() / ".roboscope"
 
 
+def benchmarks_dir() -> Path:
+    return roboscope_home() / "benchmarks"
+
+
 def registry_path() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME", "").strip() or str(Path.home() / ".config")
-    return Path(base) / "roboscope-kit" / "runtimes.json"
+    return roboscope_home() / "runtimes.json"
 
 
 def registered_runtimes() -> dict[str, str]:
@@ -176,7 +179,7 @@ def resolve_manifest(benchmark: BenchmarkName, given: Path | None) -> Path:
     registered = registered_runtimes().get(benchmark.value)
     if registered is not None and (benchmark not in BUILTIN_BENCHMARKS or Path(registered).is_dir()):
         return manifest_in(Path(registered))
-    default = roboscope_home() / benchmark.value / MANIFEST_NAME
+    default = benchmarks_dir() / benchmark.value / MANIFEST_NAME
     if default.is_file():
         return default
     if benchmark in BUILTIN_BENCHMARKS:
@@ -281,8 +284,7 @@ def python_imports_kit(python: str, assignments: Sequence[str] = ()) -> bool:
 
 
 def policy_configs_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME", "").strip() or str(Path.home() / ".cache")
-    return Path(base) / "roboscope-kit" / "policy-configs"
+    return roboscope_home() / "cache" / "policy-configs"
 
 
 def policy_config_text(
@@ -914,7 +916,7 @@ def command_check(args: argparse.Namespace) -> int:
 
 
 def install_dir_for(benchmark: BenchmarkName, given: Path | None) -> Path:
-    return _absolute(given) if given is not None else roboscope_home() / benchmark.value
+    return _absolute(given) if given is not None else benchmarks_dir() / benchmark.value
 
 
 def unsupported_build_message(benchmark: BenchmarkName, install_dir: str) -> str:
@@ -1071,7 +1073,7 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--runtime", type=Path, metavar="DIR",
         help="the benchmark's runtime directory, or its benchmark-manifest.json "
-        "(default: the runtime `roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
+        "(default: the runtime `roboscope build` registered, then $ROBOSCOPE_HOME/benchmarks/<benchmark>)",
     )
     evaluate.add_argument(
         "--output-dir", type=Path, metavar="DIR",
@@ -1135,7 +1137,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "runtime", type=Path, nargs="?", metavar="RUNTIME",
         help="runtime directory or its benchmark-manifest.json (default: the registered runtime, then "
-        "$ROBOSCOPE_HOME/<benchmark>)",
+        "$ROBOSCOPE_HOME/benchmarks/<benchmark>)",
     )
     check.add_argument(
         "--output-dir", type=Path, metavar="DIR",
@@ -1152,8 +1154,8 @@ def build_parser() -> argparse.ArgumentParser:
     _benchmark_argument(build, "benchmark to build")
     build.add_argument(
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
-        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>, with ROBOSCOPE_HOME defaulting "
-        "to ~/.roboscope)",
+        help="directory to build into (default: $ROBOSCOPE_HOME/benchmarks/<benchmark>, with ROBOSCOPE_HOME "
+        "defaulting to ~/.roboscope)",
     )
     build.set_defaults(handler=command_build)
 
@@ -1171,7 +1173,7 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument(
         "--runtime", type=Path, metavar="DIR",
         help="runtime directory the shards used, or its benchmark-manifest.json (default: the runtime "
-        "`roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
+        "`roboscope build` registered, then $ROBOSCOPE_HOME/benchmarks/<benchmark>)",
     )
     merge.add_argument(
         "--output-dir", type=Path, metavar="DIR",
