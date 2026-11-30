@@ -2,7 +2,7 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
-## 0.9.0b1 - 2026-11-27
+## 0.9.0b1 - 2026-11-30
 
 - Add the `roboscope` command (also `python -m roboscope_kit`) with `eval`, `check`, `build` and `merge`. It
   only assembles arguments and calls the benchmark runtime and shard merge, which are unchanged. `python -m
