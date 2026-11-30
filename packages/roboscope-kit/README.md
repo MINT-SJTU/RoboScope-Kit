@@ -146,7 +146,7 @@ needs. To build elsewhere, give the directory (`roboscope build libero <dir>`) o
 build every runtime into `$ROBOSCOPE_HOME/<benchmark>`. A failed build continues from its finished steps when
 the same command runs again. A runtime records its own path, so to move one to another disk, move the
 directory and leave a symbolic link at the old path. After the build
-it records the install directory in `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json`, where `roboscope eval`
+it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
 and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa
 GR-1 Tabletop, RoboInF and RoboTwin; the other benchmarks build from a clone of this repository with
 `bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
@@ -241,7 +241,7 @@ Renderer memory per Worker can leave room for another replica on each GPU but no
 ### Reusing what an evaluation learned
 
 After an evaluation, the runtime stores the searched `K`/`g` and the mean episode time of each task in a run
-cache (`$XDG_CACHE_HOME/roboscope-kit/run-cache/`, or `ROBOSCOPE_RUN_CACHE_DIR`). The entry is keyed by the
+cache (`~/.roboscope/cache/run-cache/`, `$ROBOSCOPE_HOME/cache/run-cache/`, or `ROBOSCOPE_RUN_CACHE_DIR`). The entry is keyed by the
 kit version and benchmark manifest, the benchmark, suite and episode count, the checkpoint files and Policy
 config, the GPU models, the CPU quota, the host memory limit, CUDA MPS and the evaluation mode (`--eval-mode`). The next evaluation with the same key skips the search
 and records `"autotune": {"mode": "cached", ...}`. Every evaluation hands out work items of the longest tasks

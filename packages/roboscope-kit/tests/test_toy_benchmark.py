@@ -58,9 +58,9 @@ if __name__ == "__main__":
 def isolated(tmp_path, monkeypatch):
     """A host without a GPU, a runtime registry or ROBOSCOPE_HOME, working in ``tmp_path``."""
 
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
+    monkeypatch.delenv("ROBOSCOPE_RUN_CACHE_DIR", raising=False)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     monkeypatch.chdir(tmp_path)
     return tmp_path

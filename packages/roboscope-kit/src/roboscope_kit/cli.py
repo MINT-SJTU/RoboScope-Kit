@@ -106,15 +106,14 @@ class _ParseError(Exception):
 
 
 def roboscope_home() -> Path:
-    """Where runtimes are built by default: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``."""
+    """Kit home for runtimes, registry and cache: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``."""
 
     value = os.environ.get("ROBOSCOPE_HOME", "").strip()
     return _absolute(value) if value else Path.home() / ".roboscope"
 
 
 def registry_path() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME", "").strip() or str(Path.home() / ".config")
-    return Path(base) / "roboscope-kit" / "runtimes.json"
+    return roboscope_home() / "runtimes.json"
 
 
 def registered_runtimes() -> dict[str, str]:
@@ -269,8 +268,7 @@ def python_imports_kit(python: str, assignments: Sequence[str] = ()) -> bool:
 
 
 def policy_configs_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME", "").strip() or str(Path.home() / ".cache")
-    return Path(base) / "roboscope-kit" / "policy-configs"
+    return roboscope_home() / "cache" / "policy-configs"
 
 
 def policy_config_text(

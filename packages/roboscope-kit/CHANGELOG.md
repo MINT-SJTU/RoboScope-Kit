@@ -2,6 +2,14 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.10.0b3 - 2026-11-30
+
+- Store the runtime registry and caches under `~/.roboscope` (or `$ROBOSCOPE_HOME` when set) alongside built
+  runtimes: `runtimes.json` moves from `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json` to
+  `~/.roboscope/runtimes.json`, and `policy-configs/` and `run-cache/` move from
+  `$XDG_CACHE_HOME/roboscope-kit/` to `~/.roboscope/cache/` (`ROBOSCOPE_RUN_CACHE_DIR` still overrides the
+  run cache).
+
 ## 0.10.0b2 - 2026-11-30
 
 - `roboscope build <benchmark>` builds into `~/.roboscope/<benchmark>` when no install directory is given and

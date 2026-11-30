@@ -33,8 +33,9 @@ def cache_root() -> Path:
     explicit = os.environ.get("ROBOSCOPE_RUN_CACHE_DIR")
     if explicit:
         return Path(explicit)
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "roboscope-kit" / "run-cache"
+    home = os.environ.get("ROBOSCOPE_HOME", "").strip()
+    base = Path(os.path.abspath(Path(home).expanduser())) if home else Path.home() / ".roboscope"
+    return base / "cache" / "run-cache"
 
 
 def gpu_models(gpu_devices: Sequence[str]) -> list[str]:
