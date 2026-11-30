@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -376,16 +377,16 @@ def test_merge_refuses_an_unknown_suite(home, capsys):
 
 
 def test_merge_calls_the_shard_merge(home, monkeypatch, capsys):
-    from roboscope_kit.runtime.benchmark import merge
+    from roboscope_kit.runtime.benchmark import shard_merge
 
     _runtime(home / "sim", "robotwin", ("demo_clean",))
     seen = []
-    monkeypatch.setattr(merge, "main", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(shard_merge, "main", lambda argv: seen.append(argv) or 0)
     code = cli.main(["merge", "robotwin", "demo_clean", "--shard-dir", "s0",
                      "--benchmark-manifest", str(home / "sim"), "--output-dir", "m"])
     assert code == cli.EXIT_OK and len(seen) == 1
     assert "merged into" in capsys.readouterr().out
-    monkeypatch.setattr(merge, "main", lambda argv: 1)
+    monkeypatch.setattr(shard_merge, "main", lambda argv: 1)
     assert cli.main(["merge", "robotwin", "demo_clean", "--shard-dir", "s0",
                      "--benchmark-manifest", str(home / "sim"), "--output-dir", "m2"]) == cli.EXIT_FAILED
 
@@ -439,7 +440,7 @@ def test_check_parses_like_the_earlier_self_test(home, benchmark):
 
 
 def test_merge_parses_like_the_earlier_command(home):
-    from roboscope_kit.runtime.benchmark import merge
+    from roboscope_kit.runtime.benchmark import shard_merge
 
     runtime = _runtime(home / "sim" / "robotwin", "robotwin", ("demo_clean",))
     manifest = runtime / "benchmark-manifest.json"
@@ -450,7 +451,15 @@ def test_merge_parses_like_the_earlier_command(home):
         new = cli.plan_merge(_parse("merge", "robotwin", "demo_clean", "--shard-dir", "/runs/shard-0",
                                     "--shard-dir", "/runs/shard-1", "--benchmark-manifest", str(runtime),
                                     "--output-dir", "/runs/merged", *extra), NOW).argv
-        _same(merge.parse_args(new), merge.parse_args(old))
+        _same(shard_merge.parse_args(new), shard_merge.parse_args(old))
+
+
+@pytest.mark.parametrize("module", ["roboscope_kit.runtime.benchmark",
+                                    "roboscope_kit.runtime.benchmark.shard_merge"])
+def test_the_deprecated_module_commands_still_work(module):
+    result = subprocess.run([PYTHON, "-m", module, "--help"], capture_output=True, text=True, check=False)
+    assert result.returncode == 0 and "--benchmark" in result.stdout
+    assert "deprecated" in result.stderr and "deprecated" not in result.stdout
 
 
 def test_relative_paths_are_the_only_rewritten_values(home):

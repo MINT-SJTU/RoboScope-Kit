@@ -115,8 +115,8 @@ scored evaluation. `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
 under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`. The command ends with
 one summary line (successes, evaluation time, output directory), or one JSON line with `--json`; it exits
-0 on success, 1 when the run fails, 2 when it cannot start, and 128 plus the signal number after SIGTERM or
-SIGHUP. Use a new or empty directory for each evaluation or check.
+0 on success, 1 when the run fails or the runtime refuses it, 2 when the command refuses its arguments, and
+128 plus the signal number after SIGTERM or SIGHUP. Use a new or empty directory for each evaluation or check.
 A directory containing only `errors.jsonl` can be retried; new errors are appended to preserve earlier
 failures. Pure preflight checks run before any evaluation artifacts are written. Once a run has produced
 other artifacts, choose a new directory: restarting the CLI does not resume it.

@@ -5,11 +5,12 @@
 
 ``roboscope`` and ``python -m roboscope_kit`` are the same program. It only assembles arguments: ``eval``
 and ``check`` call the unchanged benchmark runtime (:mod:`roboscope_kit.runtime.benchmark.cli`) with the
-argument list the earlier ``python -m roboscope_kit.runtime.benchmark`` command took, and ``merge`` calls
-the unchanged shard merge with its own arguments.
+argument list ``python -m roboscope_kit.runtime.benchmark`` takes, and ``merge`` calls the unchanged shard
+merge with its own arguments. Those two module commands are deprecated.
 
-Exit codes: 0 success; 1 the evaluation, check, build or merge ran and failed; 2 the command did not start
-because of its arguments or a failed precondition; 128 + N after signal N.
+Exit codes: 0 success; 1 the evaluation, check, build or merge failed, also when the runtime refused it before
+the first episode (a missing checkpoint, an output directory in use); 2 this command refused its arguments or
+a precondition; 128 + N after signal N.
 """
 
 from __future__ import annotations
@@ -477,10 +478,10 @@ def plan_merge(args: argparse.Namespace, now: datetime | None = None) -> Invocat
 
 
 def command_merge(args: argparse.Namespace) -> int:
-    from roboscope_kit.runtime.benchmark import merge
+    from roboscope_kit.runtime.benchmark import shard_merge
 
     invocation = plan_merge(args)
-    exit_code = EXIT_OK if merge.main(invocation.argv) == 0 else EXIT_FAILED
+    exit_code = EXIT_OK if shard_merge.main(invocation.argv) == 0 else EXIT_FAILED
     if exit_code == EXIT_OK:
         result = invocation.output_dir / "result.json"
         print(f"{PROG} merge {args.benchmark}/{args.suite}: merged into {result}")
