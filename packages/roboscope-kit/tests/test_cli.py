@@ -457,8 +457,9 @@ def test_relative_paths_are_the_only_rewritten_values(home):
     """Absolute arguments pass through; relative ones name the same files as absolute paths."""
 
     _runtime(home / "work" / "sim")
-    old = ["--benchmark", "libero", "--suite", "libero_10",
-           "--benchmark-manifest", "sim/benchmark-manifest.json", "--checkpoint-source", "ckpt", "--policy-config", "p.json", "--output-dir", "out"]
+    paths = ["--benchmark-manifest", "sim/benchmark-manifest.json", "--checkpoint-source", "ckpt",
+             "--policy-config", "p.json", "--output-dir", "out"]
+    old = ["--benchmark", "libero", "--suite", "libero_10", *paths]
     before = vars(runtime_cli.parse_args(old))
     after = vars(runtime_cli.parse_args(cli.plan_eval(_parse(
         "eval", "libero", "libero_10", "--benchmark-manifest", "sim/benchmark-manifest.json",
