@@ -334,6 +334,43 @@ def test_a_reduced_run_takes_the_full_evaluations_first_episodes(
         runtime.create(benchmark, suite, episodes=refused)
 
 
+@pytest.mark.parametrize("benchmark, default, reason", [
+    ("metaworld", 60, "every task has 50"), ("metaworld", 0, "must be positive"),
+    ("rlbench", 30, "every task has 25"), ("robomimic", 60, "every task has 50"),
+    ("calvin", 1001, "task_D_D has 1000"), ("robocasa365", 55, "every task has 50"),
+    ("robocasa365", 7, "must be a multiple of 5"), ("robotwin", 101, "every task has 100"),
+    ("libero_pro", 51, "every task has 50"), ("libero", 51, "every task has 50"),
+    ("libero_plus", 2, "every task has 1"), ("robocasa", 51, "every task has 50"),
+])
+def test_a_wrong_manifest_default_is_refused_before_the_policy_loads(
+    runtime, monkeypatch, capsys, benchmark, default, reason,
+):
+    from roboscope_kit.runtime.benchmark import cli
+
+    manifest = runtime.load(benchmark)
+    manifest.defaults["episodes"] = default
+    factory = benchmark_factory(BenchmarkName(benchmark))
+    request = runtime.request(benchmark, manifest.supported_suites[BenchmarkName(benchmark)][0])
+    refused = f"{benchmark} manifest defaults.episodes {default} exceeds" if "has" in reason else reason
+    for attempt in (factory.selection, factory.create):
+        with pytest.raises(ValueError, match=refused) as error:
+            attempt(request, manifest)
+        assert reason in str(error.value) and "manifest defaults.episodes" in str(error.value)
+    # An explicit count and a quick test do not use the default.
+    factory.selection(replace(request, episodes=5 if benchmark != "libero_plus" else 1), manifest)
+    factory.selection(replace(request, quick_test=True), manifest)
+    # The command refuses it before it would load the Policy.
+    monkeypatch.setattr(cli, "detect_gpu_devices", lambda: ("0",))
+    monkeypatch.setattr(cli, "_autotuned_run", lambda *a, **k: pytest.fail("the Policy was loaded"))
+    monkeypatch.setattr(cli, "load_benchmark_manifest", lambda path: manifest)
+    (runtime.tmp / "policy.json").write_text(json.dumps(
+        {"schema_version": 2, "command": [sys.executable, "p.py"], "cwd": str(runtime.tmp)}))
+    assert cli.main(["--benchmark", benchmark, "--suite", request.suite, "--benchmark-manifest", "m.json",
+                     "--checkpoint-source", str(runtime.tmp), "--output-dir", str(runtime.tmp / "run"),
+                     "--policy-config", str(runtime.tmp / "policy.json")]) == 1
+    assert "manifest defaults.episodes" in capsys.readouterr().err
+
+
 def test_simpler_env_still_clamps_to_each_variant(runtime):
     request = runtime.request("simpler_env", "widowx_visual_matching", episodes=10_000)
     factory, manifest = benchmark_factory(BenchmarkName.SIMPLER_ENV), runtime.load("simpler_env")
@@ -374,7 +411,7 @@ def test_a_quick_test_needs_no_episode_default_or_suite_protocol(runtime, benchm
 @pytest.mark.parametrize("tasks, episodes, problems", [
     (None, 101, ["robotwin --episodes 101 exceeds the full evaluation: every task has 100"]),
     (("click_bel", "open_laptop", "open_laptop"), 0, [
-        "demo_clean has no task 'click_bel'", "repeated task 'open_laptop'", "episodes must be positive",
+        "demo_clean has no task 'click_bel'", "repeated task 'open_laptop'", "must be positive",
         "the tasks of demo_clean are adjust_bottle, beat_block_hammer"]),
 ])
 def test_one_error_names_every_problem(runtime, tasks, episodes, problems):

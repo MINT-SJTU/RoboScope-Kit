@@ -14,7 +14,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   RoboCasa GR-1 Tabletop (50) refuse more than the full evaluation has. A LIBERO-Plus count above 1 used to be
   accepted and failed in the Worker on variants with a single initial state.
 - A RoboTwin manifest whose `defaults.episodes` is below the protocol's count runs that many and is partial; it
-  was refused before.
+  was refused before. A `defaults.episodes` above the full evaluation is refused before the Policy loads, on
+  LIBERO, LIBERO-Plus and RoboCasa GR-1 Tabletop too, which accepted it.
 - `result.json` has a `selection` object that says whether the run is partial, and the summary line of a run
   reduced by `--tasks` or `--episodes` says so. Such a run reuses the `K`/`g` of this host's full evaluation.
 - Shards merge only when their tasks and episode counts are equal.

@@ -97,24 +97,24 @@ def select(
         if problems:
             problems.append(f"the tasks of {request.suite} are {available or ', '.join(full)}")
     known = tuple(task for task in full if requested is None or task in requested)
-    if request.episodes is not None and not request.quick_test:
-        problems += _episode_problems(request, {task: full[task] for task in known or full}, multiple)
+    value = request.episodes if request.episodes is not None else default
+    if value is not None and not request.quick_test:
+        source = "--episodes" if request.episodes is not None else "manifest defaults.episodes"
+        limits = {task: full[task] for task in known or full}
+        problems += _episode_problems(f"{request.benchmark.value} {source}", int(value), limits, multiple)
     if problems:
         raise ValueError("; ".join(problems))
     if request.quick_test:
         task = quick_task if quick_task and requested is None else known[0]
         counts = {task: min(quick_episodes, full[task])}
     else:
-        value = request.episodes if request.episodes is not None else default
         counts = {task: full[task] if value is None else int(value) for task in known}
     return Selection(counts, full, inexact)
 
 
-def _episode_problems(request: BenchmarkRunRequest, limits: Mapping[str, int], multiple: int) -> list[str]:
-    episodes = request.episodes
-    name = request.benchmark.value
+def _episode_problems(name: str, episodes: int, limits: Mapping[str, int], multiple: int) -> list[str]:
     if episodes < 1:
-        return [f"{name} episodes must be positive"]
+        return [f"{name} must be positive; received {episodes}"]
     problems = []
     exceeded = {task: limit for task, limit in limits.items() if episodes > limit}
     if exceeded:
@@ -123,9 +123,9 @@ def _episode_problems(request: BenchmarkRunRequest, limits: Mapping[str, int], m
         else:
             shown = exceeded if len(limits) > 10 else limits
             listed = ", ".join(f"{task} has {limit}" for task, limit in shown.items())
-        problems.append(f"{name} --episodes {episodes} exceeds the full evaluation: {listed}")
+        problems.append(f"{name} {episodes} exceeds the full evaluation: {listed}")
     if episodes % multiple:
-        problems.append(f"{name} --episodes must be a multiple of {multiple}; received {episodes}")
+        problems.append(f"{name} must be a multiple of {multiple}; received {episodes}")
     return problems
 
 

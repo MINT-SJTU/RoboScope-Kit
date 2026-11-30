@@ -59,8 +59,6 @@ class RoboTwinBenchmarkFactory:
             formal = int(suite_protocol.get("episodes_per_task") or default or 1)
             return select(request, dict.fromkeys(tasks, formal))
         formal = int(protocol_suite(protocol, request.suite)["episodes_per_task"])
-        if request.episodes is None and not 1 <= int(default) <= formal:
-            raise ValueError(f"RoboTwin manifest episodes must be in [1, {formal}]")
         return select(request, dict.fromkeys(tasks, formal), default=default)
 
     @staticmethod
