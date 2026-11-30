@@ -537,17 +537,23 @@ def plan_check(args: argparse.Namespace, now: datetime | None = None) -> Invocat
         "--benchmark", benchmark.value, "--self-test",
         "--benchmark-manifest", str(manifest), "--output-dir", str(output_dir),
     ]
-    return Invocation(argv, output_dir)
+    return Invocation(argv, output_dir, manifest)
 
 
 def command_check(args: argparse.Namespace) -> int:
     invocation = plan_check(args)
+    # The runtime is often found through the registry, so say which one was checked.
+    runtime = invocation.manifest.parent
     exit_code = run_runtime(invocation)
     if exit_code == EXIT_OK:
-        print(f"{PROG} check {args.benchmark}: passed; report in {invocation.output_dir / 'self-test.json'}")
+        print(
+            f"{PROG} check {args.benchmark}: runtime {runtime} passed; report in "
+            f"{invocation.output_dir / 'self-test.json'}"
+        )
     else:
         print(
-            f"{PROG} check {args.benchmark}: failed with exit code {exit_code}; see {invocation.output_dir}",
+            f"{PROG} check {args.benchmark}: runtime {runtime} failed with exit code {exit_code}; see "
+            f"{invocation.output_dir}",
             file=sys.stderr,
         )
     return exit_code

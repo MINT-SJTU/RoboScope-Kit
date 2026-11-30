@@ -229,6 +229,7 @@ def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
     assert argv[argv.index("--benchmark-manifest") + 1] == str(runtime / cli.MANIFEST_NAME)
     assert argv[argv.index("--checkpoint-source") + 1] == str(runtime / "checkpoint")
     assert cli.main(["check", "toy", "--output-dir", str(isolated / "check")]) == cli.EXIT_OK
+    assert f"check toy: runtime {runtime} passed" in capsys.readouterr().out
     report = json.loads((isolated / "check" / "self-test.json").read_text(encoding="utf-8"))
     assert report["episodes_verified"] == len(TASKS) * EPISODES_PER_TASK
 

@@ -2,6 +2,11 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.9.0b6 - 2026-11-30
+
+- `roboscope check` names the runtime directory it checked, which it often finds through the registry:
+  `roboscope check toy: runtime /work/runtimes/toy passed; report in ...`.
+
 ## 0.9.0b5 - 2026-11-30
 
 - Add the built-in `toy` benchmark with the suite `reach`: a 2-D reaching task simulated in NumPy that ships

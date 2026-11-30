@@ -188,7 +188,7 @@ roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
 
 ```text
 roboscope build toy: built /work/runtimes/toy; registered in /home/me/.config/roboscope-kit/runtimes.json
-roboscope check toy: passed; report in /work/roboscope-runs/toy-self-test-.../self-test.json
+roboscope check toy: runtime /work/runtimes/toy passed; report in /work/roboscope-runs/.../self-test.json
 roboscope eval toy/reach: 30/30 episodes succeeded (100.0%), evaluation 0 s, wall 1 s; results in ...
 ```
 
