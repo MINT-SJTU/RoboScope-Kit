@@ -2,6 +2,13 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.9.0b4 - 2026-11-30
+
+- `roboscope build roboinf <install-dir>` builds the RoboInF runtime from the script shipped in the package and
+  registers it, so `roboscope check roboinf` and `roboscope eval roboinf` find it without `--benchmark-manifest`.
+  The build takes the separately licensed RoboTwin assets from `ROBOINF_ASSETS`, and the command stops before
+  the build with what to provide when the variable is unset or is not a directory.
+
 ## 0.9.0b3 - 2026-11-30
 
 - Score RoboInF joint-action episodes in the rollout simulator and validate the prediction-bound

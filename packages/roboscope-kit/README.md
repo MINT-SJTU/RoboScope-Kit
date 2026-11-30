@@ -95,7 +95,7 @@ Runtimes take several GB to tens of GB and cannot be moved once built, so choose
 command refuses a first build when the disk has less free space than the benchmark needs. After the build
 it records the install directory in `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json`, where `roboscope eval`
 and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa
-GR-1 Tabletop and RoboTwin; the other benchmarks build from a clone of this repository with
+GR-1 Tabletop, RoboInF and RoboTwin; the other benchmarks build from a clone of this repository with
 `bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
 
 Run the evaluation with `roboscope eval BENCHMARK SUITE`:

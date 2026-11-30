@@ -55,7 +55,7 @@ case and scene tables, not demonstrations, predictions or judgments.
 ```sh
 export ROBOINF_ASSETS=/path/to/expanded/RoboTwin/assets
 RT=/absolute/path/to/new/runtime
-benchmarks/roboinf/build-runtime.sh "$RT"
+roboscope build roboinf "$RT"
 roboscope check roboinf "$RT" --output-dir /path/to/new/check
 ```
 

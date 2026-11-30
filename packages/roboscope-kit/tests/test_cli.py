@@ -355,6 +355,40 @@ def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
     assert failed == cli.EXIT_FAILED
 
 
+def test_build_needs_the_directories_its_script_cannot_download(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("ROBOINF_ASSETS", raising=False)
+    calls = []
+
+    def run(command, env, check):
+        calls.append((command, env["ROBOINF_ASSETS"]))
+        return SimpleNamespace(returncode=0)
+
+    args = _parse("build", "roboinf", str(home / "ri"))
+    with pytest.raises(cli.UsageError, match="needs ROBOINF_ASSETS set to .*RoboTwin assets"):
+        cli.command_build(args, run=run)
+    monkeypatch.setenv("ROBOINF_ASSETS", str(home / "missing"))
+    with pytest.raises(cli.UsageError, match="is not a directory"):
+        cli.command_build(args, run=run)
+    assert not calls
+    assets = home / "assets"
+    assets.mkdir()
+    monkeypatch.setenv("ROBOINF_ASSETS", str(assets))
+    assert cli.command_build(args, run=run) == cli.EXIT_OK
+    command, seen_assets = calls[0]
+    assert Path(command[1]).parent.name == "roboinf" and command[2] == str(home / "ri")
+    assert seen_assets == str(assets)
+    assert cli.registered_runtimes() == {"roboinf": str(home / "ri")}
+
+
+def test_build_scripts_read_only_the_shipped_benchmarks_tree():
+    """A shipped script may reach a sibling benchmark's files, which the wheel carries too."""
+
+    script = cli.build_script(BenchmarkName.ROBOINF)
+    assert "$src/../robotwin/roboscope_robotwin_launcher.py" in script.read_text(encoding="utf-8")
+    assert (script.parent.parent / "robotwin" / "roboscope_robotwin_launcher.py").is_file()
+
+
 def test_every_buildable_benchmark_has_a_script():
     for benchmark in cli.BUILDABLE_BENCHMARKS:
         assert cli.build_script(benchmark).is_file()
