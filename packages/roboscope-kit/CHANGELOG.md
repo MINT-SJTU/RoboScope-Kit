@@ -10,6 +10,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   pins, and expands their planner configurations. `ROBOINF_ASSETS` is now optional and links an existing assets
   directory instead of downloading. Re-running the build on an existing directory keeps every finished step
   and resumes an interrupted archive download.
+- Pin `setuptools==80.9.0` in the RoboInF simulator environment. SAPIEN 3.0.0b1 imports `pkg_resources`, which
+  the previously pinned 84.0.0 no longer ships, so the built runtime failed its self-test at `import sapien`.
 
 ## 0.9.0b3 - 2026-11-30
 
