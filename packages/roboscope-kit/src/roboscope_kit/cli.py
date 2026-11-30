@@ -29,10 +29,11 @@ import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
-from roboscope_kit.benchmark_specs import BenchmarkName, benchmark_names
+from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
@@ -60,11 +61,23 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
 # beside it) and registers it; without a build, ``eval`` and ``check`` use the package's own copy.
 BUILTIN_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.TOY})
 
+# Benchmarks that read settings from a ``benchmark-config.json`` beside the Policy script.
+CONFIGURED_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.METAWORLD})
+
+# Options of earlier versions and what replaces them, for the error that refuses them.
+REMOVED_OPTIONS = {
+    "--policy-config": "put its command in --policy",
+    "--policy-python": 'name it in --policy "/path/to/python policy.py"',
+    "--policy-cwd": "run roboscope in that directory",
+    "--checkpoint-source": "it is now --checkpoint",
+    "--benchmark-manifest": "it is now --runtime",
+}
+
 
 def _absolute(path: str | Path) -> Path:
     """An absolute, normalized path; symlinks are kept, so a virtual environment's Python stays itself."""
 
-    return Path(os.path.abspath(Path(path).expanduser()))
+    return Path(os.path.abspath(os.path.expanduser(path)))
 
 
 class UsageError(Exception):
@@ -292,17 +305,19 @@ def split_policy(text: str) -> tuple[list[str], list[str]]:
     with the Python that runs ``roboscope``.
     """
 
-    if Path(text).is_file():
-        words = [text]
+    if os.path.isfile(os.path.expanduser(text)):
+        assignments, command = [], [text]
     else:
         try:
             words = shlex.split(text)
         except ValueError as exc:
             raise UsageError(f"--policy is not a command: {exc}") from exc
-    count = 0
-    while count < len(words) and _ASSIGNMENT.match(words[count]):
-        count += 1
-    assignments, command = words[:count], words[count:]
+        if words and Path(words[0]).name == "env" and not "".join(words[1:2]).startswith("-"):
+            words = words[1:]
+        count = 0
+        while count < len(words) and _ASSIGNMENT.match(words[count]):
+            count += 1
+        assignments, command = words[:count], words[count:]
     if not command:
         raise UsageError("--policy names no Policy; give a script or the command that starts it")
     program = os.path.expanduser(command[0])
@@ -314,23 +329,46 @@ def split_policy(text: str) -> tuple[list[str], list[str]]:
         raise UsageError(f"--policy: {program} was not found or is not executable")
     else:
         command = [found, *command[1:]]
-    script = command[1] if len(command) > 1 and _is_python(command[0]) else None
-    if script is not None and script.endswith(".py"):
-        if not _absolute(script).is_file():
-            raise UsageError(f"--policy: {script} was not found in {Path.cwd()}")
-        command[1] = str(_absolute(script))
+    index = _script_index(command)
+    if index is not None and command[index].endswith(".py"):
+        script = _absolute(command[index])
+        if not script.is_file():
+            where = "" if command[index].startswith(("/", "~")) else f" in {Path.cwd()}"
+            raise UsageError(f"--policy: {command[index]} was not found{where}")
+        command[index] = str(script)
     return assignments, [str(_absolute(command[0])), *command[1:]]
 
 
-def policy_script(command: Sequence[str]) -> Path | None:
-    """The Policy script ``command`` names: its first ``.py`` file, unless it runs a module (``-m``)."""
+def _is_python(program: str) -> bool:
+    return Path(program).name.startswith("python")
 
-    for word in command:
-        if word == "-m":
+
+def _script_index(command: Sequence[str]) -> int | None:
+    """Where a Python command names its script; None for a module (``-m``), code (``-c``) or no Python."""
+
+    index = 1
+    while _is_python(command[0]) and index < len(command):
+        word = command[index]
+        if word == "--":
+            return index + 1 if index + 1 < len(command) else None
+        if re.fullmatch(r"-|-[A-Za-z]*[cm]", word):
             return None
-        if word.endswith(".py") and _absolute(word).is_file():
-            return _absolute(word)
+        if not word.startswith("-"):
+            return index
+        # -W and -X take the next word, also at the end of a group such as -uX.
+        index += 2 if re.fullmatch(r"-[A-Za-z]*[WX]", word) else 1
     return None
+
+
+def policy_script(command: Sequence[str]) -> Path | None:
+    """The Policy script a command names: a Python's script, else the program's first ``.py`` file."""
+
+    if _is_python(command[0]):
+        index = _script_index(command)
+        words = [] if index is None else [command[index]]
+    else:
+        words = list(takewhile(lambda word: word not in ("-m", "-c"), command))
+    return next((_absolute(word) for word in words if word.endswith(".py") and os.path.isfile(word)), None)
 
 
 def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) -> dict[str, Any]:
@@ -347,8 +385,11 @@ def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) ->
         raise UsageError(f"{path} is not readable JSON: {exc}") from exc
     if not isinstance(value, dict):
         raise UsageError(f"{path} must hold one JSON object per benchmark")
-    if unknown := sorted(set(value) - set(benchmark_names())):
-        raise UsageError(f"{path} names unknown benchmarks: {', '.join(unknown)}")
+    readers = sorted(item.value for item in CONFIGURED_BENCHMARKS)
+    if unread := sorted(set(value) - set(readers)):
+        raise UsageError(
+            f"{path} names {', '.join(unread)}, but only {', '.join(readers)} reads settings from it"
+        )
     config = value.get(benchmark.value)
     if config is None:
         return {}
@@ -356,10 +397,6 @@ def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) ->
         raise UsageError(f"{path}: {benchmark.value} must be a JSON object")
     print(f"roboscope eval: {benchmark.value} settings from {path}", file=sys.stderr)
     return {benchmark.value: config}
-
-
-def _is_python(program: str) -> bool:
-    return Path(program).name.startswith("python")
 
 
 def policy_from_args(
@@ -893,9 +930,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(arguments)
     except _ParseError as exc:
+        hints = [
+            f"{option} was removed: {replacement}" for option, replacement in REMOVED_OPTIONS.items()
+            if any(item == option or item.startswith(f"{option}=") for item in arguments)
+        ]
+        message = "; ".join([str(exc), *hints])
         exc.parser.print_usage(sys.stderr)
-        print(f"{exc.parser.prog}: error: {exc}", file=sys.stderr)
-        return _usage_failure(command, str(exc), as_json)
+        print(f"{exc.parser.prog}: error: {message}", file=sys.stderr)
+        return _usage_failure(command, message, as_json)
     try:
         return args.handler(args)
     except UsageError as exc:

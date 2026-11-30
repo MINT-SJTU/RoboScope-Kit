@@ -61,10 +61,11 @@ below are placeholders.
    ```bash
    cd /path/to/starVLA
    roboscope eval libero libero_10 \
-       --checkpoint ./models/starvla-libero \
+       --checkpoint "$OLDPWD/models/starvla-libero" \
        --runtime /path/to/libero-install \
        --policy /path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py \
-       --output-dir ./runs/starvla/libero_10
+       --output-dir "$OLDPWD/runs/starvla/libero_10"
+   cd -
    ```
 
    To run `roboscope` from another environment, name the Policy's Python:
@@ -266,15 +267,17 @@ They come from StarVLA's `star_bridge.sh`, which stops every task at 120 steps (
 from the StarVLA client of that time (`e872a857`), which clips the normalized actions to [-1, 1]; `fcb0075` does
 not.
 
-To reproduce, in the StarVLA checkout evaluate the demo's run snapshot with the benchmark CLI and run StarVLA's
+To reproduce, evaluate the demo's run snapshot from the StarVLA checkout with the benchmark CLI and run StarVLA's
 evaluator on the checkpoint as downloaded from Hugging Face (the same file):
 
 ```bash
+cd /path/to/starVLA
 roboscope eval simpler_env widowx_visual_matching --concurrency 2 --replicas 1 \
-    --checkpoint ./models/starvla-simpler \
-    --runtime ./runtimes/simpler-env \
+    --checkpoint "$OLDPWD/models/starvla-simpler" \
+    --runtime "$OLDPWD/runtimes/simpler-env" \
     --policy /path/to/RoboScope-Kit/examples/starvla/starvla_simpler_policy.py \
-    --output-dir ./runs/starvla/widowx-kit
+    --output-dir "$OLDPWD/runs/starvla/widowx-kit"
+cd -
 STARVLA_ROOT=/path/to/starVLA STARVLA_PYTHON=/path/to/envs/starVLA/bin/python SIM_PYTHONPATH=/path/to/client-deps \
     bash /path/to/RoboScope-Kit/examples/starvla/simpler_env/run_native.sh \
     ./models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt ./runtimes/simpler-env \

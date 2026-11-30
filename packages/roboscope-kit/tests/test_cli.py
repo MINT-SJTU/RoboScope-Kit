@@ -182,13 +182,35 @@ def test_policy_is_read_like_a_terminal_command(home, monkeypatch):
         (f"{python} p.py --x=1", [python, script, "--x=1"]),
         (f"A=1 B='x y' {python} {script}", ["/usr/bin/env", "A=1", "B=x y", python, script]),
         ("A=1 p.py", ["/usr/bin/env", "A=1", PYTHON, script]),
-        (f"{python} -u p.py", [python, "-u", "p.py"]),
+        (f"{python} -u p.py", [python, "-u", script]),
+        (f"{python} -W ignore -X dev -OO p.py -m x",
+         [python, "-W", "ignore", "-X", "dev", "-OO", script, "-m", "x"]),
+        (f"p.py {'x' * 300}", [PYTHON, script, "x" * 300]),
+        (f"{python} -- p.py", [python, "--", script]),
+        (f"env A=1 {python} p.py", ["/usr/bin/env", "A=1", python, script]),
+        (f"/usr/bin/env {python} p.py", [python, script]),
+        (f"{python} -uc 'import p' p.py", [python, "-uc", "import p", "p.py"]),
         (f"{python} -m agent.serve", [python, "-m", "agent.serve"]),
         ("serve --config c.json", [server, "--config", "c.json"]),
     ):
         config = _policy(_policy_args(text), imports_kit=lambda python, assignments: True)
         assert config["command"] == command, text
         assert config["cwd"] == str(Path.cwd())
+
+
+def test_policy_paths_may_hold_spaces_equal_signs_and_the_home_directory(home, monkeypatch):
+    monkeypatch.setenv("HOME", str(home / "me"))
+    spaced = _program(home / "me" / "my dir" / "p.py")
+    plain = _program(home / "me" / "p.py")
+    odd = _program(Path.cwd() / "a=b.py")
+    for text, command in (
+        ("~/my dir/p.py", [PYTHON, spaced]),
+        (f"{PYTHON} '~/my dir/p.py'", [PYTHON, spaced]),
+        ("~/p.py --x", [PYTHON, plain, "--x"]),
+        (f"{PYTHON} -u ~/p.py", [PYTHON, "-u", plain]),
+        ("a=b.py", [PYTHON, odd]),
+    ):
+        assert _policy(_policy_args(text))["command"] == command, text
 
 
 def test_policy_python_without_the_kit_gets_it_injected(home, monkeypatch):
@@ -207,6 +229,8 @@ def test_policy_python_without_the_kit_gets_it_injected(home, monkeypatch):
     assert own["command"] == ["/usr/bin/env", "PYTHONPATH=/kit-root:/mine", "A=1", other, script]
     program = _policy(_policy_args(server), **without)
     assert program["command"] == [server] and len(seen) == 2
+    env = _policy(_policy_args(f"env A=1 {other} {script}"), **without)
+    assert env["command"] == ["/usr/bin/env", "PYTHONPATH=/kit-root:/existing", "A=1", other, script]
 
 
 def test_the_kit_is_looked_for_under_the_policy_environment(home, monkeypatch):
@@ -222,6 +246,10 @@ def test_the_kit_is_looked_for_under_the_policy_environment(home, monkeypatch):
 @pytest.mark.parametrize("policy, message", [
     ("none.py", "none.py was not found in"),
     ("python none.py", "none.py was not found in"),
+    ("python -u none.py", "none.py was not found in"),
+    ("/nowhere/p.py", "/nowhere/p.py was not found\n"),
+    ("env A=1", "names no Policy"),
+    ("~nobody-here/p.py", "~nobody-here/p.py was not found"),
     ("/nowhere/python p.py", "/nowhere/python was not found"),
     ("A=1", "names no Policy"),
     ("", "names no Policy"),
@@ -240,12 +268,27 @@ def test_policy_mistakes_are_explained(home, capsys, monkeypatch, policy, messag
     assert message in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("option", ["--policy-config", "--policy-python", "--policy-cwd"])
-def test_policy_is_the_only_policy_option(home, capsys, option):
-    code = cli.main(["eval", "libero", "libero_10", "--checkpoint", "/c", "--policy", "p.py",
-                     option, "x"])
-    assert code == cli.EXIT_USAGE
-    assert f"unrecognized arguments: {option}" in capsys.readouterr().err
+REMOVED_OPTIONS = {
+    "--policy-config": "put its command in --policy",
+    "--policy-python": 'name it in --policy "/path/to/python policy.py"',
+    "--policy-cwd": "run roboscope in that directory",
+    "--checkpoint-source": "it is now --checkpoint",
+    "--benchmark-manifest": "it is now --runtime",
+}
+
+
+@pytest.mark.parametrize("option", REMOVED_OPTIONS)
+def test_an_option_of_an_earlier_version_is_refused_with_what_replaces_it(home, capsys, option):
+    hint = f"{option} was removed: {REMOVED_OPTIONS[option]}"
+    for given in ([option, "x"], [f"{option}=x"]):
+        # Beside the new options, and alone, where argparse misses --policy first.
+        for words in (["--checkpoint", "/c", "--policy", "p.py", *given], given):
+            assert cli.main(["eval", "libero", "libero_10", *words]) == cli.EXIT_USAGE
+            assert hint in capsys.readouterr().err
+    assert cli.main(["eval", "libero", "libero_10", option, "x", "--json"]) == cli.EXIT_USAGE
+    assert hint in json.loads(capsys.readouterr().out)["error"]
+    assert cli.main(["eval", "libero", "libero_10", "--nonsense"]) == cli.EXIT_USAGE
+    assert "was removed" not in capsys.readouterr().err
 
 
 # The process each example's roboscope-policy.json described before --policy took a command: (command, cwd).
@@ -362,9 +405,10 @@ def test_benchmark_config_is_read_beside_the_policy_script(home, capsys):
     # Not a Policy script: a module's argument, and a file the command does not name.
     assert _metaworld(f"{PYTHON} -m package --config p.py") is None
     assert _metaworld("bash -c 'exec python p.py'") is None
-    for content in ('{"metaworld": null}', '{"libero": {}}'):
-        beside.write_text(content)
-        assert _metaworld("p.py") is None
+    assert _metaworld(f"{PYTHON} -c 'print(1)' p.py") is None
+    assert _metaworld(f"{PYTHON} -uc 'print(1)' p.py") is None
+    beside.write_text('{"metaworld": null}')
+    assert _metaworld("p.py") is None
 
 
 def test_benchmark_config_is_found_beside_a_linked_script(home):
@@ -380,7 +424,8 @@ def test_benchmark_config_is_found_beside_a_linked_script(home):
 
 @pytest.mark.parametrize("content, message", [
     ("{", "is not readable JSON"), ("[]", "one JSON object per benchmark"),
-    ('{"Metaworld": {}}', "unknown benchmarks: Metaworld"), ('{"metaworld": []}', "must be a JSON object"),
+    ('{"Metaworld": {}}', "names Metaworld"), ('{"metaworld": []}', "must be a JSON object"),
+    ('{"metaworld": {}, "roboinf": {}}', "names roboinf, but only metaworld reads settings from it"),
 ])
 def test_a_wrong_benchmark_config_is_a_usage_error(home, content, message):
     Path("benchmark-config.json").write_text(content)

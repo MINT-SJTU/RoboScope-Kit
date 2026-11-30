@@ -69,10 +69,10 @@ roboscope eval libero libero_10 \
     --checkpoint "$XVLA_ROOT/checkpoints/libero" \
     --runtime /path/to/libero-install \
     --policy "$XVLA_ROOT/xvla_demo_policy.py" \
-    --output-dir ./runs/xvla/libero_10
+    --output-dir "$OLDPWD/runs/xvla/libero_10"
 ```
 
-RoboTwin additionally sets `ROBOTWIN_RUNTIME_ROOT`:
+RoboTwin, in the same directory, additionally sets `ROBOTWIN_RUNTIME_ROOT`:
 
 ```bash
 export ROBOTWIN_RUNTIME_ROOT=/path/to/robotwin-install/RoboTwin
@@ -80,7 +80,7 @@ roboscope eval robotwin demo_clean \
     --checkpoint "$XVLA_ROOT/checkpoints/robotwin" \
     --runtime /path/to/robotwin-install \
     --policy "$XVLA_ROOT/xvla_demo_policy.py" \
-    --output-dir ./runs/xvla/demo_clean
+    --output-dir "$OLDPWD/runs/xvla/demo_clean"
 ```
 
 calvin and libero_plus work the same way (libero_plus uses `checkpoints/libero`). Add `--quick-test` for a bounded smoke run;
