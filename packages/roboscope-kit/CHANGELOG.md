@@ -54,6 +54,14 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - `roboscope eval --dry-run` checks the arguments and prints what would run as JSON, including the kit
   version, the benchmark manifest's SHA-256, the checkpoint's file count, size and digest of names and sizes,
   whether the output directory is free, and the GPUs.
+- `roboscope build BENCHMARK INSTALL_DIR --hosts a,b` runs `roboscope build` on every host at once, detached from
+  SSH, and follows the builds. A host that is unreachable, runs another kit version or has too little disk is
+  skipped. Running the same command again follows running builds, leaves built hosts alone and builds again
+  where it failed. `--env NAME=VALUE` sets environment variables for the builds and `--detach` returns after
+  starting them. `roboscope build --dry-run` checks the arguments and the disk without building.
+- `roboscope hosts add` installs this machine's kit version on the host, in
+  `~/.local/share/roboscope-kit/<version>`, unless the host's `PATH` already has it. `--index-url` and `--wheel`
+  choose where it comes from, `--no-install` turns it off, and a given `--roboscope` is used as it is.
 
 ## 0.8.0b100 - 2026-11-29
 
