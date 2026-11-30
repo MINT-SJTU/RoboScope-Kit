@@ -17,6 +17,8 @@ import numpy as np
 from roboscope_kit import EpisodeContext, Observation, PolicyClient
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
 
+from .camera import ChunkCameraGate
+
 LIBERO_DUMMY_ACTION = np.asarray([0.0] * 6 + [-1.0], dtype=np.float32)
 LIBERO_DELTA_ACTION = "libero.delta-eef-v1"
 LIBERO_ABSOLUTE_ACTION = "libero.absolute-eef-v1"
@@ -43,6 +45,7 @@ class TaskRuntime:
 class PolicyActionQueue:
     def __init__(self, socket_path: Path) -> None:
         self.socket_path = socket_path
+        self.encoding: str | None = None
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.inference_wait_s = 0.0
@@ -52,6 +55,7 @@ class PolicyActionQueue:
         self.actions = np.empty((0, 7), dtype=np.float32)
         with PolicyClient(self.socket_path) as client:
             client.reset(context)
+            self.encoding = getattr(client, "encoding", None)
 
     def step(self, observation: dict, task_description: str, step: int) -> np.ndarray:
         if not self.actions.size:
@@ -59,6 +63,7 @@ class PolicyActionQueue:
             started = time.perf_counter()
             with PolicyClient(self.socket_path) as client:
                 chunk = client.act(request).actions
+                self.encoding = getattr(client, "encoding", None)
             self.inference_wait_s += time.perf_counter() - started
             self.actions = chunk.reshape(1, -1) if chunk.ndim == 1 else chunk
         action = self.actions[0].copy()
@@ -73,6 +78,7 @@ class PolicyActionQueue:
         self.actions = np.empty((0, 7), dtype=np.float32)
         with PolicyClient(self.socket_path) as client:
             client.end_episode(episode_id)
+            self.encoding = getattr(client, "encoding", None)
 
 
 def parse_args() -> argparse.Namespace:
@@ -103,6 +109,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--worker-state-dir", type=Path, required=True)
     parser.add_argument("--video-dir", type=Path)
     parser.add_argument("--poll-interval", type=float, default=0.05)
+    parser.add_argument(
+        "--chunk-camera-rendering",
+        action="store_true",
+        help="skip unconsumed RGB renders inside settle and action chunks",
+    )
     parser.add_argument(
         "--primary-size",
         type=_image_size,
@@ -232,6 +243,8 @@ def run_episode(
     settle_steps: int,
     save_frames: bool,
     absolute_actions: bool = False,
+    chunk_camera_rendering: bool = False,
+    camera_counters: dict[str, int] | None = None,
 ) -> tuple[bool, int, float, list[np.ndarray]]:
     episode_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
     policy.reset(
@@ -252,22 +265,37 @@ def run_episode(
         # control, as the X-VLA recipe does.
         if absolute_actions:
             set_delta_control(runtime.env, True)
-        for _ in range(settle_steps):
-            observation, _reward, task_done, _info = runtime.env.step(LIBERO_DUMMY_ACTION)
-            if task_done or runtime.env.env.done:
-                return bool(task_done), 0, time.perf_counter() - started, frames
-        if absolute_actions:
-            set_delta_control(runtime.env, False)
 
-        for action_step in range(max_steps):
-            if save_frames:
-                frames.append(
-                    np.ascontiguousarray(observation["agentview_image"][::-1, ::-1], dtype=np.uint8)
-                )
-            action = policy.step(observation, runtime.task_description, action_step)
-            observation, _reward, task_done, _info = runtime.env.step(action)
-            if task_done or runtime.env.env.done:
-                return bool(task_done), action_step + 1, time.perf_counter() - started, frames
+        gate_enabled = chunk_camera_rendering and not save_frames
+        cameras = ChunkCameraGate()
+        try:
+            with cameras.install(runtime.env, observation, enabled=gate_enabled):
+                for settle_idx in range(settle_steps):
+                    if gate_enabled:
+                        cameras.required = settle_idx == settle_steps - 1
+                    observation, _reward, task_done, _info = runtime.env.step(LIBERO_DUMMY_ACTION)
+                    if task_done or runtime.env.env.done:
+                        return bool(task_done), 0, time.perf_counter() - started, frames
+                if absolute_actions:
+                    set_delta_control(runtime.env, False)
+
+                for action_step in range(max_steps):
+                    if save_frames:
+                        frames.append(
+                            np.ascontiguousarray(observation["agentview_image"][::-1, ::-1], dtype=np.uint8)
+                        )
+                    action = policy.step(observation, runtime.task_description, action_step)
+                    # step() popped one action. When that exhausts the returned chunk, the next
+                    # policy request needs this step's native camera samples.
+                    if gate_enabled:
+                        cameras.required = policy.actions.size == 0
+                    observation, _reward, task_done, _info = runtime.env.step(action)
+                    if task_done or runtime.env.env.done:
+                        return bool(task_done), action_step + 1, time.perf_counter() - started, frames
+        finally:
+            if camera_counters is not None:
+                camera_counters["camera_renders"] += cameras.renders
+                camera_counters["camera_renders_skipped"] += cameras.skipped
 
         return False, max_steps, time.perf_counter() - started, frames
     finally:
@@ -298,6 +326,7 @@ def run_chunk(
     records: list[EvaluationRecord] = []
     started = time.perf_counter()
     inference_wait_before = policy.inference_wait_s
+    camera_counters = {"camera_renders": 0, "camera_renders_skipped": 0}
     start_episode = int(item.payload["start_episode"])
     num_trials = int(item.payload["num_trials"])
     for episode_index in range(start_episode, start_episode + num_trials):
@@ -309,6 +338,8 @@ def run_chunk(
             settle_steps=args.settle_steps,
             save_frames=args.video_dir is not None,
             absolute_actions=args.action_representation == LIBERO_ABSOLUTE_ACTION,
+            chunk_camera_rendering=args.chunk_camera_rendering,
+            camera_counters=camera_counters,
         )
         save_video(args.video_dir, runtime.task_id, episode_index, success, frames)
         records.append(
@@ -331,6 +362,9 @@ def run_chunk(
             "task_description": runtime.task_description,
             "elapsed_s": time.perf_counter() - started,
             "inference_wait_s": policy.inference_wait_s - inference_wait_before,
+            "policy_encoding": policy.encoding,
+            "chunk_camera_rendering": args.chunk_camera_rendering and args.video_dir is None,
+            **camera_counters,
         },
     )
 

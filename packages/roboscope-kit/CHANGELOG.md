@@ -2,6 +2,15 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.9.0b3 - 2026-11-30
+
+- Enable lossless LIBERO-Pro camera gating and MessagePack defaults in
+  `benchmarks/libero_pro/benchmark-manifest.json` while keeping Autotune and canonical `256 × 256`
+  observations as defaults: `chunk_camera_rendering` skips unconsumed RGB sensor calls during the first
+  `settle_steps - 1` settle steps and intermediate action-chunk steps (verified against `robosuite 1.4.0`
+  without corruptors, filters, or delays; disabled when `save_videos: true`), and `policy_encoding: "msgpack"`
+  negotiates MessagePack framing with automatic JSON fallback.
+
 ## 0.9.0b2 - 2026-11-30
 
 - Narrow `examples/starvla/robodojo/demo.yaml` `suites` to `[arx_x5]` (matching the released checkpoint's

@@ -460,6 +460,18 @@ RTX 4090 with CUDA MPS, 500 `demo_clean` episodes ran 1.44× faster by evaluatio
 with every outcome and terminal step unchanged. It supports `demo_clean` with qpos actions and videos off. See
 [RoboTwin central rendering](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robotwin/CENTRAL_RENDER.md).
 
+## LIBERO-Pro runtime options
+
+The LIBERO-Pro benchmark manifest keeps Autotune as the default concurrency selector (`--concurrency K
+--replicas G` overrides; `--cuda-mps` runs Policy replicas under a private CUDA MPS daemon) and enables
+two lossless options in `defaults`: negotiated MessagePack framing (`policy_encoding: "msgpack"` with
+automatic JSON fallback) and `chunk_camera_rendering` across unconsumed settle and intermediate
+action-chunk steps (verified against `robosuite 1.4.0` without corruptors, filters, or delays, and
+disabled when `save_videos: true`). Camera observations remain canonical `256 × 256`
+(`canonical_observations: true`), and `result.json` records the configured options under `benchmark`.
+See the [LIBERO-Pro runtime guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md)
+and [throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).
+
 ## Cross-instance sharding (Beta)
 
 Sharding splits one evaluation across several independent GPU machines. It is in Beta; evaluations are not
