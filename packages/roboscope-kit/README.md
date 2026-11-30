@@ -9,11 +9,29 @@ class; the benchmark runtime starts your Policy, drives the simulators, tunes th
 and scores the results. The design and measurements are in the
 [technical report](https://arxiv.org/abs/2611.03850).
 
+RoboScope Kit needs Python 3.11 or newer. Create an environment with that Python and install the package
+into it.
+
+With [uv](https://docs.astral.sh/uv/):
+
 ```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install roboscope-kit
+```
+
+With conda:
+
+```bash
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
 python -m pip install roboscope-kit
 ```
 
-Python 3.11 or newer is required. The import name is `roboscope_kit`.
+`roboscope --help` confirms the install. pip answers `No matching distribution found for roboscope-kit` when
+it runs on Python 3.10 or older; `python --version` shows the Python in use.
+
+The import name is `roboscope_kit`.
 
 > Versions up to `0.7.0b77` were published as `roboscope-inference-sdk` and imported as
 > `roboscope_inference_sdk`. From `0.8.0b1` on, use `roboscope-kit` and `roboscope_kit`; no alias is
