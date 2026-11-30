@@ -389,7 +389,7 @@ def test_build_roboinf_runs_its_script_without_user_supplied_assets(home, monkey
     pinned = [line for line in script.splitlines() if line.split(" ")[0] in archives]
     assert len(pinned) == 3  # The same archives and digests as the RoboTwin runtime.
     for line in pinned:
-        archive, sha256 = line.split()
+        archive, _size, sha256 = line.split()
         assert f"{archive}) expected_sha256={sha256} ;;" in robotwin
     revision = "3dc3b798668feb99ac61cc9086d84cbcc3d79186"
     assert revision in script and f'ASSETS_REVISION="{revision}"' in robotwin
