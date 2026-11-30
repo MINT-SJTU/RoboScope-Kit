@@ -141,12 +141,15 @@ environment into a directory you choose and copies the benchmark manifest there.
 scripts, and `roboscope build` runs them:
 
 ```bash
-roboscope build libero ./runtimes/libero
+roboscope build libero
 ```
 
-The install directory is required, or set `ROBOSCOPE_HOME` to build into `$ROBOSCOPE_HOME/<benchmark>`.
-Runtimes take several GB to tens of GB and cannot be moved once built, so choose a disk with room; the
-command refuses a first build when the disk has less free space than the benchmark needs. After the build
+The runtime is built into `~/.roboscope/<benchmark>`. Runtimes take several GB to tens of GB, so the command
+refuses a first build, before it downloads anything, when the disk has less free space than the benchmark
+needs. To build elsewhere, give the directory (`roboscope build libero <dir>`) or set `ROBOSCOPE_HOME` to
+build every runtime into `$ROBOSCOPE_HOME/<benchmark>`. A failed build continues from its finished steps when
+the same command runs again. A runtime records its own path, so to move one to another disk, move the
+directory and leave a symbolic link at the old path. After the build
 it records the install directory in `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json`, where `roboscope eval`
 and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa
 GR-1 Tabletop and RoboTwin; the other benchmarks build from a clone of this repository with

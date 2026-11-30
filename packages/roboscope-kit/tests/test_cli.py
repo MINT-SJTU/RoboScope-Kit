@@ -32,6 +32,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     monkeypatch.delenv("KIT_PYTHON", raising=False)
     work = tmp_path / "work"
     work.mkdir()
@@ -324,15 +325,30 @@ def test_build_refuses_benchmarks_whose_script_needs_a_checkout(home, capsys):
     assert f"bash RoboScope-Kit/benchmarks/robodojo/build-runtime.sh {home / 'rd'}" in error
 
 
-def test_build_needs_a_directory_or_roboscope_home(home, capsys):
-    assert cli.main(["build", "libero"]) == cli.EXIT_USAGE
-    assert "ROBOSCOPE_HOME" in capsys.readouterr().err
+def test_build_defaults_to_the_roboscope_directory_in_the_home(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    calls = []
+    run = lambda command, env, check: calls.append(command) or SimpleNamespace(returncode=0)  # noqa: E731
+    assert cli.command_build(_parse("build", "libero"), run=run) == cli.EXIT_OK
+    default = home / "user" / ".roboscope" / "libero"
+    assert calls[0][2] == str(default)
+    _runtime(default)
+    cli.registry_path().unlink()
+    args = _parse("eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/ckpt")
+    manifest = _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest")
+    assert manifest == str(default / "benchmark-manifest.json")
 
 
 def test_build_refuses_a_disk_without_room(home, monkeypatch, capsys):
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=2 * 10**9))
     assert cli.main(["build", "robotwin", str(home / "rt")]) == cli.EXIT_USAGE
-    assert "needs about 45 GB" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "needs about 45 GB" in error and "Nothing was downloaded" in error
+    assert "roboscope build robotwin <dir>" in error and "ROBOSCOPE_HOME" in error
+    assert "ln -s" not in error  # Nothing is there to move yet.
+    (home / "rt").mkdir()
+    assert cli.main(["build", "robotwin", str(home / "rt")]) == cli.EXIT_USAGE
+    assert f"ln -s <dir-on-larger-disk> {home / 'rt'}" in capsys.readouterr().err
 
 
 def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
