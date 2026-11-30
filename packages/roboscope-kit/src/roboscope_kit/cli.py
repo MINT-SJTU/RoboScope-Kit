@@ -68,7 +68,10 @@ class UsageError(Exception):
 
 
 class _ArgumentParser(argparse.ArgumentParser):
-    """Raise argument errors so ``main`` can also report them as JSON."""
+    """Take options by their full names, and raise argument errors so ``main`` can report them as JSON."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**{**kwargs, "allow_abbrev": False})
 
     def error(self, message: str):
         raise _ParseError(self, message)
@@ -270,6 +273,8 @@ def policy_from_args(
             f"{benchmark.value} reads benchmark_config from the Policy config, which --policy cannot "
             "provide; use --policy-config"
         )
+    if Path(args.policy).suffix.lower() == ".json":
+        raise UsageError(f"--policy takes a Policy script; pass {args.policy} with --policy-config")
     policy_file = _absolute(args.policy)
     if not policy_file.is_file():
         raise UsageError(f"--policy file not found: {policy_file}")

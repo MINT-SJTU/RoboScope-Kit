@@ -18,6 +18,9 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   | `bash benchmarks/B/build-runtime.sh DIR` (from a clone) | `roboscope build B DIR` (CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa GR-1 Tabletop, RoboTwin) |
   | `roboscope_kit.runtime.benchmark.cli.main(argv)` | `roboscope_kit.cli.main(["eval", ...])` |
 
+  Options no longer accept abbreviations such as `--quick`, and `--policy` refuses a `.json` file, which the
+  old command read as `--policy-config`.
+
 - `roboscope eval` defaults `--output-dir` to a new `./roboscope-runs/<benchmark>-<suite>-<time>` and
   `--benchmark-manifest` to the runtime `roboscope build` registered, then `$ROBOSCOPE_HOME/<benchmark>`;
   `--benchmark-manifest` also accepts the runtime directory. `--checkpoint-source` may be relative. The run

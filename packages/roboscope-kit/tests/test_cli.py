@@ -490,3 +490,25 @@ def test_build_scripts_check_their_own_benchmark():
             found.add(benchmark)
     # RoboInF's build script ends without a self-test; its README runs the check separately.
     assert found == set(BenchmarkName) - {BenchmarkName.ROBOINF}
+
+
+@pytest.mark.parametrize("argv", [
+    ["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint", "c"],
+    ["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "c", "--quick"],
+    ["eval", "libero", "libero_10", "--policy-conf", "p.json", "--checkpoint-source", "c"],
+    ["check", "libero", "rt", "--output", "o"],
+    ["merge", "libero", "libero_10", "--shard", "s0"],
+    ["build", "libero", "--hel"],
+    ["--hel"],
+])
+def test_options_are_not_abbreviated(home, capsys, argv):
+    assert cli.main(argv) == cli.EXIT_USAGE
+    assert "error: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["x.json", "X.JSON"])
+def test_policy_refuses_a_policy_config(home, capsys, name):
+    (Path.cwd() / name).write_text("{}")
+    code = cli.main(["eval", "libero", "libero_10", "--policy", name, "--checkpoint-source", "c"])
+    assert code == cli.EXIT_USAGE
+    assert f"pass {name} with --policy-config" in capsys.readouterr().err
