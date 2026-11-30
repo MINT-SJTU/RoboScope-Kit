@@ -49,7 +49,7 @@ The Policy loads weights only from `$XVLA_ROOT/checkpoints/<benchmark>` and igno
 pass the same directory to `--checkpoint` during evaluation so the result records match the weights actually used.
 
 Build each benchmark's simulation environment with `benchmarks/<benchmark>/build-runtime.sh <install-dir>`, and pass the
-`benchmark-manifest.json` in the install directory to `--benchmark-manifest`. The RoboTwin Policy also reads RoboTwin's robot configuration,
+install directory to `--runtime`. The RoboTwin Policy also reads RoboTwin's robot configuration,
 so before running, set `ROBOTWIN_RUNTIME_ROOT` to the RoboTwin checkout in that install (the directory that
 `runtime.benchmark_root` points to in its `benchmark-manifest.json`).
 
@@ -67,7 +67,7 @@ export XVLA_ROOT=/path/to/RoboScope-Kit/examples/xvla   # defaults to this direc
 cd "$XVLA_ROOT/X-VLA"
 roboscope eval libero libero_10 \
     --checkpoint "$XVLA_ROOT/checkpoints/libero" \
-    --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
+    --runtime /path/to/libero-install \
     --policy "$XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/libero_10
 ```
@@ -78,7 +78,7 @@ RoboTwin additionally sets `ROBOTWIN_RUNTIME_ROOT`:
 export ROBOTWIN_RUNTIME_ROOT=/path/to/robotwin-install/RoboTwin
 roboscope eval robotwin demo_clean \
     --checkpoint "$XVLA_ROOT/checkpoints/robotwin" \
-    --benchmark-manifest /path/to/robotwin-install/benchmark-manifest.json \
+    --runtime /path/to/robotwin-install \
     --policy "$XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/demo_clean
 ```

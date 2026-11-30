@@ -118,7 +118,7 @@ export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json   # or /etc/vulk
 benchmarks/simpler_env/build-runtime.sh /sim/simpler-env
 roboscope eval simpler_env google_robot_visual_matching \
     --checkpoint /models/my-checkpoint \
-    --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
+    --runtime /sim/simpler-env \
     --policy my_policy.py \
     --output-dir /runs/simpler-vm
 ```

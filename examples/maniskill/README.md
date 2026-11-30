@@ -129,7 +129,7 @@ It uses the same initial-state grouping as the corresponding full run:
 
 ```bash
 /path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
-  --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
+  --runtime /path/to/runtime \
   --checkpoint /path/to/maniskill-models \
   --policy examples/maniskill/ppo_policy.py \
   --quick-test --output-dir /path/to/new-quick-run
@@ -139,7 +139,7 @@ For a representative multi-task run, fix K/G and request ten episodes per task:
 
 ```bash
 /path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
-  --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
+  --runtime /path/to/runtime \
   --checkpoint /path/to/maniskill-models \
   --policy examples/maniskill/ppo_policy.py \
   --episodes 10 --concurrency 1 --replicas 1 \

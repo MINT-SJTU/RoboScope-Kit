@@ -65,7 +65,7 @@ roboscope check robocasa365 /sim/robocasa365/benchmark-manifest.json \
   --output-dir /results/robocasa365-self-test
 
 roboscope eval robocasa365 target50 \
-  --benchmark-manifest /sim/robocasa365/benchmark-manifest.json \
+  --runtime /sim/robocasa365 \
   --policy "/sim/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/policy.py" \
   --checkpoint /models/robocasa365-diffusion \
   --quick-test --output-dir /results/robocasa365-quick-test

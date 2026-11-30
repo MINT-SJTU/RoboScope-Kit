@@ -126,7 +126,7 @@ def register_runtime(benchmark: BenchmarkName, install_dir: Path) -> Path:
 
 
 def manifest_in(location: Path) -> Path:
-    """The manifest a ``--benchmark-manifest`` value or runtime directory names."""
+    """The manifest a ``--runtime`` value names: the file itself, or the one in that directory."""
 
     path = _absolute(location)
     if path.is_dir():
@@ -425,7 +425,7 @@ def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocati
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
     policy = policy_from_args(args, benchmark)
-    manifest = resolve_manifest(benchmark, args.benchmark_manifest)
+    manifest = resolve_manifest(benchmark, args.runtime)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
@@ -532,7 +532,7 @@ def plan_merge(args: argparse.Namespace, now: datetime | None = None) -> Invocat
 
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
-    manifest = resolve_manifest(benchmark, args.benchmark_manifest)
+    manifest = resolve_manifest(benchmark, args.runtime)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
@@ -690,8 +690,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="local checkpoint file or directory, passed to Policy.load()",
     )
     evaluate.add_argument(
-        "--benchmark-manifest", type=Path, metavar="PATH",
-        help="benchmark-manifest.json or the runtime directory holding it "
+        "--runtime", type=Path, metavar="DIR",
+        help="the benchmark's runtime directory, or its benchmark-manifest.json "
         "(default: the runtime `roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
     )
     evaluate.add_argument(
@@ -782,8 +782,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="output directory of one shard run; repeat for every shard",
     )
     merge.add_argument(
-        "--benchmark-manifest", type=Path, metavar="PATH",
-        help="benchmark-manifest.json the shards used, or its runtime directory (default: the runtime "
+        "--runtime", type=Path, metavar="DIR",
+        help="runtime directory the shards used, or its benchmark-manifest.json (default: the runtime "
         "`roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
     )
     merge.add_argument(

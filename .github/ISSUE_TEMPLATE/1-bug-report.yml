@@ -61,7 +61,7 @@ body:
       placeholder: |
         roboscope eval libero libero_10 \
             --checkpoint /models/my-checkpoint \
-            --benchmark-manifest /sim/libero/benchmark-manifest.json \
+            --runtime /sim/libero \
             --policy "/path/to/python my_policy.py" \
             --output-dir /runs/libero_10
     validations:

@@ -73,10 +73,10 @@ An evaluation takes:
   Policy script declares what a benchmark needs to know about the model; only MetaWorld reads one, for cameras
   other than its default.
 
-- the **benchmark manifest** (`--benchmark-manifest`, a `benchmark-manifest.json`), which lists the
-  benchmark's suites and protocol, points `runtime` at the benchmark's Python environment, simulator source,
-  and assets, and sets the evaluation defaults. Relative runtime paths resolve against the manifest's
-  directory.
+- the benchmark's **runtime** (`--runtime`), the directory its simulator was built into. The
+  `benchmark-manifest.json` there lists the benchmark's suites and protocol, points `runtime` at the benchmark's
+  Python environment, simulator source, and assets, and sets the evaluation defaults. Relative runtime paths
+  resolve against the manifest's directory. `--runtime` also takes a manifest file itself.
 
 The simulators are not dependencies of this package. Each benchmark directory under
 [`benchmarks/`](https://github.com/MINT-SJTU/RoboScope-Kit/tree/main/benchmarks) has a `build-runtime.sh` that builds the pinned simulator
@@ -105,8 +105,7 @@ roboscope eval libero libero_10 \
 
 `--checkpoint` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
 before starting the evaluation. The Policy command is checked before every run.
-`--benchmark-manifest` takes a manifest or the runtime directory holding it; without it, the runtime
-`roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
+Without `--runtime`, the runtime `roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
 scored evaluation. `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
@@ -469,7 +468,7 @@ single-instance run. Run one instance per shard:
 ```bash
 roboscope eval robotwin demo_clean \
     --checkpoint ... \
-    --benchmark-manifest ... --policy ... \
+    --runtime ... --policy ... \
     --shard-index I --shard-count N --output-dir /runs/shard-I
 ```
 
@@ -492,7 +491,7 @@ roboscope merge robotwin demo_clean \
     --output-dir /runs/merged
 ```
 
-`--benchmark-manifest` is found as for `roboscope eval`, and `--output-dir` defaults to a new
+The runtime is found as for `roboscope eval`, and `--output-dir` defaults to a new
 `./roboscope-runs/<benchmark>-<suite>-merged-<time>`. The merge also reserves its output directory and refuses existing artifacts, including `result.json`.
 Use a new directory for each completed merge.
 

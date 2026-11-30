@@ -12,7 +12,7 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval simpler_env google_robot_visual_matching --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval simpler_env google_robot_visual_matching --runtime <install-dir> ...
 #
 # Host prerequisites: git, uv 0.11.14, and an NVIDIA GPU with a working Vulkan driver
 # (SAPIEN 2.2 renders through Vulkan; the build renders one reset per check). When any Vulkan

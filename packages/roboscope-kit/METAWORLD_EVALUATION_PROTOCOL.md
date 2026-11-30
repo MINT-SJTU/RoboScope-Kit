@@ -42,7 +42,7 @@ Run an evaluation with the kit installed in any supported Python:
 ```bash
 roboscope eval metaworld mt50 \
     --checkpoint /models/my-checkpoint \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
+    --runtime <install-dir> \
     --policy my_policy.py \
     --output-dir /runs/metaworld-mt50
 ```

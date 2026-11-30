@@ -80,7 +80,7 @@ authors. The paths below are placeholders.
    cd /sim/robodojo/RoboDojo
    /sim/robodojo/env/bin/python -m roboscope_kit eval robodojo arx_x5 \
        --checkpoint /models/simate-beta-robodojo-eval \
-       --benchmark-manifest /sim/robodojo/benchmark-manifest.json \
+       --runtime /sim/robodojo \
        --policy "/sim/robodojo/miniforge/envs/simate-beta-eval/bin/python \
            /path/to/RoboScope-Kit/examples/xpolicylab/xpolicylab_policy.py --policy Simate_beta" \
        --output-dir /runs/simate-arx_x5 --quick-test

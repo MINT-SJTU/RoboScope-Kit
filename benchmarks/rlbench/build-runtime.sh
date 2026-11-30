@@ -15,7 +15,7 @@ set -Eeuo pipefail
 #     initial-scenes.json       every test episode's single-reset scene against its recorded one
 #
 # Usage: build-runtime.sh --accept-licenses <install-dir>
-# Then:  roboscope eval rlbench peract_18 --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval rlbench peract_18 --runtime <install-dir> ...
 #
 # Licences. CoppeliaSim Edu is free only for educational entities (hobbyists, students,
 # teachers, schools and universities) and non-commercial use; RLBench is licensed by Imperial

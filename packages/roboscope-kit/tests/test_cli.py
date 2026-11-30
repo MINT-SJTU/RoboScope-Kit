@@ -69,7 +69,7 @@ def test_eval_argv_forwards_every_option_under_its_runtime_name(home):
     runtime = _runtime(home / "sim" / "libero")
     args = _parse(
         "eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "ckpt",
-        "--benchmark-manifest", str(runtime), "--output-dir", "out", "--episodes", "5", "--eval-mode", "fast",
+        "--runtime", str(runtime), "--output-dir", "out", "--episodes", "5", "--eval-mode", "fast",
         "--concurrency", "2", "--replicas", "1", "--run-cache", "off", "--cuda-mps", "--profile",
         "--shard-index", "1", "--shard-count", "2", "--shard-episodes", "50",
     )
@@ -95,7 +95,7 @@ def test_eval_argv_forwards_every_option_under_its_runtime_name(home):
 def test_eval_leaves_runtime_defaults_to_the_runtime(home):
     _runtime(home / "sim")
     args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",
-                  "--benchmark-manifest", str(home / "sim" / "benchmark-manifest.json"))
+                  "--runtime", str(home / "sim" / "benchmark-manifest.json"))
     argv = cli.plan_eval(args, NOW).argv
     for name in ("--episodes", "--eval-mode", "--run-cache", "--concurrency", "--shard-index"):
         assert name not in argv
@@ -106,7 +106,7 @@ def test_eval_leaves_runtime_defaults_to_the_runtime(home):
 def test_default_output_directory_is_new_and_names_the_run(home):
     _runtime(home / "sim")
     base = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",
-            "--benchmark-manifest", str(home / "sim")]
+            "--runtime", str(home / "sim")]
     first = cli.plan_eval(_parse(*base), NOW).output_dir
     assert first == Path.cwd() / "roboscope-runs" / "libero-libero_10-20261127-093005"
     first.mkdir(parents=True)
@@ -133,7 +133,7 @@ def test_manifest_comes_from_the_registry_then_roboscope_home(home, monkeypatch)
 
 def test_missing_manifest_is_a_usage_error(home, capsys):
     code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
-                     "--benchmark-manifest", str(home / "nowhere")])
+                     "--runtime", str(home / "nowhere")])
     assert code == cli.EXIT_USAGE
     assert "benchmark manifest not found" in capsys.readouterr().err
 
@@ -163,7 +163,7 @@ def test_policy_script_runs_with_this_python_in_the_current_directory(home):
         hashlib.sha256(text.encode()).hexdigest() + ".json")
     assert cli.policy_from_args(args, BenchmarkName.LIBERO) == path  # same input, same file
     _runtime(home / "sim")
-    invocation = cli.plan_eval(_policy_args(str(script), "--benchmark-manifest", str(home / "sim")), NOW)
+    invocation = cli.plan_eval(_policy_args(str(script), "--runtime", str(home / "sim")), NOW)
     assert _flag(invocation.argv, "--policy-config") == str(path)
     assert not str(path).startswith(str(invocation.output_dir))
 
@@ -235,7 +235,7 @@ def test_policy_mistakes_are_explained(home, capsys, monkeypatch, policy, messag
     (home / "bin" / "python").symlink_to(PYTHON)
     monkeypatch.setenv("PATH", f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}")
     code = cli.main(["eval", "libero", "libero_10", "--checkpoint", "/c", "--policy", policy,
-                     "--benchmark-manifest", str(home / "sim")])
+                     "--runtime", str(home / "sim")])
     assert code == cli.EXIT_USAGE
     assert message in capsys.readouterr().err
 
@@ -454,7 +454,7 @@ def test_eval_prints_one_summary_line(home, monkeypatch, capsys):
     _fake_runtime(monkeypatch, {"result": {"episodes": 10, "successes": 7, "success_rate": 0.7},
                                 "phase_timings": {"evaluation_s": 42.0}}, seen=seen)
     code = cli.main(["eval", "libero", "libero_10", "--policy", str(script), "--checkpoint", "/c",
-                     "--benchmark-manifest", str(home / "sim"), "--output-dir", "out"])
+                     "--runtime", str(home / "sim"), "--output-dir", "out"])
     assert code == cli.EXIT_OK
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1
@@ -467,7 +467,7 @@ def test_eval_json_summary_and_failure_exit_code(home, monkeypatch, capsys):
     _runtime(home / "sim")
     _fake_runtime(monkeypatch, None, code=1)
     code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
-                     "--benchmark-manifest", str(home / "sim"), "--output-dir", "out", "--json"])
+                     "--runtime", str(home / "sim"), "--output-dir", "out", "--json"])
     assert code == cli.EXIT_FAILED
     summary = json.loads(capsys.readouterr().out)
     assert summary["exit_code"] == 1 and summary["output_dir"] == str(Path.cwd() / "out")
@@ -482,7 +482,7 @@ def test_eval_passes_the_signal_exit_code_through(home, monkeypatch, capsys):
 
     monkeypatch.setattr(runtime_cli, "main", terminated)
     code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
-                     "--benchmark-manifest", str(home / "sim"), "--output-dir", "out"])
+                     "--runtime", str(home / "sim"), "--output-dir", "out"])
     assert code == 143
     assert "cannot be resumed" in capsys.readouterr().err
 
@@ -504,7 +504,7 @@ def test_eval_runs_through_the_runtime_with_a_generated_policy_config(home, monk
 
     monkeypatch.setattr(runtime_cli, "RunCache", recording_cache)
     argv = ["eval", "libero", "libero_10", "--policy", str(script), "--checkpoint", str(home),
-            "--benchmark-manifest", str(runtime)]
+            "--runtime", str(runtime)]
     assert cli.main([*argv, "--output-dir", "a"]) == cli.EXIT_OK
     assert cli.main([*argv, "--output-dir", "b"]) == cli.EXIT_OK
     assert keys[0] == keys[1] == cli.policy_config_text([PYTHON, str(script)], Path.cwd())
@@ -578,12 +578,12 @@ def test_merge_calls_the_shard_merge(home, monkeypatch, capsys):
     seen = []
     monkeypatch.setattr(shard_merge, "main", lambda argv: seen.append(argv) or 0)
     code = cli.main(["merge", "robotwin", "demo_clean", "--shard-dir", "s0",
-                     "--benchmark-manifest", str(home / "sim"), "--output-dir", "m"])
+                     "--runtime", str(home / "sim"), "--output-dir", "m"])
     assert code == cli.EXIT_OK and len(seen) == 1
     assert "merged into" in capsys.readouterr().out
     monkeypatch.setattr(shard_merge, "main", lambda argv: 1)
     assert cli.main(["merge", "robotwin", "demo_clean", "--shard-dir", "s0",
-                     "--benchmark-manifest", str(home / "sim"), "--output-dir", "m2"]) == cli.EXIT_FAILED
+                     "--runtime", str(home / "sim"), "--output-dir", "m2"]) == cli.EXIT_FAILED
 
 
 def test_eval_explains_a_missing_driver(home, monkeypatch, capsys):
@@ -591,7 +591,7 @@ def test_eval_explains_a_missing_driver(home, monkeypatch, capsys):
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
-                     "--benchmark-manifest", str(home / "sim")])
+                     "--runtime", str(home / "sim")])
     assert code == cli.EXIT_USAGE
     assert "nvidia-smi was not found" in capsys.readouterr().err
 
@@ -617,7 +617,7 @@ def test_eval_parses_like_the_earlier_command(home):
                "--benchmark-manifest", str(manifest), "--policy-config", policy_config,
                "--output-dir", str(out), *extra]
         new = cli.plan_eval(_parse("eval", "libero", "libero_10", "--checkpoint", "/models/c",
-                                   "--benchmark-manifest", str(manifest), "--policy", "p.py",
+                                   "--runtime", str(manifest), "--policy", "p.py",
                                    "--output-dir", str(out), *extra), NOW).argv
         _same(runtime_cli.parse_args(new), runtime_cli.parse_args(old))
 
@@ -644,7 +644,7 @@ def test_merge_parses_like_the_earlier_command(home):
                "--benchmark-manifest", str(manifest),
                "--shard-dir", "/runs/shard-0", "--shard-dir", "/runs/shard-1", "--output-dir", "/runs/merged"]
         new = cli.plan_merge(_parse("merge", "robotwin", "demo_clean", "--shard-dir", "/runs/shard-0",
-                                    "--shard-dir", "/runs/shard-1", "--benchmark-manifest", str(runtime),
+                                    "--shard-dir", "/runs/shard-1", "--runtime", str(runtime),
                                     "--output-dir", "/runs/merged", *extra), NOW).argv
         _same(shard_merge.parse_args(new), shard_merge.parse_args(old))
 
@@ -667,7 +667,7 @@ def test_relative_paths_are_the_only_rewritten_values(home):
     old = ["--benchmark", "libero", "--suite", "libero_10", *paths]
     before = vars(runtime_cli.parse_args(old))
     after = vars(runtime_cli.parse_args(cli.plan_eval(_parse(
-        "eval", "libero", "libero_10", "--benchmark-manifest", "sim/benchmark-manifest.json",
+        "eval", "libero", "libero_10", "--runtime", "sim/benchmark-manifest.json",
         "--checkpoint", "ckpt", "--policy", "p.py", "--output-dir", "out"), NOW).argv))
     changed = {name for name in before if before[name] != after[name]}
     assert changed == {"benchmark_manifest", "checkpoint_source", "output_dir"}

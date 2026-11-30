@@ -53,7 +53,7 @@ it to `env.step`.
    CUDA_VISIBLE_DEVICES=0 roboscope eval robomimic ph_low_dim \
        --quick-test \
        --checkpoint /models/robomimic-zoo \
-       --benchmark-manifest /sim/robomimic/benchmark-manifest.json \
+       --runtime /sim/robomimic \
        --policy "/sim/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
        --output-dir /runs/robomimic-quick
    ```

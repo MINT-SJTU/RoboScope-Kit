@@ -160,7 +160,7 @@ Run the Kit CLI with the same tracing (all arguments pass to `roboscope` unchang
 PYTHONHASHSEED=42 ROBOCASA365_TRACE_DIR=/results/kit/trace \
 python examples/robocasa365_diffusion/run_kit.py \
   eval robocasa365 target50 --episodes 5 \
-  --benchmark-manifest /sim/robocasa365/benchmark-manifest.json \
+  --runtime /sim/robocasa365 \
   --policy "/sim/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/policy.py" \
   --checkpoint /models/robocasa365-diffusion \
   --concurrency 4 --replicas 1 --cuda-mps --output-dir /results/kit/result

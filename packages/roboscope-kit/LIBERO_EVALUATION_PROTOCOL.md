@@ -69,7 +69,7 @@ Run an evaluation from that kit, in any supported Python:
 ```bash
 roboscope eval libero libero_10 \
     --checkpoint /models/my-checkpoint \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
+    --runtime <install-dir> \
     --policy my_policy.py \
     --output-dir /runs/libero_10
 ```
@@ -321,7 +321,7 @@ it as its last step.
 ```bash
 QUICK_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-quick-test.XXXXXX")
 roboscope eval libero <suite> --quick-test \
-    --checkpoint <checkpoint> --benchmark-manifest <install-dir>/benchmark-manifest.json \
+    --checkpoint <checkpoint> --runtime <install-dir> \
     --policy my_policy.py --output-dir "$QUICK_TEST_OUTPUT"
 ```
 
@@ -396,7 +396,7 @@ Evaluate one suite per run, for example with the StarVLA demo snapshot, in the S
 ```bash
 roboscope eval libero_pro libero_goal_task \
     --checkpoint /models/starvla-libero \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
+    --runtime <install-dir> \
     --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
     --output-dir /runs/libero_pro/libero_goal_task
 ```

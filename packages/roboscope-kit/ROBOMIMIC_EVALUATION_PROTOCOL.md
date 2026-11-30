@@ -110,7 +110,7 @@ Run an evaluation with the kit installed in any supported Python:
 ```bash
 roboscope eval robomimic ph_low_dim \
     --checkpoint /models/robomimic-zoo \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
+    --runtime <install-dir> \
     --policy my_policy.py \
     --output-dir /runs/robomimic-ph-low-dim
 ```
@@ -387,12 +387,12 @@ python examples/robomimic/download_model_zoo.py /models/robomimic-zoo
 roboscope check robomimic /sim/robomimic/benchmark-manifest.json \
     --output-dir /runs/robomimic-self-test
 roboscope eval robomimic ph_low_dim --quick-test \
-    --checkpoint /models/robomimic-zoo --benchmark-manifest /sim/robomimic/benchmark-manifest.json \
+    --checkpoint /models/robomimic-zoo --runtime /sim/robomimic \
     --policy "/sim/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
     --output-dir /runs/robomimic-quick
 roboscope eval robomimic ph_low_dim \
     --concurrency 16 --replicas 1 \
-    --checkpoint /models/robomimic-zoo --benchmark-manifest /sim/robomimic/benchmark-manifest.json \
+    --checkpoint /models/robomimic-zoo --runtime /sim/robomimic \
     --policy "/sim/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
     --output-dir /runs/robomimic-full
 python examples/robomimic/compare_native.py --runtime /sim/robomimic --checkpoint-dir /models/robomimic-zoo \

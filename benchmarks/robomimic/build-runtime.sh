@@ -10,7 +10,7 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval robomimic ph_low_dim --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval robomimic ph_low_dim --runtime <install-dir> ...
 #
 # The environment pairs robomimic v0.4.0 with the robosuite v1.4.1 branch on the DeepMind
 # MuJoCo 2.3.7 bindings. The robomimic v0.1 model zoo was trained on the mujoco-py based
