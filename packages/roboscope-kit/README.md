@@ -9,11 +9,29 @@ class; the benchmark runtime starts your Policy, drives the simulators, tunes th
 and scores the results. The design and measurements are in the
 [technical report](https://arxiv.org/abs/2611.03850).
 
+RoboScope Kit needs Python 3.11 or newer. Create an environment with that Python and install the package
+into it.
+
+With [uv](https://docs.astral.sh/uv/):
+
 ```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install roboscope-kit
+```
+
+With conda:
+
+```bash
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
 python -m pip install roboscope-kit
 ```
 
-Python 3.11 or newer is required. The import name is `roboscope_kit`.
+`roboscope --help` confirms the install. pip answers `No matching distribution found for roboscope-kit` when
+it runs on Python 3.10 or older; `python --version` shows the Python in use.
+
+The import name is `roboscope_kit`.
 
 > Versions up to `0.7.0b77` were published as `roboscope-inference-sdk` and imported as
 > `roboscope_inference_sdk`. From `0.8.0b1` on, use `roboscope-kit` and `roboscope_kit`; no alias is
@@ -48,6 +66,21 @@ if __name__ == "__main__":
 The runtime starts this script once per inference replica. It passes the staged checkpoint and the
 benchmark contract to `Policy.load()`, then calls `act()` through a local socket. Your process never starts
 a simulator or chooses how many evaluators run.
+
+To run the whole path before you build a simulator, use the built-in `toy` benchmark: a 2-D reaching task
+simulated in NumPy that ships in the package and needs no GPU:
+
+```bash
+roboscope build toy sim/toy
+roboscope check toy
+roboscope eval toy reach --policy sim/toy/reach_policy.py
+```
+
+Its build writes a manifest, a reference checkpoint and an example Policy,
+[`reach_policy.py`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/reach_policy.py),
+into `sim/toy`. It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
+benchmark and its numbers are not results. See the
+[toy guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/README.md).
 
 LIBERO, LIBERO-Plus and LIBERO-Pro accept `float32` and `float64` actions and preserve their
 precision through the simulator step. Existing `float32` Policies work unchanged. To return
@@ -107,7 +140,7 @@ roboscope eval libero libero_10 \
 ```
 
 `--checkpoint-source` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
-before starting the evaluation. The runtime validates the Policy process contract before every run.
+before starting the evaluation. `toy` defaults to the reference controller it ships. The runtime validates the Policy process contract before every run.
 `--benchmark-manifest` takes a manifest or the runtime directory holding it; without it, the runtime
 `roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
@@ -360,7 +393,7 @@ dependencies of the PyPI package; the benchmark manifest points the runtime at t
 | LIBERO-Pro | SDK-native adapter reusing the LIBERO worker, with the perturbed BDDL instruction and the base suite's horizon | Pinned LIBERO-Pro environment (CPython 3.11), simulator source and assets, and the released perturbed BDDL and initial-state files |
 | RoboTwin | SDK-native adapter and worker calling the pinned RoboTwin launcher | RoboTwin environment and source, deploy policy, checkpoint assets, and validated seed cache |
 | RoboDojo | SDK-native adapter and worker calling the pinned RoboDojo simulator | Isaac Sim environment, RoboDojo source and evaluation assets |
-| RoboInF | SDK-native adapter and worker running the released RoboInF case loop, scored by the public physics replay judge | Pinned SAPIEN environment with CuRobo, the RoboInF judge and bundled RoboTwin source, the separately licensed RoboTwin assets, and the released case tables |
+| RoboInF | SDK-native adapter and worker running the released RoboInF case loop, scored in the rollout by the public physics checker | Pinned SAPIEN environment with CuRobo, the RoboInF judge and bundled RoboTwin source, the separately licensed RoboTwin assets, and the released case tables |
 | RoboCasa GR-1 Tabletop | SDK-native adapter and persistent RoboCasa worker | Pinned RoboCasa GR-1 Tabletop environment, simulator and task source, and dataset assets |
 | RoboCasa365 | SDK-native adapter preserving native five-slot task groups and consecutive-frame history | Pinned RoboCasa 1.0.1, robosuite, MuJoCo, all six asset archives, and a compatible 12-dimensional policy |
 | CALVIN | SDK-native adapter and persistent CALVIN worker | Pinned CALVIN environment, benchmark and config source, dataset, and evaluation-sequence list |
@@ -405,7 +438,7 @@ The exact contracts are in the protocol documents:
   environment build, suites, observation and action layouts, step observation updates, and experimental
   runtime switches.
 - [RoboInF](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/roboinf/README.md):
-  all eight tasks in `test` and `test_random` with joint14 actions, the replay judge's TR and JR, the
+  all eight tasks in `test` and `test_random` with joint14 actions, live TR and JR scoring, the
   validated GR00T comparison, and the headless rendering setup.
 - [RoboTwin fixed inputs](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robotwin/SEED_PROTOCOL.md):
   the manifest freezes RoboTwin's 50 × 100 inputs per suite under `robotwin2-native-step-lim-v2`.

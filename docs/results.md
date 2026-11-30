@@ -80,6 +80,23 @@ layout, 6 episodes succeed only in Kit and 6 only upstream (McNemar *p* = 1.0). 
 
 Run records: [`robodojo-simate-acceptance-20261106`](https://github.com/suica/evostudio-kit-tech-report/tree/main/data/results/robodojo-simate-acceptance-20261106).
 
+## RoboInF
+
+16 episodes (one case of each of the eight tasks in `test` and `test_random`) on one 80 GB A100 with
+[`GR00T-N1.7-RoboInF-C2C-30K`](https://huggingface.co/JGuo666/GR00T-N1.7-RoboInF-C2C-30K), median of three runs per
+configuration. The baseline is the previous RoboInF worker, which replays each episode in a second simulator to score
+it. All 144 episodes match the released Kit and native records on prediction bytes, action counts, task success and
+instruction success. From
+[`benchmarks/roboinf/THROUGHPUT.md`](../benchmarks/roboinf/THROUGHPUT.md):
+
+| Configuration | Eval time | Throughput | Speedup | Peak GPU memory |
+| --- | ---: | ---: | ---: | ---: |
+| Kit baseline (`K1/g1`, replay scoring) | 3,597 s (59.9 min) | 16.0 episodes/h | 1.00× | 12.2 GiB |
+| Kit, live scoring (`K1/g1`) | 2,007 s (33.4 min) | 28.7 episodes/h | 1.79× | 12.2 GiB |
+| **Kit optimized** (`K4/g1`, shared GR00T, resident simulators) | **477 s (8.0 min)** | **120.7 episodes/h** | **7.53×** | 21.1 GiB |
+
+Run records: [`roboinf-review-192`](https://github.com/GuoCalix/RoboScope-Kit/tree/00c2f4c6b09493032f346479e2586a4500b86196/reports/roboinf-review-192).
+
 ## RoboCasa365
 
 250 episodes (`target50` × 5, 452,250 steps at official horizons) on one 48 GiB RTX 4090 with the official

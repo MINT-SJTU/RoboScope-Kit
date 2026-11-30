@@ -91,6 +91,14 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 | --- | --- | ---: | ---: | ---: | :---: |
 | [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
 
+### RoboInF
+
+16 episodes (8 tasks × `test` and `test_random`) on one A100 80 GB, matching every released prediction and outcome:
+
+| Model | Configuration | Baseline | Kit | Speedup | Details |
+| --- | --- | ---: | ---: | ---: | :---: |
+| [GR00T N1.7](https://huggingface.co/JGuo666/GR00T-N1.7-RoboInF-C2C-30K) | `K4/G1` | 59.9 min (Kit, `K1/G1`) | **8.0 min** | **7.53×** | [📊](docs/results.md#roboinf) |
+
 ### RoboCasa365
 
 250 episodes (`target50` × 5) on one RTX 4090, passing all native comparison checks:
@@ -134,7 +142,7 @@ Start from an existing `Policy` for these models and frameworks:
 
 | Model / Framework | Benchmarks | Example |
 | --- | --- | --- |
-| [StarVLA](https://github.com/starVLA/starVLA) Compatible | LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop, RoboCasa365, CALVIN, MetaWorld | [`examples/starvla/`](examples/starvla/README.md) |
+| [StarVLA](https://github.com/starVLA/starVLA) Compatible | LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop, CALVIN, MetaWorld, SimplerEnv | [`examples/starvla/`](examples/starvla/README.md) |
 | [OpenVLA](https://github.com/openvla/openvla) | LIBERO | [`examples/openvla/`](examples/openvla/README.md) |
 | [X-VLA](https://github.com/2toINF/X-VLA) | LIBERO, LIBERO-Plus, RoboTwin, CALVIN | [`examples/xvla/`](examples/xvla/README.md) |
 | [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) Compatible | RoboDojo | [`examples/xpolicylab/`](examples/xpolicylab/README.md) |
@@ -148,15 +156,94 @@ Start from an existing `Policy` for these models and frameworks:
 
 ### 1. Install
 
-Python 3.11 or newer is required.
+RoboScope Kit needs Python 3.11 or newer. Create an environment with that Python and install the package
+into it.
+
+With [uv](https://docs.astral.sh/uv/):
 
 ```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install roboscope-kit
+```
+
+With conda:
+
+```bash
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
 python -m pip install roboscope-kit
 ```
 
-### 2. Write a Policy
+`roboscope --help` confirms the install. pip answers `No matching distribution found for roboscope-kit` when
+it runs on Python 3.10 or older; `python --version` shows the Python in use.
 
-`load_model` stands for your own model code:
+### 2. Run the built-in toy benchmark
+
+```bash
+roboscope build toy sim/toy
+roboscope check toy
+roboscope eval toy reach --policy sim/toy/reach_policy.py
+```
+
+```text
+roboscope build toy: built /work/sim/toy; registered in /home/me/.config/roboscope-kit/runtimes.json
+roboscope check toy: passed; report in /work/roboscope-runs/toy-self-test-.../self-test.json
+roboscope eval toy/reach: 30/30 episodes succeeded (100.0%), evaluation 0 s, wall 1 s; results in ...
+```
+
+Every benchmark takes these three commands. `build` installs the benchmark's runtime into a directory you
+choose, here `sim/toy`, and registers it; `check` tests the runtime without a Policy; `eval` runs a Policy on
+a suite.
+
+`toy` is a point that moves to a target, simulated in NumPy inside the package, so all three run right after
+the install: its build writes a manifest, a reference checkpoint and an example Policy into `sim/toy`, and it
+needs no GPU and a few seconds on Linux or macOS. The evaluation starts the Policy in its own process, drives
+four simulator Workers against it and scores the episodes, as every benchmark does. It checks your
+installation and your Policy's interface; `toy` is not a benchmark and its numbers are not results. Its
+tasks, features and action are in the [toy guide](benchmarks/toy/README.md).
+
+### 3. Read and edit the Policy
+
+`sim/toy/reach_policy.py` is a complete Policy:
+
+```python
+import json
+from pathlib import Path
+
+import numpy as np
+
+from roboscope_kit import ActionChunk, BenchmarkName, Policy, PolicyCapabilities, run
+
+
+class ReachPolicy(Policy):
+    def load(self, context):
+        # A real Policy loads its model from context.checkpoint_path here.
+        controller = json.loads((Path(context.checkpoint_path) / "controller.json").read_text())
+        self.gain = controller["gain"]
+        return PolicyCapabilities(
+            supported_benchmarks=(BenchmarkName.TOY,),
+            required_features=("state.proprioception", "state.target"),
+        )
+
+    def act(self, observation):
+        position = observation.features["state.proprioception"]
+        target = observation.features["state.target"]
+        action = np.clip(self.gain * (target - position), -1.0, 1.0)
+        return ActionChunk(action.astype(np.float32))
+
+
+if __name__ == "__main__":
+    run(ReachPolicy())
+```
+
+`load` receives the checkpoint path and declares the features the Policy reads; `act` turns one observation
+into an action or a chunk of actions. Edit the file and run `roboscope eval` again to see the result change.
+
+### 4. Evaluate on a benchmark
+
+For a benchmark, the Policy loads your model and reads that benchmark's features. `load_model` stands for your
+own model code:
 
 ```python
 import numpy as np
@@ -182,7 +269,7 @@ if __name__ == "__main__":
     run(UserPolicy())
 ```
 
-### 3. Build the simulator and evaluate
+Build the benchmark's simulator once, then evaluate:
 
 ```bash
 roboscope build libero /sim/libero

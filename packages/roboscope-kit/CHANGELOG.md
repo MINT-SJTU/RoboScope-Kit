@@ -2,7 +2,7 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
-## 0.9.0b2 - 2026-11-30
+## 0.9.0b6 - 2026-11-30
 
 - Add Evo-DexBench (partial: 19 of 30 tasks compared with the native evaluator so far; `evo_dexbench`,
   suites `single_hand` and `bimanual`): the standard `evaluation_v1`
@@ -38,6 +38,47 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   CUDA device the example replays the 100-step DDPM loop as a CUDA graph, bit-identical to eager
   sampling: a batch of four takes 71 ms instead of 435 ms on an RTX 4090, and with four evaluations
   sharing the host under CUDA MPS a Kit Worker steps 48 instead of 28 steps/s, with the same results.
+
+## 0.9.0b5 - 2026-11-30
+
+- Add the built-in `toy` benchmark with the suite `reach`: a 2-D reaching task simulated in NumPy that ships
+  in the package. `roboscope build toy <install-dir>` writes its manifest, a reference checkpoint and an
+  example Policy into the directory and registers it; `roboscope check toy` replays every episode; and
+  `roboscope eval toy reach --policy <install-dir>/reach_policy.py` runs right after the install, with no GPU,
+  on Linux and macOS. `--checkpoint-source` defaults to the reference checkpoint, and `eval` and `check` also
+  run without a build. The quick start uses these three commands.
+- A benchmark manifest can set `requires_gpu` to false, which lets the benchmark run on a host without a
+  visible GPU (the Policy process then starts with `CUDA_VISIBLE_DEVICES` empty), and `concurrency` with
+  `replicas`, which replace the K/g search when the command gives neither. Benchmarks other than `toy` set
+  neither and run as before.
+- The failure line of `roboscope eval` names the error. After a Policy fails, the requests it refuses name
+  that first failure.
+
+## 0.9.0b3 - 2026-11-30
+
+- Score RoboInF joint-action episodes in the rollout simulator and validate the prediction-bound
+  receipt before queue completion. Evaluation no longer launches an independent replay.
+- Schedule selected cases by descending action budget, reuse the SAPIEN engine and renderer within
+  a worker, skip expert cuRobo warmup and unread front-camera rendering, and share one GR00T
+  model across workers with independent episode random streams. Inference stays at batch size one.
+- Retain standalone replay, with optional export of the reconstructed per-step checker evidence.
+
+## 0.9.0b2 - 2026-11-30
+
+- Narrow `examples/starvla/robodojo/demo.yaml` `suites` to `[arx_x5]` (matching the released checkpoint's
+  evaluated suite), remove `RoboCasa365` from the top-level README StarVLA table while keeping the
+  self-exported snapshot guide in `examples/starvla/README.md`, and add 50-layout RoboDojo evaluation
+  results and timings for `StarVLA/Qwen3vl4b-OFT-RoboDojo` in `examples/starvla/README.md`.
+- Add a StarVLA SimplerEnv Policy example (`examples/starvla/starvla_simpler_policy.py`), a WidowX Bridge demo
+  (`examples/starvla/simpler_env/demo.yaml`: `StarVLA/Qwen3VL-GR00T-Bridge-RT-1` on `widowx_visual_matching`) with
+  its process contract, and `simpler_env/run_native.sh`, which runs StarVLA's own evaluator on the same episodes
+  and step limits. The Policy ports StarVLA's SimplerEnv client with its state kept per episode: the adaptive
+  ensembler in the chunks' `float32`, static XYZ Euler-to-axis-angle conversion, and WidowX gripper
+  binarization. It stops at load when the suite's `unnorm_key` is missing or the ensembler horizon exceeds the
+  predicted chunk. Google Robot suites are not evaluated.
+- `examples/starvla/starvla_policy.py`: the batch prediction and the unnormalization move into
+  `_predict_normalized` and `_unnormalize`, which the SimplerEnv Policy reuses, so it also applies
+  `inference.action_noise_seed`.
 
 ## 0.9.0b1 - 2026-11-30
 

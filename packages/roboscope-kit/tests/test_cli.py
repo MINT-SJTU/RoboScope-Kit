@@ -491,14 +491,15 @@ def test_build_scripts_check_their_own_benchmark():
     """Every build script with a self-test runs it through ``roboscope_kit check <benchmark>``."""
 
     found = set()
-    for benchmark in BenchmarkName:
+    built = set(BenchmarkName) - cli.BUILTIN_BENCHMARKS
+    for benchmark in built:
         text = cli.build_script(benchmark).read_text(encoding="utf-8")
         assert "runtime.benchmark --benchmark" not in text
         if "-m roboscope_kit check" in text:
             assert f"-m roboscope_kit check {benchmark.value} " in text
             found.add(benchmark)
     # RoboInF and Evo-DexBench skip self-test in build-runtime.sh; their READMEs run it separately.
-    assert found == set(BenchmarkName) - {BenchmarkName.ROBOINF, BenchmarkName.EVO_DEXBENCH}
+    assert found == built - {BenchmarkName.ROBOINF, BenchmarkName.EVO_DEXBENCH}
 
 
 @pytest.mark.parametrize("argv", [

@@ -144,6 +144,7 @@ def test_parse_inference_config_rejects_invalid_state_specs(bad_state: Any) -> N
         "robocasa365",
         "calvin",
         "metaworld",
+        "simpler_env",
     ],
 )
 def test_image_preprocessor_registers_all_supported_benchmarks(benchmark_name: str) -> None:
@@ -529,7 +530,7 @@ def test_robodojo_demo_yaml_is_present_and_well_formed() -> None:
         return
     demo = yaml.safe_load(text)
     assert demo["benchmark"] == "robodojo"
-    assert demo["suites"] == ["arx_x5", "arx_x5_randomized"]
+    assert demo["suites"] == ["arx_x5"]
     assert len(demo["checkpoint"]["revision"]) == 40
     assert len(demo["starvla_revision"]) == 40
     merged = {
