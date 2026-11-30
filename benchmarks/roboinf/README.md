@@ -54,7 +54,7 @@ joint-action judge. It needs only the public case and scene tables, not
 demonstrations, predictions or judgments.
 
 ```sh
-roboscope build roboinf ./roboinf-runtime
+roboscope build roboinf ./runtimes/roboinf
 roboscope check roboinf
 ```
 
