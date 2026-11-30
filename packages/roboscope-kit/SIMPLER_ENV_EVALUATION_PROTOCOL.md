@@ -336,7 +336,9 @@ memory was 1.42 GB per Worker (ray-traced scenes) and 1.78 GB for the replica.
   episodes. Run the Kit and the native evaluation on the same host.
 - The times are not a throughput comparison: the two sides ran with different parallelism, and the native side
   loads the model once per invocation.
-- RT-1-X is the only model evaluated.
+- RT-1-X is the only model compared episode by episode with `compare_native.py`. The
+  [StarVLA example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/starvla/README.md#simplerenv-widowx-results)
+  reports Kit and native WidowX results for `StarVLA/Qwen3VL-GR00T-Bridge-RT-1`.
 
 ### Raw results and reproduction
 

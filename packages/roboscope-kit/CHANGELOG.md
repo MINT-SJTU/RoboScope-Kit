@@ -2,6 +2,19 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.9.0b2 - 2026-11-30
+
+- Add a StarVLA SimplerEnv Policy example (`examples/starvla/starvla_simpler_policy.py`), a WidowX Bridge demo
+  (`examples/starvla/simpler_env/demo.yaml`: `StarVLA/Qwen3VL-GR00T-Bridge-RT-1` on `widowx_visual_matching`) with
+  its process contract, and `simpler_env/run_native.sh`, which runs StarVLA's own evaluator on the same episodes
+  and step limits. The Policy ports StarVLA's SimplerEnv client with its state kept per episode: the adaptive
+  ensembler in the chunks' `float32`, static XYZ Euler-to-axis-angle conversion, and WidowX gripper
+  binarization. It stops at load when the suite's `unnorm_key` is missing or the ensembler horizon exceeds the
+  predicted chunk. Google Robot suites are not evaluated.
+- `examples/starvla/starvla_policy.py`: the batch prediction and the unnormalization move into
+  `_predict_normalized` and `_unnormalize`, which the SimplerEnv Policy reuses, so it also applies
+  `inference.action_noise_seed`.
+
 ## 0.9.0b1 - 2026-11-30
 
 - Add the `roboscope` command (also `python -m roboscope_kit`) with `eval`, `check`, `build` and `merge`. It

@@ -144,6 +144,7 @@ def test_parse_inference_config_rejects_invalid_state_specs(bad_state: Any) -> N
         "robocasa365",
         "calvin",
         "metaworld",
+        "simpler_env",
     ],
 )
 def test_image_preprocessor_registers_all_supported_benchmarks(benchmark_name: str) -> None:

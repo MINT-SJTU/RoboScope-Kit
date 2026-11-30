@@ -1,0 +1,29 @@
+# SimplerEnv WidowX Bridge demo: StarVLA's released Qwen3-VL-4B GR00T checkpoint.
+# Predicts 16-step delta end-effector chunks; StarVLASimplerPolicy applies AdaptiveEnsembler
+# (default horizon 7 on WidowX), static XYZ Euler-to-axis-angle conversion, and WidowX
+# gripper binarization to emit one (1, 8) float64 action per step.
+benchmark: simpler_env
+suites: [widowx_visual_matching]
+checkpoint:
+  repo: StarVLA/Qwen3VL-GR00T-Bridge-RT-1
+  revision: 8ddb8116d5bd2953931619cfa9d60f278aeebceb
+starvla_revision: fcb00759f3b0fcc02aae71cc67aa7a3306317d5a
+policy: starvla_simpler_policy.py
+# Merged into the checkpoint's config.yaml.
+config:
+  inference:
+    dtype: bfloat16
+    # unnorm_key is omitted on purpose; StarVLASimplerPolicy resolves it per suite from
+    # dataset_statistics.json (oxe_bridge on widowx_visual_matching) and fails fast if absent.
+    execute_horizon: 1
+    inputs:
+      images: [images.primary]
+      language: language.instruction
+    kwargs:
+      do_sample: false
+      use_ddim: true
+      num_ddim_steps: 10
+  simpler_env:
+    action_scale: 1.0
+    action_ensemble: true
+    adaptive_ensemble_alpha: 0.1

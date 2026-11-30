@@ -19,6 +19,7 @@ with, the Policy file, and the configuration merged into the checkpoint's `confi
 | [`robocasa/`](robocasa/demo.yaml) | [`StarVLA/Qwen3-VL-OFT-Robocasa`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robocasa) | `tabletop` | `985c223` | `starvla_policy.py` |
 | [`calvin/`](calvin/demo.yaml) | [`Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D`](https://huggingface.co/Simplicissimus-S/StarVLA-QwenGR00T_Qwen2.5-VL-3B-Instruct-Action_calvin_D_D) | `task_D_D` | `985c223` | `starvla_policy.py` |
 | [`metaworld/`](metaworld/demo.yaml) | [`MINT-SJTU/starvla_metaworld_qwenpiv3_baseline_finetune`](https://huggingface.co/MINT-SJTU/starvla_metaworld_qwenpiv3_baseline_finetune) | `mt50` | `985c223` | `starvla_policy.py` |
+| [`simpler_env/`](simpler_env/demo.yaml) | [`StarVLA/Qwen3VL-GR00T-Bridge-RT-1`](https://huggingface.co/StarVLA/Qwen3VL-GR00T-Bridge-RT-1) | `widowx_visual_matching` | `fcb0075` | `starvla_simpler_policy.py` |
 
 StarVLA publishes LIBERO-trained checkpoints for LIBERO-Plus and evaluates them zero-shot; the LIBERO-Plus
 demo does the same. The LIBERO-Pro demo evaluates the LIBERO demo's checkpoint zero-shot with
@@ -53,10 +54,11 @@ below are placeholders.
    ```
 
 4. Edit the Policy process contract: [`libero/roboscope-policy.json`](libero/roboscope-policy.json) for the
-   LIBERO demo, [`roboscope-policy.json`](roboscope-policy.json) for every other demo. Replace the
-   `/path/to/...` placeholders: `command[0]` is the absolute path of the `starVLA` environment's Python,
-   `command[1]` the absolute path of the Policy file in this directory, and `cwd` the StarVLA checkout. The
-   runtime checks that `command[0]` is an executable file and `cwd` an existing directory before every run.
+   LIBERO demo, [`simpler_env/roboscope-policy.json`](simpler_env/roboscope-policy.json) for the SimplerEnv
+   demo, and [`roboscope-policy.json`](roboscope-policy.json) for every other demo. Replace the `/path/to/...`
+   placeholders: `command[0]` is the absolute path of the `starVLA` environment's Python, `command[1]` the
+   absolute path of the Policy file in this directory, and `cwd` the StarVLA checkout. The runtime checks that
+   `command[0]` is an executable file and `cwd` an existing directory before every run.
 5. Evaluate with the benchmark CLI, from any Python environment that has `roboscope-kit` installed. The run
    snapshot is the checkpoint source:
 
@@ -82,12 +84,15 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
 | --- | --- |
 | `starvla_policy.py` | The `Policy`: loads one StarVLA run snapshot, preprocesses observations, returns action chunks |
 | `starvla_libero_policy.py` | The LIBERO `Policy` of the technical report: follows the StarVLA `eaa51c4` LIBERO client |
+| `starvla_simpler_policy.py` | Stateful SimplerEnv `Policy` (validated on `widowx_visual_matching`): `AdaptiveEnsembler`, `sxyz` Euler-to-axis-angle, WidowX gripper binarization, `(1, 8)` `float64` actions |
 | `starvla_full_checkpoint.py` | Builds the StarVLA framework from `config.yaml` and strictly loads one full checkpoint |
 | `starvla_base_assets.py` | Fetches the Qwen base-model metadata the framework needs to build, from Hugging Face |
 | `prepare_snapshot.py` | Builds a demo's run snapshot from its `demo.yaml` |
 | `export_starvla_eval_run.py` | Exports your own training run as a self-contained snapshot with relative resource paths |
 | `roboscope-policy.json` | Policy process contract, passed to the runtime with `--policy-config` |
 | `libero/roboscope-policy.json` | Policy process contract of the LIBERO demo |
+| `simpler_env/roboscope-policy.json` | Policy process contract of the SimplerEnv demo |
+| `simpler_env/run_native.sh` | Runs StarVLA's own SimplerEnv evaluator on the episodes and step limits of `widowx_visual_matching` |
 
 
 ## Behavior
@@ -98,7 +103,7 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
   chunk boundaries.
 - `act` / `act_batch` resizes each camera image to the 224x224 model input the same way the pinned StarVLA
   client of that benchmark does: OpenCV `INTER_AREA` for RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop,
-  RoboCasa365, LIBERO-Plus, and MetaWorld; PIL bilinear for LIBERO and LIBERO-Pro; StarVLA's resize-and-pad
+  RoboCasa365, LIBERO-Plus, MetaWorld, and SimplerEnv; PIL bilinear for LIBERO and LIBERO-Pro; StarVLA's resize-and-pad
   for CALVIN. When a benchmark sends temporal history stacks (such as RoboCasa365's 2-step `(2, H, W, 3)`
   images and `(2, D)` state vectors), the Policy selects the latest frame/state step. It then unnormalizes
   the predicted `(action_horizon, action_dim)` chunk with the training statistics, slices the leading
@@ -112,7 +117,18 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
   prediction from the configured seed, the episode ID, and the observation step. Actual batch sizes
   depend on how many Workers share the replica and have requests queued.
   [CALVIN batching setup and evidence](../../packages/roboscope-kit/CALVIN_EVALUATION_PROTOCOL.md)
-- Neither Policy keeps per-episode state, so `reset` does nothing.
+- `starvla_simpler_policy.py` serves SimplerEnv's `widowx_visual_matching` suite. Its post-processing is a port
+  of StarVLA's SimplerEnv client at the demo's revision (`ModelClient.step` and `AdaptiveEnsembler`), with the
+  client's state kept per `episode_id`: the cosine-similarity ensembler over the predicted chunks (horizon 7,
+  `alpha=0.1`, in the chunks' `float32`; a horizon longer than the chunk stops the load), static XYZ
+  Euler-to-axis-angle conversion, gripper binarization (`2 * (open_gripper > 0.5) - 1`), and `(1, 8)` `float64`
+  actions (`[world_vector, rot_axangle, gripper, 0.0]`). Without `inference.unnorm_key` it uses `oxe_bridge`
+  and stops if the checkpoint lacks it. The port does not follow later changes to the upstream client; its
+  tests compare it with values recorded from upstream's `ModelClient`. It also ports upstream's Google Robot
+  steps (horizon 2, 10-step sticky relative gripper, reset on an instruction change), but the Google Robot
+  suites have not been evaluated.
+- `starvla_policy.py` and `starvla_libero_policy.py` keep no per-episode state, so `reset` does nothing;
+  `starvla_simpler_policy.py` initializes per-episode state in `reset` and releases it in `end_episode`.
 
 ## Run snapshot
 
