@@ -211,3 +211,53 @@ STARVLA_ROOT=/path/to/starVLA /path/to/envs/starVLA/bin/python \
 
 The exporter copies the local resources referenced by the `framework` and `inference` sections, rewrites them
 to relative paths, and checks that the snapshot loads strictly.
+
+## SimplerEnv WidowX results
+
+[`StarVLA/Qwen3VL-GR00T-Bridge-RT-1`](https://huggingface.co/StarVLA/Qwen3VL-GR00T-Bridge-RT-1) (`8ddb811`) on the
+96 `widowx_visual_matching` episodes, three runs with the Kit and three with StarVLA's own evaluator
+([`simpler_env/run_native.sh`](simpler_env/run_native.sh): StarVLA `fcb0075`'s policy server and
+`start_simpler_env.py`, unmodified). Measured on 2026-11-30 at commit `dc1788b` of pull request #223
+(`roboscope-kit` 0.8.0b101); the rebase onto 0.9.0b1 changed only the command-line entry points, not the Policy
+files, the SimplerEnv worker, or `run_native.sh`. Both sides used one RTX 4090, the same checkpoint file, the
+SimplerEnv runtime of `benchmarks/simpler_env/build-runtime.sh`, and SimplerEnv's `rt1x_bridge.sh` step limits:
+60 steps for spoon, carrot, and stack, 120 for eggplant.
+
+| Task | Steps | Kit, 3 runs | StarVLA evaluator, 3 runs | Hugging Face logs at these limits, 4 runs |
+| --- | ---: | ---: | ---: | ---: |
+| `put_spoon_on_tablecloth` | 60 | 55/72 (76.4%) | 54/72 (75.0%) | 65/96 (67.7%) |
+| `put_carrot_on_plate` | 60 | 40/72 (55.6%) | 36/72 (50.0%) | 45/96 (46.9%) |
+| `stack_green_block_on_yellow_block` | 60 | 16/72 (22.2%) | 14/72 (19.4%) | 15/96 (15.6%) |
+| `put_eggplant_in_basket` | 120 | 67/72 (93.1%) | 70/72 (97.2%) | 96/96 (100.0%) |
+| **Total** | | **178/288 (61.8%)** | **174/288 (60.4%)** | **221/384 (57.6%)** |
+
+The runs scored 64, 55, and 59 episodes with the Kit and 61, 52, and 61 with StarVLA's evaluator (server and
+evaluator seeds 0, 1, and 2). The action head samples flow-matching noise, so outcomes change between runs: two
+Kit runs differ in 23 to 25 of the 96 episodes, two StarVLA runs in 21 to 23, and a Kit run and a StarVLA run in
+15 to 26. The runs show no difference between the Kit and StarVLA's evaluator beyond this variation; they do not
+establish equivalence. A Kit run took 7.2 minutes (`--concurrency 2 --replicas 1`) and a StarVLA run 12 minutes
+(one server, the four tasks in sequence); the times are not a throughput comparison.
+
+The last column reads the evaluation logs stored with the checkpoint
+(`checkpoints/steps_20000_pytorch_model_infer_*.log.run{1..4}`, dated 2025-10-16) at the step limits above.
+They come from StarVLA's `star_bridge.sh`, which stops every task at 120 steps (243/384, 63.3%, at 120 steps), and
+from the StarVLA client of that time (`e872a857`), which clips the normalized actions to [-1, 1]; `fcb0075` does
+not.
+
+To reproduce, evaluate the demo's run snapshot with the benchmark CLI and run StarVLA's evaluator on the
+checkpoint as downloaded from Hugging Face (the same file):
+
+```bash
+roboscope eval simpler_env widowx_visual_matching --concurrency 2 --replicas 1 \
+    --checkpoint-source /models/starvla-simpler \
+    --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
+    --policy-config /path/to/RoboScope-Kit/examples/starvla/simpler_env/roboscope-policy.json \
+    --output-dir /runs/starvla/widowx-kit
+STARVLA_ROOT=/path/to/starVLA STARVLA_PYTHON=/path/to/envs/starVLA/bin/python SIM_PYTHONPATH=/path/to/client-deps \
+    bash /path/to/RoboScope-Kit/examples/starvla/simpler_env/run_native.sh \
+    /models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt /sim/simpler-env \
+    /runs/starvla/widowx-native
+```
+
+`run_native.sh` lists what StarVLA's evaluator needs: the base model's full weights in the StarVLA checkout, and
+`websockets` and `torch` for its client next to the SimplerEnv runtime.
