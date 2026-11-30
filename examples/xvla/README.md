@@ -53,27 +53,22 @@ Build each benchmark's simulation environment with `benchmarks/<benchmark>/build
 so before running, set `ROBOTWIN_RUNTIME_ROOT` to the RoboTwin checkout in that install (the directory that
 `runtime.benchmark_root` points to in its `benchmark-manifest.json`).
 
-## Policy process contract
-
-[`roboscope-policy.json`](roboscope-policy.json) (schema_version 2) tells the runtime how to start the Policy.
-Before use, replace its `/path/to/...` placeholder paths with local paths: `command[0]` is the absolute path to the `xvla` environment's Python,
-`command[1]` is the absolute path to `xvla_demo_policy.py`, and `cwd` is an existing absolute directory (the X-VLA checkout here).
-The runtime checks these paths before every evaluation.
-
 ## Running evaluations
 
 Use a new or empty `--output-dir` for each quick test, self-test, or evaluation. Only directories
 containing `errors.jsonl` alone can be retried in place. Existing run artifacts are preserved, not resumed.
 Keep shell and scheduler logs outside the output directory.
 
-Run the benchmark CLI from a Python that has `roboscope-kit` installed, for example LIBERO-10:
+Run the benchmark CLI from a Python that has `roboscope-kit` installed, in the X-VLA checkout: the Policy starts in the
+current directory, with the `xvla` environment's Python. For example LIBERO-10:
 
 ```bash
-export XVLA_ROOT=/path/to/RoboScope-Kit/examples/xvla   # defaults to this directory; can be omitted
+export XVLA_ROOT=/path/to/RoboScope-Kit/examples/xvla   # defaults to this directory for the Policy
+cd "$XVLA_ROOT/X-VLA"
 roboscope eval libero libero_10 \
     --checkpoint-source "$XVLA_ROOT/checkpoints/libero" \
     --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
-    --policy-config "$XVLA_ROOT/roboscope-policy.json" \
+    --policy "/path/to/envs/xvla/bin/python $XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/libero_10
 ```
 
@@ -84,7 +79,7 @@ export ROBOTWIN_RUNTIME_ROOT=/path/to/robotwin-install/RoboTwin
 roboscope eval robotwin demo_clean \
     --checkpoint-source "$XVLA_ROOT/checkpoints/robotwin" \
     --benchmark-manifest /path/to/robotwin-install/benchmark-manifest.json \
-    --policy-config "$XVLA_ROOT/roboscope-policy.json" \
+    --policy "/path/to/envs/xvla/bin/python $XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/demo_clean
 ```
 

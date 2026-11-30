@@ -43,7 +43,7 @@ Run an evaluation with the kit installed in any supported Python:
 roboscope eval metaworld mt50 \
     --checkpoint-source /models/my-checkpoint \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
+    --policy my_policy.py \
     --output-dir /runs/metaworld-mt50
 ```
 
@@ -58,7 +58,7 @@ Keep shell and scheduler logs outside the output directory.
 
 The user entrypoint installs `roboscope-kit`, implements `Policy`, and ends with
 `run(UserPolicy())`. The runtime starts one process per Policy replica with the command from
-`--policy-config` and injects a Unix socket through `ROBOSCOPE_INFERENCE_SOCKET`. The runtime then calls:
+`--policy` and injects a Unix socket through `ROBOSCOPE_INFERENCE_SOCKET`. The runtime then calls:
 
 1. `Policy.load(SessionContext)` once per replica with the resolved MetaWorld `BenchmarkSpec`;
 2. `Policy.reset(EpisodeContext)` before every evaluated episode;
@@ -91,9 +91,8 @@ belongs inside the user policy.
 
 ### Camera configuration
 
-The evaluation configuration has one JSON shape, shared by the Policy contract's
-`benchmark_config.metaworld` declaration and the resolved `<output-dir>/evaluation-config.json` the
-runtime writes for the workers:
+The evaluation configuration has one JSON shape, shared by the file `--cameras` names and the resolved
+`<output-dir>/evaluation-config.json` the runtime writes for the workers:
 
 ```json
 {"cameras": [{"feature": "images.primary", "camera_name": "corner2", "render_width": 480,
@@ -225,33 +224,19 @@ score and must not shrink the denominator.
 
 ## 8. Configuration declaration and precedence
 
-The runtime reads the user Policy process contract from `--policy-config`; it has `schema_version: 2`:
-
-```json
-{
-  "schema_version": 2,
-  "command": ["/opt/user/bin/python", "/workspace/user_policy.py"],
-  "cwd": "/workspace",
-  "benchmark_config": {"metaworld": {"cameras": [ /* see section 3 */ ]}}
-}
-```
-
-`benchmark_config` is optional and is read from the contract file without importing the Policy or loading
-a model. The final evaluation configuration is resolved once: the Policy contract's
-`benchmark_config.metaworld` declaration when present, otherwise the default camera. To evaluate the same
-Policy with another camera setup, use a second contract file with a different declaration.
+`--cameras FILE` declares the cameras; without it, the default camera is used. The file holds the JSON object
+of section 3, and it is read without importing the Policy or loading a model. To evaluate the same Policy with
+another camera setup, pass another file.
 
 The camera list replaces the default as a whole; it is never merged by index. Every configured camera then
-has its missing fields filled from the default camera and is validated. A contract that omits the
-declaration (or sets it to `null`) uses the default camera; a provided object must contain a non-empty
+has its missing fields filled from the default camera and is validated. The object must contain a non-empty
 `cameras` list.
 The runtime writes the resolved configuration to `<output-dir>/evaluation-config.json` and passes that file
 to every worker; every worker and the Policy `load` session consume that same resolved object, and the
 effective configuration is recorded as `evaluation_config` in the result metadata. A shard merge reads
 each shard's `evaluation-config.json` and requires all of them to match.
 
-Workers never re-resolve the configuration from the Policy contract. The contract's `schema_version` `2` is
-distinct from the benchmark protocol version `metaworld-v1`.
+Workers never re-resolve the configuration.
 
 ## 9. Validation sequence
 

@@ -74,14 +74,15 @@ authors. The paths below are placeholders.
      bash download_checkpoint.sh /models/simate-beta-robodojo-eval
    ```
 
-4. Copy [`roboscope-policy.json`](roboscope-policy.json), set its paths, and run. `cwd` must be the RoboDojo
-   checkout, which contains XPolicyLab:
+4. Run from the RoboDojo checkout, which contains XPolicyLab: the Policy starts in the current directory.
 
    ```bash
+   cd /sim/robodojo/RoboDojo
    /sim/robodojo/env/bin/python -m roboscope_kit eval robodojo arx_x5 \
        --checkpoint-source /models/simate-beta-robodojo-eval \
        --benchmark-manifest /sim/robodojo/benchmark-manifest.json \
-       --policy-config /path/to/roboscope-policy.json \
+       --policy "/sim/robodojo/miniforge/envs/simate-beta-eval/bin/python \
+           /path/to/RoboScope-Kit/examples/xpolicylab/xpolicylab_policy.py --policy Simate_beta" \
        --output-dir /runs/simate-arx_x5 --quick-test
    ```
 
@@ -92,7 +93,7 @@ authors. The paths below are placeholders.
    Loading the Policy shares the manifest's `ready_timeout_s`. If a first load from slow storage ends in
    `TimeoutError`, raise that value in `benchmark-manifest.json`, or run again once the checkpoint is cached.
 
-Another XPolicyLab policy runs the same way with `--policy <name>` in `roboscope-policy.json`, its own
+Another XPolicyLab policy runs the same way with `--policy <name>` in that command, its own
 environment and checkpoint, and, unless it has `reset_evaluation`, `--concurrency K --replicas K`.
 
 ## Evaluation protocol

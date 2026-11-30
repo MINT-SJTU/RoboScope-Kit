@@ -23,7 +23,7 @@ Everything model-specific stays here, as the upstream ``run_trained_agent.py`` d
   regardless of how episodes interleave on the replica.
 
 Run it with the robomimic runtime's own Python, which already has the pinned robomimic
-and torch, and put the kit source on ``PYTHONPATH`` (see ``roboscope-policy.json``).
+and torch; ``roboscope eval`` puts the kit on its ``PYTHONPATH``.
 """
 
 from __future__ import annotations

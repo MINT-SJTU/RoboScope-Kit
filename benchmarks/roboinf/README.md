@@ -78,7 +78,7 @@ export ROBOSCOPE_ROBOINF_METHOD=gr00t
 export ROBOSCOPE_ROBOINF_JUDGE="$RT/replay-judge.sh"
 roboscope eval roboinf test_random \
   --benchmark-manifest "$RT/benchmark-manifest.json" --checkpoint-source "$CKPT" \
-  --policy-config "$POLICY_CONFIG" --output-dir "$OUT" \
+  --policy "$POLICY" --output-dir "$OUT" \
   --quick-test
 ```
 

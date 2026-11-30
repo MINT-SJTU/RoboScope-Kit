@@ -24,7 +24,7 @@ Everything model-specific stays here, as PerAct's ``eval.py`` does it:
 
 PerAct's agent is stateless across steps, so one replica serves concurrent episodes; only the
 episode length is kept per episode. Run it with the RLBench runtime's Python, which has the
-pinned PerAct dependencies (see ``roboscope-policy.json``).
+pinned PerAct dependencies (see the README).
 """
 
 from __future__ import annotations

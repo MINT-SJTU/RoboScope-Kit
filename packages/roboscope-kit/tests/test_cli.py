@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -30,11 +31,14 @@ def home(tmp_path, monkeypatch):
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    monkeypatch.setattr(cli.shutil, "which", lambda name: f"/usr/bin/{name}")
+    which = cli.shutil.which
+    monkeypatch.setattr(cli.shutil, "which",
+                        lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else which(name))
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
     monkeypatch.delenv("KIT_PYTHON", raising=False)
     work = tmp_path / "work"
     work.mkdir()
+    (work / "p.py").write_text("")
     monkeypatch.chdir(work)
     return tmp_path
 
@@ -63,9 +67,8 @@ def _flag(argv: list[str], name: str) -> str:
 
 def test_eval_argv_forwards_every_option_under_its_runtime_name(home):
     runtime = _runtime(home / "sim" / "libero")
-    policy = home / "policy.json"
     args = _parse(
-        "eval", "libero", "libero_10", "--policy-config", str(policy), "--checkpoint-source", "ckpt",
+        "eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "ckpt",
         "--benchmark-manifest", str(runtime), "--output-dir", "out", "--episodes", "5", "--eval-mode", "fast",
         "--concurrency", "2", "--replicas", "1", "--run-cache", "off", "--cuda-mps", "--profile",
         "--shard-index", "1", "--shard-count", "2", "--shard-episodes", "50",
@@ -76,7 +79,8 @@ def test_eval_argv_forwards_every_option_under_its_runtime_name(home):
     assert _flag(argv, "--benchmark-manifest") == str(runtime / "benchmark-manifest.json")
     assert _flag(argv, "--output-dir") == str(Path.cwd() / "out") == str(invocation.output_dir)
     assert _flag(argv, "--checkpoint-source") == str(Path.cwd() / "ckpt")
-    assert _flag(argv, "--policy-config") == str(policy)
+    assert json.loads(Path(_flag(argv, "--policy-config")).read_text())["command"] == [
+        PYTHON, str(Path.cwd() / "p.py")]
     for name, value in (("--episodes", "5"), ("--eval-mode", "fast"), ("--concurrency", "2"),
                         ("--replicas", "1"), ("--run-cache", "off"), ("--shard-index", "1"),
                         ("--shard-count", "2"), ("--shard-episodes", "50")):
@@ -90,7 +94,7 @@ def test_eval_argv_forwards_every_option_under_its_runtime_name(home):
 
 def test_eval_leaves_runtime_defaults_to_the_runtime(home):
     _runtime(home / "sim")
-    args = _parse("eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/ckpt",
+    args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/ckpt",
                   "--benchmark-manifest", str(home / "sim" / "benchmark-manifest.json"))
     argv = cli.plan_eval(args, NOW).argv
     for name in ("--episodes", "--eval-mode", "--run-cache", "--concurrency", "--shard-index"):
@@ -101,7 +105,7 @@ def test_eval_leaves_runtime_defaults_to_the_runtime(home):
 
 def test_default_output_directory_is_new_and_names_the_run(home):
     _runtime(home / "sim")
-    base = ["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/ckpt",
+    base = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/ckpt",
             "--benchmark-manifest", str(home / "sim")]
     first = cli.plan_eval(_parse(*base), NOW).output_dir
     assert first == Path.cwd() / "roboscope-runs" / "libero-libero_10-20261127-093005"
@@ -112,7 +116,7 @@ def test_default_output_directory_is_new_and_names_the_run(home):
 
 
 def test_manifest_comes_from_the_registry_then_roboscope_home(home, monkeypatch):
-    args = _parse("eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/ckpt")
+    args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/ckpt")
     with pytest.raises(cli.UsageError, match="roboscope build libero"):
         cli.plan_eval(args, NOW)
     monkeypatch.setenv("ROBOSCOPE_HOME", str(home / "rh"))
@@ -128,84 +132,234 @@ def test_manifest_comes_from_the_registry_then_roboscope_home(home, monkeypatch)
 
 
 def test_missing_manifest_is_a_usage_error(home, capsys):
-    code = cli.main(["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/c",
+    code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/c",
                      "--benchmark-manifest", str(home / "nowhere")])
     assert code == cli.EXIT_USAGE
     assert "benchmark manifest not found" in capsys.readouterr().err
 
 
-def test_policy_file_becomes_a_content_addressed_policy_config(home):
-    script = home / "agent" / "my_policy.py"
-    script.parent.mkdir()
-    script.write_text("")
-    args = _parse("eval", "libero", "libero_10", "--policy", str(script), "--checkpoint-source", "/ckpt")
+def _policy(args, benchmark=BenchmarkName.LIBERO, **kwargs) -> dict:
+    return json.loads(cli.policy_from_args(args, benchmark, **kwargs).read_text())
+
+
+def _policy_args(policy: str, *extra: str, benchmark: str = "libero", suite: str = "libero_10"):
+    return _parse("eval", benchmark, suite, "--policy", policy, "--checkpoint-source", "/ckpt", *extra)
+
+
+def _program(path: Path) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_policy_script_runs_with_this_python_in_the_current_directory(home):
+    script = Path(_program(home / "agent" / "my_policy.py"))
+    args = _policy_args(str(script))
     path = cli.policy_from_args(args, BenchmarkName.LIBERO)
     text = path.read_text()
-    expected = {"schema_version": 2, "command": [PYTHON, str(script)], "cwd": str(script.parent)}
-    assert json.loads(text) == expected
+    assert json.loads(text) == {"schema_version": 2, "command": [PYTHON, str(script)], "cwd": str(Path.cwd())}
     assert path == home / "cache" / "roboscope-kit" / "policy-configs" / (
         hashlib.sha256(text.encode()).hexdigest() + ".json")
     assert cli.policy_from_args(args, BenchmarkName.LIBERO) == path  # same input, same file
     _runtime(home / "sim")
-    invocation = cli.plan_eval(_parse("eval", "libero", "libero_10", "--policy", str(script),
-                                      "--checkpoint-source", "/ckpt", "--benchmark-manifest",
-                                      str(home / "sim")), NOW)
+    invocation = cli.plan_eval(_policy_args(str(script), "--benchmark-manifest", str(home / "sim")), NOW)
     assert _flag(invocation.argv, "--policy-config") == str(path)
     assert not str(path).startswith(str(invocation.output_dir))
 
 
+def test_policy_is_read_like_a_terminal_command(home, monkeypatch):
+    python = _program(home / "env" / "bin" / "python")
+    server = _program(home / "bin" / "serve")
+    _program(Path.cwd() / "p.py")
+    script = str(Path.cwd() / "p.py")
+    spaced = _program(home / "my agent" / "policy.py")
+    monkeypatch.setenv("PATH", str(home / "bin"))
+    for text, command in (
+        ("p.py", [PYTHON, script]),
+        ("p.py --port 1 --name 'a b'", [PYTHON, script, "--port", "1", "--name", "a b"]),
+        (spaced, [PYTHON, spaced]),
+        (f"{python} p.py --x=1", [python, script, "--x=1"]),
+        (f"A=1 B='x y' {python} {script}", ["/usr/bin/env", "A=1", "B=x y", python, script]),
+        ("A=1 p.py", ["/usr/bin/env", "A=1", PYTHON, script]),
+        (f"{python} -u p.py", [python, "-u", "p.py"]),
+        (f"{python} -m agent.serve", [python, "-m", "agent.serve"]),
+        ("serve --config c.json", [server, "--config", "c.json"]),
+    ):
+        config = _policy(_policy_args(text), imports_kit=lambda python, assignments: True)
+        assert config["command"] == command, text
+        assert config["cwd"] == str(Path.cwd())
+
+
 def test_policy_python_without_the_kit_gets_it_injected(home, monkeypatch):
-    script = home / "my_policy.py"
-    script.write_text("")
-    other = home / "env" / "bin" / "python"
-    other.parent.mkdir(parents=True)
-    other.write_text("")
-    other.chmod(0o755)
+    other = _program(home / "env" / "bin" / "python")
+    script = _program(home / "my_policy.py")
+    server = _program(home / "bin" / "serve")
     monkeypatch.setenv("PYTHONPATH", "/existing")
-    args = _parse("eval", "libero", "libero_10", "--policy", str(script), "--policy-python", str(other),
-                  "--policy-cwd", str(home), "--checkpoint-source", "/ckpt")
     seen = []
-    path = cli.policy_from_args(
-        args, BenchmarkName.LIBERO,
-        imports_kit=lambda python: seen.append(python) or False, kit_root=lambda: Path("/kit-root"),
-    )
-    assert seen == [str(other)]
-    config = json.loads(path.read_text())
-    assert config["command"] == ["/usr/bin/env", "PYTHONPATH=/kit-root:/existing", str(other), str(script)]
-    assert config["cwd"] == str(home)
-    kept = cli.policy_from_args(args, BenchmarkName.LIBERO, imports_kit=lambda python: True)
-    assert json.loads(kept.read_text())["command"] == [str(other), str(script)]
+    without = {"imports_kit": lambda python, assignments: seen.append((python, assignments)) or False,
+               "kit_root": lambda: Path("/kit-root")}
+    config = _policy(_policy_args(f"A=1 {other} {script}"), **without)
+    assert seen == [(other, ["A=1"])]
+    assert config["command"] == [
+        "/usr/bin/env", "PYTHONPATH=/kit-root:/existing", "A=1", other, script]
+    own = _policy(_policy_args(f"A=1 PYTHONPATH=/mine {other} {script}"), **without)
+    assert own["command"] == ["/usr/bin/env", "PYTHONPATH=/kit-root:/mine", "A=1", other, script]
+    program = _policy(_policy_args(server), **without)
+    assert program["command"] == [server] and len(seen) == 2
 
 
-def test_policy_file_is_refused_where_benchmark_config_is_needed(home, capsys):
-    script = home / "p.py"
-    script.write_text("")
-    code = cli.main(["eval", "metaworld", "mt50", "--policy", str(script), "--checkpoint-source", "/c"])
-    assert code == cli.EXIT_USAGE
-    assert "use --policy-config" in capsys.readouterr().err
+def test_the_kit_is_looked_for_under_the_policy_environment(home, monkeypatch):
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    python = home / "env" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\n[ "$PYTHONPATH" = /kit ]\n')
+    python.chmod(0o755)
+    assert cli.python_imports_kit(str(python), ["PYTHONPATH=/kit"])
+    assert not cli.python_imports_kit(str(python))
 
 
-@pytest.mark.parametrize("extra, message", [
-    ([], "give the Policy"),
-    (["--policy-config", "p.json", "--policy-cwd", "/tmp"], "require --policy"),
+@pytest.mark.parametrize("policy, message", [
+    ("none.py", "none.py was not found in"),
+    ("python none.py", "none.py was not found in"),
+    ("/nowhere/python p.py", "/nowhere/python was not found"),
+    ("A=1", "names no Policy"),
+    ("", "names no Policy"),
+    ("python 'p.py", "is not a command"),
+    ("x.json", "not x.json"),
+    ("X.JSON", "not X.JSON"),
 ])
-def test_policy_arguments_are_validated(home, capsys, extra, message):
+def test_policy_mistakes_are_explained(home, capsys, monkeypatch, policy, message):
     _runtime(home / "sim")
-    code = cli.main(["eval", "libero", "libero_10", "--checkpoint-source", "/c",
-                     "--benchmark-manifest", str(home / "sim"), *extra])
+    (home / "bin").mkdir()
+    (home / "bin" / "python").symlink_to(PYTHON)
+    monkeypatch.setenv("PATH", f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    code = cli.main(["eval", "libero", "libero_10", "--checkpoint-source", "/c", "--policy", policy,
+                     "--benchmark-manifest", str(home / "sim")])
     assert code == cli.EXIT_USAGE
     assert message in capsys.readouterr().err
 
 
-def test_policy_file_and_config_are_exclusive(home, capsys):
-    code = cli.main(["eval", "libero", "libero_10", "--checkpoint-source", "/c", "--policy", "a.py",
-                     "--policy-config", "b.json"])
+@pytest.mark.parametrize("option", ["--policy-config", "--policy-python", "--policy-cwd"])
+def test_policy_is_the_only_policy_option(home, capsys, option):
+    code = cli.main(["eval", "libero", "libero_10", "--checkpoint-source", "/c", "--policy", "p.py",
+                     option, "x"])
     assert code == cli.EXIT_USAGE
-    assert "not allowed with argument" in capsys.readouterr().err
+    assert f"unrecognized arguments: {option}" in capsys.readouterr().err
+
+
+# The process each example's roboscope-policy.json described before --policy took a command: (command, cwd).
+EXAMPLE_POLICIES = {
+    "maniskill/octo-policy": (
+        ["/path/to/octo-policy-runtime/env/bin/python",
+         "/path/to/RoboScope-Kit/examples/maniskill/octo_policy.py"],
+        "/path/to/RoboScope-Kit/examples/maniskill",
+    ),
+    "maniskill": (
+        ["/path/to/maniskill-runtime/env/bin/python",
+         "/path/to/RoboScope-Kit/examples/maniskill/ppo_policy.py"],
+        "/path/to/RoboScope-Kit/examples/maniskill",
+    ),
+    "openvla": (
+        ["/absolute/openvla-policy/env/bin/python",
+         "/absolute/RoboScope-Kit/examples/openvla/openvla_policy.py"],
+        "/absolute/RoboScope-Kit/examples/openvla",
+    ),
+    "peract": (
+        ["/usr/bin/env",
+         "PYTHONPATH=/path/to/RoboScope-Kit/packages/roboscope-kit/src",
+         "PERACT_ROOT=/sim/rlbench/src/peract",
+         "COPPELIASIM_ROOT=/sim/rlbench/coppeliasim",
+         "LD_LIBRARY_PATH=/sim/rlbench/coppeliasim",
+         "/sim/rlbench/env/bin/python",
+         "/path/to/RoboScope-Kit/examples/peract/peract_policy.py"],
+        "/path/to/RoboScope-Kit/examples/peract",
+    ),
+    "robocasa365_diffusion": (
+        ["/sim/robocasa365-policy/env/bin/python",
+         "/path/to/RoboScope-Kit/examples/robocasa365_diffusion/policy.py"],
+        "/path/to/RoboScope-Kit/examples/robocasa365_diffusion",
+    ),
+    "robomimic": (
+        ["/usr/bin/env",
+         "PYTHONPATH=/path/to/RoboScope-Kit/packages/roboscope-kit/src",
+         "/sim/robomimic/env/bin/python",
+         "/path/to/RoboScope-Kit/examples/robomimic/robomimic_policy.py"],
+        "/path/to/RoboScope-Kit/examples/robomimic",
+    ),
+    "rt1": (
+        ["/usr/bin/env",
+         "PYTHONPATH=/path/to/RoboScope-Kit/packages/roboscope-kit/src",
+         "ROBOSCOPE_RT1_TF_MEMORY_MB=3072",
+         "TF_CPP_MIN_LOG_LEVEL=2",
+         "/sim/simpler-env/env/bin/python",
+         "/path/to/RoboScope-Kit/examples/rt1/rt1_policy.py"],
+        "/path/to/RoboScope-Kit/examples/rt1",
+    ),
+    "starvla/libero": (
+        ["/path/to/envs/starVLA/bin/python",
+         "/path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py"],
+        "/path/to/starVLA",
+    ),
+    "starvla": (
+        ["/path/to/envs/starVLA/bin/python",
+         "/path/to/RoboScope-Kit/examples/starvla/starvla_policy.py"],
+        "/path/to/starVLA",
+    ),
+    "xpolicylab": (
+        ["/sim/robodojo/miniforge/envs/simate-beta-eval/bin/python",
+         "/path/to/RoboScope-Kit/examples/xpolicylab/xpolicylab_policy.py",
+         "--policy",
+         "Simate_beta"],
+        "/sim/robodojo/RoboDojo",
+    ),
+    "xvla": (
+        ["/path/to/envs/xvla/bin/python",
+         "/path/to/RoboScope-Kit/examples/xvla/xvla_demo_policy.py"],
+        "/path/to/RoboScope-Kit/examples/xvla/X-VLA",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", EXAMPLE_POLICIES)
+def test_every_example_policy_is_one_terminal_command(home, monkeypatch, name):
+    """``--policy`` hands the runtime exactly the process the example's JSON described."""
+
+    command, cwd = EXAMPLE_POLICIES[name]
+    command = [re.sub(r"(^|=)/", rf"\1{home}/", item) for item in command]
+    words = command[1:] if command[0].endswith("/usr/bin/env") else command
+    for word in words:
+        if "=" not in word and word.startswith(str(home)):
+            _program(Path(word))
+    Path(f"{home}{cwd}").mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(f"{home}{cwd}")
+    config = _policy(_policy_args(" ".join(words)), imports_kit=lambda python, assignments: True)
+    env = ["/usr/bin/env"] if len(words) < len(command) else []
+    assert config == {"schema_version": 2, "command": [*env, *words], "cwd": f"{home}{cwd}"}
+
+
+CAMERAS = {"cameras": [{"feature": "images.primary", "camera_name": "corner2", "center_crop_ratio": 2 / 3}]}
+
+
+def test_metaworld_cameras_are_optional_and_come_from_a_file(home, capsys):
+    script = _program(home / "p.py")
+    metaworld = {"benchmark": "metaworld", "suite": "mt50"}
+    assert "benchmark_config" not in _policy(_policy_args(script, **metaworld), BenchmarkName.METAWORLD)
+    cameras = home / "cameras.json"
+    cameras.write_text(json.dumps(CAMERAS))
+    config = _policy(_policy_args(script, "--cameras", str(cameras), **metaworld), BenchmarkName.METAWORLD)
+    assert config["benchmark_config"] == {"metaworld": CAMERAS}
+    for content, message in (("{}", "non-empty list"), ("{", "--cameras"), ('{"a": []}', "unknown fields")):
+        cameras.write_text(content)
+        with pytest.raises(cli.UsageError, match=message):
+            cli.policy_from_args(_policy_args(script, "--cameras", str(cameras), **metaworld),
+                                 BenchmarkName.METAWORLD)
+    with pytest.raises(cli.UsageError, match="--cameras is for metaworld"):
+        cli.policy_from_args(_policy_args(script, "--cameras", str(cameras)), BenchmarkName.LIBERO)
 
 
 def test_unknown_suite_is_refused_before_the_runtime_lookup(home, capsys):
-    code = cli.main(["eval", "libero", "libero_99", "--policy-config", "p.json", "--checkpoint-source", "/c"])
+    code = cli.main(["eval", "libero", "libero_99", "--policy", "p.py", "--checkpoint-source", "/c"])
     assert code == cli.EXIT_USAGE
     error = capsys.readouterr().err
     assert "libero has no suite 'libero_99'; its suites are libero_spatial, libero_object" in error
@@ -213,7 +367,7 @@ def test_unknown_suite_is_refused_before_the_runtime_lookup(home, capsys):
 
 
 @pytest.mark.parametrize("argv, message", [
-    (["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/c"],
+    (["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/c"],
      "no libero runtime is registered"),
     (["eval", "libero", "libero_10", "--json"], "--checkpoint-source"),
 ])
@@ -271,7 +425,7 @@ def test_eval_prints_one_summary_line(home, monkeypatch, capsys):
 def test_eval_json_summary_and_failure_exit_code(home, monkeypatch, capsys):
     _runtime(home / "sim")
     _fake_runtime(monkeypatch, None, code=1)
-    code = cli.main(["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/c",
+    code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/c",
                      "--benchmark-manifest", str(home / "sim"), "--output-dir", "out", "--json"])
     assert code == cli.EXIT_FAILED
     summary = json.loads(capsys.readouterr().out)
@@ -286,7 +440,7 @@ def test_eval_passes_the_signal_exit_code_through(home, monkeypatch, capsys):
         raise SystemExit(128 + 15)
 
     monkeypatch.setattr(runtime_cli, "main", terminated)
-    code = cli.main(["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/c",
+    code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/c",
                      "--benchmark-manifest", str(home / "sim"), "--output-dir", "out"])
     assert code == 143
     assert "cannot be resumed" in capsys.readouterr().err
@@ -312,7 +466,7 @@ def test_eval_runs_through_the_runtime_with_a_generated_policy_config(home, monk
             "--benchmark-manifest", str(runtime)]
     assert cli.main([*argv, "--output-dir", "a"]) == cli.EXIT_OK
     assert cli.main([*argv, "--output-dir", "b"]) == cli.EXIT_OK
-    assert keys[0] == keys[1] == cli.policy_config_text([PYTHON, str(script)], home)
+    assert keys[0] == keys[1] == cli.policy_config_text([PYTHON, str(script)], Path.cwd())
     assert {p.name for p in (Path.cwd() / "a").iterdir()} >= {"result.json"}
     assert not list((Path.cwd() / "a").glob("*policy*"))
 
@@ -395,7 +549,7 @@ def test_eval_explains_a_missing_driver(home, monkeypatch, capsys):
     _runtime(home / "sim")
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
-    code = cli.main(["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "/c",
+    code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "/c",
                      "--benchmark-manifest", str(home / "sim")])
     assert code == cli.EXIT_USAGE
     assert "nvidia-smi was not found" in capsys.readouterr().err
@@ -416,13 +570,13 @@ def test_eval_parses_like_the_earlier_command(home):
     options = ["--episodes", "5", "--eval-mode", "fast", "--concurrency", "2", "--replicas", "1",
                "--run-cache", "refresh", "--autotune-strategy", "two-phase", "--cuda-mps", "--profile",
                "--shard-index", "1", "--shard-count", "2", "--shard-episodes", "50"]
+    policy_config = str(cli.policy_from_args(_policy_args("p.py"), BenchmarkName.LIBERO))
     for extra in ([], ["--quick-test"], options):
         old = ["--benchmark", "libero", "--suite", "libero_10", "--checkpoint-source", "/models/c",
-               "--benchmark-manifest", str(manifest), "--policy-config", "/p/roboscope-policy.json",
+               "--benchmark-manifest", str(manifest), "--policy-config", policy_config,
                "--output-dir", str(out), *extra]
         new = cli.plan_eval(_parse("eval", "libero", "libero_10", "--checkpoint-source", "/models/c",
-                                   "--benchmark-manifest", str(manifest),
-                                   "--policy-config", "/p/roboscope-policy.json",
+                                   "--benchmark-manifest", str(manifest), "--policy", "p.py",
                                    "--output-dir", str(out), *extra), NOW).argv
         _same(runtime_cli.parse_args(new), runtime_cli.parse_args(old))
 
@@ -466,15 +620,16 @@ def test_relative_paths_are_the_only_rewritten_values(home):
     """Absolute arguments pass through; relative ones name the same files as absolute paths."""
 
     _runtime(home / "work" / "sim")
+    policy_config = str(cli.policy_from_args(_policy_args("p.py"), BenchmarkName.LIBERO))
     paths = ["--benchmark-manifest", "sim/benchmark-manifest.json", "--checkpoint-source", "ckpt",
-             "--policy-config", "p.json", "--output-dir", "out"]
+             "--policy-config", policy_config, "--output-dir", "out"]
     old = ["--benchmark", "libero", "--suite", "libero_10", *paths]
     before = vars(runtime_cli.parse_args(old))
     after = vars(runtime_cli.parse_args(cli.plan_eval(_parse(
         "eval", "libero", "libero_10", "--benchmark-manifest", "sim/benchmark-manifest.json",
-        "--checkpoint-source", "ckpt", "--policy-config", "p.json", "--output-dir", "out"), NOW).argv))
+        "--checkpoint-source", "ckpt", "--policy", "p.py", "--output-dir", "out"), NOW).argv))
     changed = {name for name in before if before[name] != after[name]}
-    assert changed == {"benchmark_manifest", "checkpoint_source", "policy_config", "output_dir"}
+    assert changed == {"benchmark_manifest", "checkpoint_source", "output_dir"}
     assert all(Path.cwd() / before[name] == after[name] for name in changed)
 
 
@@ -502,9 +657,9 @@ def test_build_scripts_check_their_own_benchmark():
 
 
 @pytest.mark.parametrize("argv", [
-    ["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint", "c"],
-    ["eval", "libero", "libero_10", "--policy-config", "p.json", "--checkpoint-source", "c", "--quick"],
-    ["eval", "libero", "libero_10", "--policy-conf", "p.json", "--checkpoint-source", "c"],
+    ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "c"],
+    ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint-source", "c", "--quick"],
+    ["eval", "libero", "libero_10", "--poli", "p.py", "--checkpoint-source", "c"],
     ["check", "libero", "rt", "--output", "o"],
     ["merge", "libero", "libero_10", "--shard", "s0"],
     ["build", "libero", "--hel"],
@@ -513,11 +668,3 @@ def test_build_scripts_check_their_own_benchmark():
 def test_options_are_not_abbreviated(home, capsys, argv):
     assert cli.main(argv) == cli.EXIT_USAGE
     assert "error: " in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("name", ["x.json", "X.JSON"])
-def test_policy_refuses_a_policy_config(home, capsys, name):
-    (Path.cwd() / name).write_text("{}")
-    code = cli.main(["eval", "libero", "libero_10", "--policy", name, "--checkpoint-source", "c"])
-    assert code == cli.EXIT_USAGE
-    assert f"pass {name} with --policy-config" in capsys.readouterr().err

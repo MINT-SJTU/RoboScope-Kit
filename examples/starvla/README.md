@@ -52,27 +52,26 @@ below are placeholders.
      libero /models/starvla-libero
    ```
 
-4. Edit the Policy process contract: [`libero/roboscope-policy.json`](libero/roboscope-policy.json) for the
-   LIBERO demo, [`roboscope-policy.json`](roboscope-policy.json) for every other demo. Replace the
-   `/path/to/...` placeholders: `command[0]` is the absolute path of the `starVLA` environment's Python,
-   `command[1]` the absolute path of the Policy file in this directory, and `cwd` the StarVLA checkout. The
-   runtime checks that `command[0]` is an executable file and `cwd` an existing directory before every run.
-5. Evaluate with the benchmark CLI, from any Python environment that has `roboscope-kit` installed. The run
-   snapshot is the checkpoint source:
+4. Evaluate with the benchmark CLI, from any Python environment that has `roboscope-kit` installed. Run it
+   from the StarVLA checkout: the Policy starts in the current directory and imports StarVLA from there.
+   `--policy` runs the `starVLA` environment's Python on `starvla_libero_policy.py` for the LIBERO demo and on
+   `starvla_policy.py` for every other demo. The run snapshot is the checkpoint source:
 
    ```bash
+   cd /path/to/starVLA
    roboscope eval libero libero_10 \
        --checkpoint-source /models/starvla-libero \
        --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
-       --policy-config /path/to/RoboScope-Kit/examples/starvla/libero/roboscope-policy.json \
+       --policy "/path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py" \
        --output-dir /runs/starvla/libero_10
    ```
 
+   The MetaWorld demo also needs `--cameras /path/to/RoboScope-Kit/examples/starvla/metaworld/cameras.json`.
    Add `--quick-test` for a short smoke run, or `--concurrency K --replicas G` to evaluate at a fixed K/g
    instead of letting Autotune choose. Results, progress, and logs are written under `--output-dir`.
 
 The Policy files import each other, so keep them together in this directory. They import StarVLA from the
-Policy's working directory (the contract's `cwd`); set `STARVLA_ROOT` to use another checkout. The Policy
+Policy's working directory; set `STARVLA_ROOT` to use another checkout. The Policy
 loads offline and stops if the snapshot lacks its base-model metadata; for a snapshot you exported yourself,
 fetch it with `python starvla_base_assets.py <run-snapshot>`.
 
@@ -86,8 +85,7 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
 | `starvla_base_assets.py` | Fetches the Qwen base-model metadata the framework needs to build, from Hugging Face |
 | `prepare_snapshot.py` | Builds a demo's run snapshot from its `demo.yaml` |
 | `export_starvla_eval_run.py` | Exports your own training run as a self-contained snapshot with relative resource paths |
-| `roboscope-policy.json` | Policy process contract, passed to the runtime with `--policy-config` |
-| `libero/roboscope-policy.json` | Policy process contract of the LIBERO demo |
+| `metaworld/cameras.json` | The cameras of the MetaWorld demo, passed with `--cameras` |
 
 
 ## Behavior

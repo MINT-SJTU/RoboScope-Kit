@@ -61,7 +61,7 @@ Run an evaluation with the kit installed in any supported Python:
 roboscope eval calvin task_ABC_D \
     --checkpoint-source /models/my-checkpoint \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
+    --policy my_policy.py \
     --output-dir /runs/calvin-task_ABC_D
 ```
 
@@ -91,7 +91,7 @@ snapshot's `config.yaml`. Use the same seed for both modes when making a compari
 roboscope eval calvin task_D_D \
     --checkpoint-source /models/starvla-calvin \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
+    --policy my_policy.py \
     --eval-mode fast --concurrency 16 --replicas 1 --output-dir /runs/calvin-task_D_D-fast
 ```
 
@@ -111,7 +111,7 @@ met their equivalence margins. [Three-seed results and action diagnostics](https
 ## 2. User policy lifecycle
 
 The user entrypoint implements `Policy` from `roboscope_kit` and calls `run(policy)`. The runtime
-starts one process per Policy replica with the command from `--policy-config` and injects a Unix socket
+starts one process per Policy replica with the command from `--policy` and injects a Unix socket
 through `ROBOSCOPE_INFERENCE_SOCKET`. The runtime then calls:
 
 1. `Policy.load(SessionContext)` once per replica;

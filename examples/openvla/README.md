@@ -11,7 +11,6 @@ or LIBERO-Pro.
 | `openvla_policy.py` | Loads a suite-specific checkpoint and implements image preprocessing, inference and action conversion |
 | `build-policy-env.sh` | Builds the pinned Policy and benchmark CLI environment, separately from the simulator |
 | `requirements.in` / `requirements.lock` | Inference dependencies and their hash-locked versions |
-| `roboscope-policy.json` | Policy process configuration template |
 | `run_native.py` | Runs the pinned official evaluator and exports per-episode results |
 | `compare_native.py` | Checks case coverage and compares Kit/Native outcomes and steps |
 
@@ -73,18 +72,15 @@ from the repository root.
    evaluation. The Policy loads local files only. Retain the checkpoint's weights,
    tokenizer, processor configuration and `dataset_statistics.json`.
 
-3. Copy [`roboscope-policy.json`](roboscope-policy.json) and replace its absolute
-   paths with the Policy environment's Python, this checkout's `openvla_policy.py`
-   and the example directory for `cwd`.
-
-4. Run a quick evaluation in a new output directory:
+3. Run a quick evaluation in a new output directory. The Policy runs with the Policy environment's Python,
+   which also runs `roboscope` here:
 
    ```bash
    export OPENVLA_SEED=7
    /sim/openvla-policy/env/bin/python -m roboscope_kit eval libero libero_spatial \
      --checkpoint-source /models/openvla/spatial \
      --benchmark-manifest /sim/libero/benchmark-manifest.json \
-     --policy-config /absolute/roboscope-policy.json \
+     --policy examples/openvla/openvla_policy.py \
      --quick-test --output-dir /runs/openvla-spatial-quick
    ```
 

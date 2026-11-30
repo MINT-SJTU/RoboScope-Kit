@@ -19,6 +19,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -53,9 +55,6 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.ROBOCASA: 20,
     BenchmarkName.ROBOTWIN: 45,
 }
-
-# Benchmarks whose evaluation reads ``benchmark_config`` from the Policy config, which ``--policy`` lacks.
-POLICY_CONFIG_REQUIRED: frozenset[BenchmarkName] = frozenset({BenchmarkName.METAWORLD})
 
 
 def _absolute(path: str | Path) -> Path:
@@ -217,15 +216,19 @@ def validate_suite(benchmark: BenchmarkName, suite: str) -> None:
 # Policy
 
 
-def python_imports_kit(python: str) -> bool:
-    if _absolute(python) == _absolute(sys.executable):
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def python_imports_kit(python: str, assignments: Sequence[str] = ()) -> bool:
+    if _absolute(python) == _absolute(sys.executable) and not assignments:
         return True
+    env = {**os.environ, **dict(item.split("=", 1) for item in assignments)}
     try:
         result = subprocess.run(
-            [python, "-c", "import roboscope_kit"], capture_output=True, timeout=120, check=False,
+            [python, "-c", "import roboscope_kit"], capture_output=True, timeout=120, check=False, env=env,
         )
     except OSError as exc:
-        raise UsageError(f"cannot run --policy-python {python}: {exc}") from exc
+        raise UsageError(f"cannot run the Policy's Python {python}: {exc}") from exc
     return result.returncode == 0
 
 
@@ -234,15 +237,21 @@ def policy_configs_dir() -> Path:
     return Path(base) / "roboscope-kit" / "policy-configs"
 
 
-def policy_config_text(command: Sequence[str], cwd: Path) -> str:
-    """The canonical JSON of a Policy process contract: equal contracts give equal text."""
+def policy_config_text(
+    command: Sequence[str], cwd: Path, benchmark_config: dict[str, Any] | None = None,
+) -> str:
+    """The canonical JSON the runtime takes the Policy as: equal Policies give equal text."""
 
-    value = {"schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd)}
+    value: dict[str, Any] = {
+        "schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd),
+    }
+    if benchmark_config is not None:
+        value["benchmark_config"] = benchmark_config
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
 def write_policy_config(text: str) -> Path:
-    """Store a generated contract outside every output directory, named by its SHA-256."""
+    """Store the runtime's Policy file outside every output directory, named by its SHA-256."""
 
     directory = policy_configs_dir()
     path = directory / f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}.json"
@@ -254,52 +263,94 @@ def write_policy_config(text: str) -> Path:
     return path
 
 
+def split_policy(text: str) -> tuple[list[str], list[str]]:
+    """``--policy`` as environment assignments and the command they precede.
+
+    ``text`` is a Policy script or the command that starts the Policy, as typed in a terminal: optional
+    ``NAME=VALUE`` assignments, then a program and its arguments. A ``.py`` script in the program's place runs
+    with the Python that runs ``roboscope``.
+    """
+
+    if Path(text).is_file():
+        words = [text]
+    else:
+        try:
+            words = shlex.split(text)
+        except ValueError as exc:
+            raise UsageError(f"--policy is not a command: {exc}") from exc
+    count = 0
+    while count < len(words) and _ASSIGNMENT.match(words[count]):
+        count += 1
+    assignments, command = words[:count], words[count:]
+    if not command:
+        raise UsageError("--policy names no Policy; give a script or the command that starts it")
+    program = os.path.expanduser(command[0])
+    if Path(program).suffix.lower() == ".json":
+        raise UsageError(f"--policy takes a Policy script or the command that starts it, not {program}")
+    if Path(program).suffix == ".py":
+        command = [sys.executable, program, *command[1:]]
+    elif (found := shutil.which(program)) is None:
+        raise UsageError(f"--policy: {program} was not found or is not executable")
+    else:
+        command = [found, *command[1:]]
+    script = command[1] if len(command) > 1 and _is_python(command[0]) else None
+    if script is not None and script.endswith(".py"):
+        if not _absolute(script).is_file():
+            raise UsageError(f"--policy: {script} was not found in {Path.cwd()}")
+        command[1] = str(_absolute(script))
+    return assignments, [str(_absolute(command[0])), *command[1:]]
+
+
+def _is_python(program: str) -> bool:
+    return Path(program).name.startswith("python")
+
+
 def policy_from_args(
     args: argparse.Namespace,
     benchmark: BenchmarkName,
     *,
-    imports_kit: Callable[[str], bool] = python_imports_kit,
+    imports_kit: Callable[[str, Sequence[str]], bool] = python_imports_kit,
     kit_root: Callable[[], Path] | None = None,
 ) -> Path:
-    """The Policy contract file: ``--policy-config`` itself, or the one ``--policy`` describes."""
+    """The file the runtime takes the Policy from, written from ``--policy`` and ``--cameras``."""
 
-    if args.policy is None:
-        if args.policy_python is not None or args.policy_cwd is not None:
-            raise UsageError("--policy-python and --policy-cwd require --policy")
-        if args.policy_config is None:
-            raise UsageError("give the Policy with --policy FILE or --policy-config JSON")
-        return _absolute(args.policy_config)
-    if benchmark in POLICY_CONFIG_REQUIRED:
-        raise UsageError(
-            f"{benchmark.value} reads benchmark_config from the Policy config, which --policy cannot "
-            "provide; use --policy-config"
-        )
-    if Path(args.policy).suffix.lower() == ".json":
-        raise UsageError(f"--policy takes a Policy script; pass {args.policy} with --policy-config")
-    policy_file = _absolute(args.policy)
-    if not policy_file.is_file():
-        raise UsageError(f"--policy file not found: {policy_file}")
-    python = str(_absolute(args.policy_python or sys.executable))
-    cwd = _absolute(args.policy_cwd) if args.policy_cwd else policy_file.parent
-    command = [python, str(policy_file)]
-    if not imports_kit(python):
+    assignments, command = split_policy(args.policy)
+    if _is_python(command[0]) and not imports_kit(command[0], assignments):
         # The Policy's interpreter lacks the kit: put this installation's kit on its path, the way
         # simulator Workers import it.
         if kit_root is None:
             from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
             kit_root = kit_import_root
-        path = str(kit_root())
-        inherited = os.environ.get("PYTHONPATH")
-        if inherited:
-            path = f"{path}{os.pathsep}{inherited}"
-        command = ["/usr/bin/env", f"PYTHONPATH={path}", *command]
-    path = write_policy_config(policy_config_text(command, cwd))
+        given = [item.split("=", 1)[1] for item in assignments if item.startswith("PYTHONPATH=")]
+        inherited = given[-1] if given else os.environ.get("PYTHONPATH", "")
+        path = os.pathsep.join(item for item in (str(kit_root()), inherited) if item)
+        others = [item for item in assignments if not item.startswith("PYTHONPATH=")]
+        assignments = [f"PYTHONPATH={path}", *others]
+    if assignments:
+        command = ["/usr/bin/env", *assignments, *command]
+    benchmark_config = benchmark_config_from(args, benchmark)
+    path = write_policy_config(policy_config_text(command, Path.cwd(), benchmark_config))
     try:
         load_policy_runtime_config(path)
     except ValueError as exc:
-        raise UsageError(str(exc)) from exc
+        raise UsageError(f"--policy: {exc}") from exc
     return path
+
+
+def benchmark_config_from(args: argparse.Namespace, benchmark: BenchmarkName) -> dict[str, Any] | None:
+    if args.cameras is None:
+        return None
+    if benchmark is not BenchmarkName.METAWORLD:
+        raise UsageError("--cameras is for metaworld")
+    from roboscope_kit.runtime.benchmarks.metaworld.config import resolve_evaluation_config
+
+    try:
+        value = json.loads(_absolute(args.cameras).read_text(encoding="utf-8"))
+        resolve_evaluation_config(value)
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"--cameras {args.cameras}: {exc}") from exc
+    return {benchmark.value: value}
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -608,21 +659,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _benchmark_argument(evaluate, "benchmark to evaluate")
     evaluate.add_argument("suite", metavar="SUITE", help="benchmark suite to evaluate")
-    policy = evaluate.add_mutually_exclusive_group()
-    policy.add_argument(
-        "--policy-config", type=Path, metavar="JSON",
-        help="Policy process contract (roboscope-policy.json)",
+    evaluate.add_argument(
+        "--policy", required=True, metavar="COMMAND",
+        help="Policy script, run with this Python; or the quoted command that starts the Policy, as typed in "
+        "a terminal: 'NAME=VALUE /path/to/python policy.py --option'. It starts in the current directory",
     )
-    policy.add_argument(
-        "--policy", type=Path, metavar="FILE",
-        help="Policy script to start with --policy-python (default: this Python) in --policy-cwd "
-        "(default: the script's directory); not for metaworld",
-    )
-    evaluate.add_argument("--policy-python", type=Path, metavar="PYTHON", help="interpreter for --policy")
-    evaluate.add_argument("--policy-cwd", type=Path, metavar="DIR", help="working directory for --policy")
     evaluate.add_argument(
         "--checkpoint-source", type=Path, required=True, metavar="PATH",
         help="local checkpoint file or directory, passed to Policy.load()",
+    )
+    evaluate.add_argument(
+        "--cameras", type=Path, metavar="FILE",
+        help="metaworld: JSON file of the cameras to render (default: one 480x480 corner2 camera)",
     )
     evaluate.add_argument(
         "--benchmark-manifest", type=Path, metavar="PATH",

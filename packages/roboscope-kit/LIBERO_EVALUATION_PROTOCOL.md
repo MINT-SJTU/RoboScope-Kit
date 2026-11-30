@@ -70,7 +70,7 @@ Run an evaluation from that kit, in any supported Python:
 roboscope eval libero libero_10 \
     --checkpoint-source /models/my-checkpoint \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
+    --policy my_policy.py \
     --output-dir /runs/libero_10
 ```
 
@@ -95,7 +95,7 @@ ports, K, and g are runtime internals and are not part of the user contract.
 - Relative paths and remote URLs are rejected. Download or otherwise prepare the checkpoint locally before
   running the evaluation.
 
-## 2. User Policy process contract
+## 2. User Policy process
 
 The user entrypoint installs `roboscope-kit`, implements `Policy`, and ends with:
 
@@ -104,22 +104,9 @@ if __name__ == "__main__":
     run(UserPolicy())
 ```
 
-The runtime reads the Policy process contract from `--policy-config`:
-
-```json
-{
-  "schema_version": 2,
-  "command": [
-    "/opt/user/bin/python",
-    "/workspace/user_policy.py"
-  ],
-  "cwd": "/workspace"
-}
-```
-
-`command` must be a non-empty string array whose executable is an absolute, runnable file, and `cwd` must
-be an existing absolute directory. The runtime validates the file at the start of every run, before any
-Policy starts.
+`--policy` is the command that starts the entrypoint, as typed in a terminal: a script, or a program with its
+arguments and environment variables. It starts in the directory `roboscope` runs in. The command is checked at
+the start of every run, before any Policy starts: its program must exist and be executable.
 
 For every inference replica the runtime:
 
@@ -335,7 +322,7 @@ it as its last step.
 QUICK_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-quick-test.XXXXXX")
 roboscope eval libero <suite> --quick-test \
     --checkpoint-source <checkpoint> --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir "$QUICK_TEST_OUTPUT"
+    --policy my_policy.py --output-dir "$QUICK_TEST_OUTPUT"
 ```
 
 Quick test fixes task id `0`, `K=1`, `g=1`, one episode, and disables video. It verifies checkpoint access,
@@ -410,7 +397,7 @@ Evaluate one suite per run, for example with the StarVLA demo snapshot:
 roboscope eval libero_pro libero_goal_task \
     --checkpoint-source /models/starvla-libero \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/RoboScope-Kit/examples/starvla/roboscope-policy.json \
+    --policy "/path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py" \
     --output-dir /runs/libero_pro/libero_goal_task
 ```
 

@@ -1,8 +1,0 @@
-{
-  "schema_version": 2,
-  "command": [
-    "/path/to/envs/xvla/bin/python",
-    "/path/to/RoboScope-Kit/examples/xvla/xvla_demo_policy.py"
-  ],
-  "cwd": "/path/to/RoboScope-Kit/examples/xvla/X-VLA"
-}

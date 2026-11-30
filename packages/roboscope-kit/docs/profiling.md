@@ -26,7 +26,7 @@ profiling has found so far. After every profiling run, add its findings to the b
 ```bash
 roboscope eval robodojo arx_x5 \
   --checkpoint-source <ckpt> --benchmark-manifest <install-dir>/benchmark-manifest.json \
-  --policy-config <policy.json> --output-dir <out> \
+  --policy <policy.py> --output-dir <out> \
   --quick-test --profile
 ```
 

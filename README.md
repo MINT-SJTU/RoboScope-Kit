@@ -190,16 +190,13 @@ roboscope build libero /sim/libero
 roboscope eval libero libero_10 --policy user_policy.py --checkpoint-source /models/my-checkpoint
 ```
 
-`--policy` runs `user_policy.py` with the Python that runs `roboscope`. When the Policy needs another
-environment, environment variables or arguments, describe it in a `roboscope-policy.json` and pass
-`--policy-config` instead:
+`--policy` is the command that starts your Policy, as you would type it in a terminal. A script alone runs
+with the Python that runs `roboscope`; quote the whole command to choose another Python, or to add arguments
+or environment variables:
 
-```json
-{
-  "schema_version": 2,
-  "command": ["/opt/my-policy/bin/python", "/opt/my-policy/user_policy.py"],
-  "cwd": "/opt/my-policy"
-}
+```bash
+roboscope eval libero libero_10 --checkpoint-source /models/my-checkpoint \
+    --policy "MY_SETTING=1 /opt/my-policy/bin/python user_policy.py --precision bf16"
 ```
 
 Add `--quick-test` for a short real evaluation with one Worker and one Server. Results, progress, and logs are

@@ -56,25 +56,21 @@ precision through the simulator step. Existing `float32` Policies work unchanged
 
 ## How evaluation works
 
-An evaluation takes two files:
+An evaluation takes:
 
-- the **Policy process contract** (`--policy-config`), which tells the runtime how to start your Policy:
+- the **Policy** (`--policy`), the command that starts it, as you would type it in a terminal:
 
-  ```json
-  {
-    "schema_version": 2,
-    "command": ["/opt/my-policy/bin/python", "/opt/my-policy/user_policy.py"],
-    "cwd": "/opt/my-policy"
-  }
-  ```
+  | Policy | `--policy` |
+  | --- | --- |
+  | A script, with the Python that runs `roboscope` | `user_policy.py` |
+  | Another Python | `"/opt/my-policy/bin/python user_policy.py"` |
+  | Arguments | `"user_policy.py --precision bf16"` |
+  | Environment variables | `"MY_SETTING=1 /opt/my-policy/bin/python user_policy.py"` |
 
-  For a Policy script that needs no environment variables, extra arguments or `benchmark_config`,
-  `--policy user_policy.py` writes this contract for you and passes it as `--policy-config`: it runs the
-  script with the Python that runs `roboscope` (or `--policy-python`) in the script's directory (or
-  `--policy-cwd`). The file is `$XDG_CACHE_HOME/roboscope-kit/policy-configs/<sha256>.json`, named by its
-  content. When that Python cannot import `roboscope_kit`, the command puts this installation's copy on its
-  `PYTHONPATH`.
-  MetaWorld reads its cameras from `benchmark_config`, so it needs `--policy-config`.
+  The Policy starts in the directory you run `roboscope` in. `roboscope` splits the command like a shell but
+  starts it without one, so pipes, `;` and `source` do not work in it. When the Policy's Python cannot import
+  `roboscope_kit`, this installation's copy is put on its `PYTHONPATH`. MetaWorld renders its default camera
+  unless `--cameras FILE` declares others.
 
 - the **benchmark manifest** (`--benchmark-manifest`, a `benchmark-manifest.json`), which lists the
   benchmark's suites and protocol, points `runtime` at the benchmark's Python environment, simulator source,
@@ -103,11 +99,11 @@ Run the evaluation with `roboscope eval BENCHMARK SUITE`:
 ```bash
 roboscope eval libero libero_10 \
     --checkpoint-source /models/my-checkpoint \
-    --policy-config /path/to/roboscope-policy.json
+    --policy user_policy.py
 ```
 
 `--checkpoint-source` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
-before starting the evaluation. The runtime validates the Policy process contract before every run.
+before starting the evaluation. The Policy command is checked before every run.
 `--benchmark-manifest` takes a manifest or the runtime directory holding it; without it, the runtime
 `roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
@@ -472,7 +468,7 @@ single-instance run. Run one instance per shard:
 ```bash
 roboscope eval robotwin demo_clean \
     --checkpoint-source ... \
-    --benchmark-manifest ... --policy-config ... \
+    --benchmark-manifest ... --policy ... \
     --shard-index I --shard-count N --output-dir /runs/shard-I
 ```
 
