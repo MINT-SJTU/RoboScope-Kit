@@ -181,10 +181,15 @@ def test_self_test_checks_every_episode(tmp_path) -> None:
 def test_eval_plan_uses_the_shipped_manifest_and_checkpoint(isolated) -> None:
     args = cli.build_parser().parse_args(["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY)])
     invocation = cli.plan_eval(args)
-    assert invocation.manifest == MANIFEST
+    # An installed package ships its own copy; a source tree uses the repository's.
+    shipped = cli.shipped_benchmark_dir(BenchmarkName.TOY, cli.MANIFEST_NAME)
+    assert shipped is not None
+    assert (shipped / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
+    assert invocation.manifest == shipped / cli.MANIFEST_NAME
     argv = invocation.argv
-    assert argv[argv.index("--benchmark-manifest") + 1] == str(MANIFEST)
-    assert argv[argv.index("--checkpoint-source") + 1] == str(MANIFEST.parent / "checkpoint")
+    assert argv[argv.index("--benchmark-manifest") + 1] == str(shipped / cli.MANIFEST_NAME)
+    assert argv[argv.index("--checkpoint-source") + 1] == str(shipped / "checkpoint")
+    assert (shipped / "checkpoint" / "controller.json").is_file()
     own = isolated / "my-checkpoint"
     args = cli.build_parser().parse_args(
         ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--checkpoint-source", str(own)]
