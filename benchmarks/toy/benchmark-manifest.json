@@ -1,0 +1,16 @@
+{
+  "schema_version": 3,
+  "supported_benchmarks": ["toy"],
+  "protocol_versions": {"toy": "toy-v1"},
+  "supported_suites": {"toy": ["reach"]},
+  "runtime": {},
+  "defaults": {
+    "episodes": 10,
+    "concurrency": 4,
+    "replicas": 1,
+    "requires_gpu": false,
+    "default_checkpoint": "checkpoint",
+    "ready_timeout_s": 120
+  },
+  "benchmark_protocols": {}
+}

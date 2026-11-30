@@ -29,6 +29,7 @@ from roboscope_kit.policy import DEFAULT_EVAL_MODE, EVAL_MODES
 from roboscope_kit.policy_config import PolicyRuntimeConfig, load_policy_runtime_config
 from roboscope_kit.runtime.benchmarks.metaworld.config import resolve_evaluation_config
 
+from .adapters import CPU_DEVICE
 from .autotune import (
     ProbeLimits,
     ProbeProgressFn,
@@ -315,7 +316,16 @@ def _preflight_evaluation(
     benchmark_spec = _build_benchmark_spec(benchmark, args.suite, evaluation_config)
     gpu_devices = detect_gpu_devices()
     if not gpu_devices:
-        raise RuntimeError("benchmark runtime requires at least one visible GPU")
+        if manifest.defaults.get("requires_gpu", True):
+            raise RuntimeError("benchmark runtime requires at least one visible GPU")
+        if args.cuda_mps:
+            raise ValueError("--cuda-mps needs a visible GPU")
+        gpu_devices = (CPU_DEVICE,)
+    if not fixed and not args.quick_test and args.autotune_strategy is None:
+        # A manifest may fix K/g for a workload too small to search, as the toy benchmark's does.
+        concurrency, replicas = manifest.defaults.get("concurrency"), manifest.defaults.get("replicas")
+        if concurrency is not None and replicas is not None:
+            args.concurrency, args.replicas = int(concurrency), int(replicas)
     return EvaluationPlan(
         policy, benchmark_spec, evaluation_config, gpu_devices, _shard_kwargs(args, manifest),
     )
@@ -775,13 +785,16 @@ def detect_gpu_devices() -> tuple[str, ...]:
             if len(devices) != len(set(devices)):
                 raise ValueError("CUDA_VISIBLE_DEVICES must contain unique device identifiers")
             return devices
-    result = subprocess.run(
-        ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except FileNotFoundError:  # No NVIDIA driver: this host has no GPU to offer.
+        return ()
     return tuple(line.strip() for line in result.stdout.splitlines() if line.strip())
 
 

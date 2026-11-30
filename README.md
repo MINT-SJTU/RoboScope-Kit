@@ -180,7 +180,62 @@ it runs on Python 3.10 or older; `python --version` shows the Python in use.
 
 ### 2. Write a Policy
 
-`load_model` stands for your own model code:
+Save this as `reach_policy.py`. It is a complete Policy for the built-in `toy` benchmark, in which a point
+moves to a target:
+
+```python
+import json
+from pathlib import Path
+
+import numpy as np
+
+from roboscope_kit import ActionChunk, BenchmarkName, Policy, PolicyCapabilities, run
+
+
+class ReachPolicy(Policy):
+    def load(self, context):
+        # A real Policy loads its model from context.checkpoint_path here.
+        controller = json.loads((Path(context.checkpoint_path) / "controller.json").read_text())
+        self.gain = controller["gain"]
+        return PolicyCapabilities(
+            supported_benchmarks=(BenchmarkName.TOY,),
+            required_features=("state.proprioception", "state.target"),
+        )
+
+    def act(self, observation):
+        position = observation.features["state.proprioception"]
+        target = observation.features["state.target"]
+        action = np.clip(self.gain * (target - position), -1.0, 1.0)
+        return ActionChunk(action.astype(np.float32))
+
+
+if __name__ == "__main__":
+    run(ReachPolicy())
+```
+
+`load` receives the checkpoint path and declares the features the Policy reads; `act` turns one observation
+into an action or a chunk of actions.
+
+### 3. Run it
+
+```bash
+roboscope eval toy reach --policy reach_policy.py
+```
+
+```text
+roboscope eval toy/reach: 30/30 episodes succeeded (100.0%), evaluation 0 s, wall 1 s; results in ...
+```
+
+`toy` ships in the package and is simulated in NumPy, so it runs right after the install: no simulator build,
+no GPU, a few seconds on Linux or macOS. The run starts your Policy in its own process, drives four simulator
+Workers against it and scores the episodes, as every benchmark does. It checks your installation and your
+Policy's interface; `toy` is not a benchmark and its numbers are not results. Its tasks, features and action
+are in the [toy guide](benchmarks/toy/README.md).
+
+### 4. Evaluate on a benchmark
+
+For a benchmark, the Policy loads your model and reads that benchmark's features. `load_model` stands for your
+own model code:
 
 ```python
 import numpy as np
@@ -206,7 +261,7 @@ if __name__ == "__main__":
     run(UserPolicy())
 ```
 
-### 3. Build the simulator and evaluate
+Build the benchmark's simulator once, then evaluate:
 
 ```bash
 roboscope build libero /sim/libero

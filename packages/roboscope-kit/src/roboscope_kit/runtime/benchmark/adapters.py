@@ -14,6 +14,10 @@ from roboscope_kit.policy import PolicyExecutionContract
 
 from .schema import WorkItem, WorkResult
 
+# The single device of a run on a host without a visible GPU. Only benchmarks whose manifest sets
+# ``requires_gpu`` to false run there; a Policy replica placed on it sees no CUDA device.
+CPU_DEVICE = "cpu"
+
 
 @dataclass(frozen=True)
 class ProcessSpec:

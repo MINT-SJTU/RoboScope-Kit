@@ -1,0 +1,52 @@
+# toy
+
+`toy` is the benchmark of the quick start. A point in the unit square moves to a target; the simulator is a
+few lines of NumPy inside the package. It runs wherever `roboscope-kit` is installed, on Linux and macOS,
+with no simulator build and no GPU:
+
+```bash
+roboscope eval toy reach --policy examples/toy/reach_policy.py
+```
+
+The run takes the same path as every benchmark: the runtime starts the Policy in its own process, Workers
+drive the simulator against it, and the episodes are scored into `result.json`. Use it to check an
+installation and to try a Policy's `load` and `act` before building a simulator. `toy` is not a benchmark:
+it has no upstream, and its numbers are not results.
+
+## Suite `reach`
+
+| Task | Start-to-target distance | Step limit |
+| --- | --- | --- |
+| `reach_near` | 0.15 to 0.30 | 15 |
+| `reach_mid` | 0.35 to 0.55 | 25 |
+| `reach_far` | 0.65 to 0.85 | 40 |
+
+Each task has 10 episodes, seeds 0 to 9; the layout of an episode depends only on its task and seed. An
+episode succeeds when the point is within 0.02 of the target after a step, and ends there or at the step
+limit. `--episodes N` runs the first `N` seeds of every task, and `--quick-test` runs one episode.
+
+## Observation and action
+
+| Feature | Content |
+| --- | --- |
+| `images.primary` | 64 x 64 RGB `uint8`, top-down: white background, red target, blue point |
+| `state.proprioception` | `float32` (2,): the point's position (x, y) |
+| `state.target` | `float32` (2,): the target's position (x, y) |
+| `language.instruction` | `"move the blue point to the red target"` |
+
+The action is `float32` (2,): the displacement (x, y) for one step, clipped to [-1, 1]. One unit moves the
+point 0.05. A Policy may return a chunk of actions when it declares the chunk size in
+`supported_action_chunk_sizes`.
+
+## Checkpoint
+
+`checkpoint/controller.json` holds the gain of a proportional controller, `{"gain": 20.0}`.
+`roboscope eval toy` passes this directory to `Policy.load()` unless `--checkpoint-source` names another;
+[`examples/toy/reach_policy.py`](../../examples/toy/reach_policy.py) reads it and solves all 30 episodes.
+
+## Configuration
+
+The manifest fixes 4 Workers and 1 Policy replica, since the episodes are too short to tune concurrency
+on; `--concurrency` and `--replicas` override them. On a host without a visible GPU the Policy process
+starts with `CUDA_VISIBLE_DEVICES` empty. `roboscope check toy` replays every episode with the reference
+controller and with a point that stands still.

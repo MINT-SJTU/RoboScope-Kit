@@ -1,0 +1,255 @@
+# Copyright 2026 RoboScope Team
+# SPDX-License-Identifier: Apache-2.0
+
+"""The built-in toy benchmark: its simulator, its adapter, and one real evaluation without a GPU."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from roboscope_kit import BenchmarkName, cli, get_benchmark_spec
+from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkResult
+from roboscope_kit.runtime.benchmark import cli as runtime_cli
+from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
+from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+from roboscope_kit.runtime.benchmark.registry import benchmark_factory
+from roboscope_kit.runtime.benchmark.suite_sizes import suite_total_records
+from roboscope_kit.runtime.benchmarks.toy.tasks import (
+    EPISODES_PER_TASK,
+    IMAGE_SIZE,
+    TASKS,
+    ReachEnv,
+    reference_action,
+)
+
+REPOSITORY = Path(__file__).resolve().parents[3]
+MANIFEST = REPOSITORY / "benchmarks" / "toy" / "benchmark-manifest.json"
+EXAMPLE_POLICY = REPOSITORY / "examples" / "toy" / "reach_policy.py"
+
+ZERO_POLICY = """
+import numpy as np
+from roboscope_kit import ActionChunk, BenchmarkName, Policy, PolicyCapabilities, run
+
+
+class ZeroPolicy(Policy):
+    def load(self, context):
+        return PolicyCapabilities(
+            supported_benchmarks=(BenchmarkName.TOY,), required_features=("images.primary",),
+            supported_action_chunk_sizes=(3,),
+        )
+
+    def act(self, observation):
+        assert observation.features["images.primary"].shape == (64, 64, 3)
+        return ActionChunk(np.zeros((3, 2), dtype=np.float32))
+
+
+if __name__ == "__main__":
+    run(ZeroPolicy())
+"""
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    """A host without a GPU, a runtime registry or ROBOSCOPE_HOME, working in ``tmp_path``."""
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _request(tmp_path: Path, **overrides) -> BenchmarkRunRequest:
+    values = {
+        "benchmark": BenchmarkName.TOY, "suite": "reach", "checkpoint_path": tmp_path,
+        "output_dir": tmp_path, "episodes": None, "quick_test": False,
+    }
+    return BenchmarkRunRequest(**{**values, **overrides})
+
+
+def _rollout(task, seed: int, controller) -> tuple[bool, int]:
+    env = ReachEnv(task)
+    env.reset(seed)
+    for step in range(task.horizon):
+        if env.step(controller(env)):
+            return True, step + 1
+    return False, task.horizon
+
+
+@pytest.mark.parametrize("task", TASKS, ids=lambda task: task.name)
+def test_layouts_are_reproducible_and_inside_the_task(task) -> None:
+    for seed in range(EPISODES_PER_TASK):
+        first, second = ReachEnv(task), ReachEnv(task)
+        first.reset(seed)
+        second.reset(seed)
+        assert np.array_equal(first.position, second.position)
+        assert np.array_equal(first.target, second.target)
+        assert first.position.dtype == first.target.dtype == np.float32
+        distance = float(np.linalg.norm(first.target - first.position))
+        assert task.min_distance - 1e-6 <= distance <= task.max_distance + 1e-6
+        assert not first.success()
+
+
+@pytest.mark.parametrize("task", TASKS, ids=lambda task: task.name)
+def test_reference_controller_succeeds_and_standing_still_fails(task) -> None:
+    for seed in range(EPISODES_PER_TASK):
+        success, steps = _rollout(task, seed, lambda env: reference_action(env.position, env.target))
+        assert success and steps < task.horizon
+        assert _rollout(task, seed, lambda env: np.zeros(2, dtype=np.float32)) == (False, task.horizon)
+
+
+def test_actions_are_clipped_and_the_point_stays_in_the_square() -> None:
+    env = ReachEnv(TASKS[0])
+    env.reset(0)
+    start = env.position.copy()
+    env.step(np.array([100.0, -100.0]))
+    assert np.allclose(env.position - start, [0.05, -0.05], atol=1e-6)
+    for _ in range(100):
+        env.step(np.array([1.0, 1.0]))
+    assert np.array_equal(env.position, np.ones(2, dtype=np.float32))
+
+
+def test_render_draws_the_target_and_the_point() -> None:
+    env = ReachEnv(TASKS[2])
+    env.reset(3)
+    image = env.render()
+    assert image.shape == (IMAGE_SIZE, IMAGE_SIZE, 3) and image.dtype == np.uint8
+
+    def pixel(point) -> tuple[int, ...]:
+        column = int(round(float(point[0]) * (IMAGE_SIZE - 1)))
+        row = int(round((1.0 - float(point[1])) * (IMAGE_SIZE - 1)))
+        return tuple(int(value) for value in image[row, column])
+
+    assert pixel(env.target) == (220, 40, 40)
+    assert pixel(env.position) == (40, 80, 220)
+    assert tuple(int(value) for value in image[0, 0]) == (255, 255, 255)
+
+
+def test_spec_and_suite_size() -> None:
+    spec = get_benchmark_spec("toy", "reach")
+    assert [feature.name for feature in spec.features] == [
+        "images.primary", "state.proprioception", "state.target", "language.instruction",
+    ]
+    assert spec.action.dimension == 2
+    assert suite_total_records("toy", "reach") == len(TASKS) * EPISODES_PER_TASK
+
+
+def test_adapter_workload_and_aggregation(tmp_path) -> None:
+    manifest = load_benchmark_manifest(MANIFEST)
+    factory = benchmark_factory(BenchmarkName.TOY)
+    adapter = factory.create(_request(tmp_path), manifest)
+    items = adapter.work_items()
+    assert len(items) == len(TASKS) * EPISODES_PER_TASK
+    assert len({item.item_id for item in items}) == len(items)
+    assert len(factory.create(_request(tmp_path, quick_test=True), manifest).work_items()) == 1
+    assert len(factory.create(_request(tmp_path, episodes=2), manifest).work_items()) == 2 * len(TASKS)
+    with pytest.raises(ValueError, match="episodes per task"):
+        factory.create(_request(tmp_path, episodes=EPISODES_PER_TASK + 1), manifest)
+    with pytest.raises(ValueError, match="does not support suite"):
+        factory.create(_request(tmp_path, suite="push"), manifest)
+
+    def result(task, seed: int, success: bool, steps: int) -> WorkResult:
+        record = EvaluationRecord(
+            record_id=f"{task.name}-seed-{seed:04d}", success=success, steps=steps, elapsed_s=0.0,
+            metadata={"task": task.name, "seed": seed},
+        )
+        return WorkResult(
+            item_id=record.record_id, group_id=task.name, worker_id=0, records=(record,), metadata={},
+        )
+
+    near = TASKS[0]
+    rows = adapter.aggregate([result(near, 0, True, 3), result(near, 1, False, near.horizon)])["tasks"]
+    assert rows[0] == {"task": near.name, "episodes": 2, "successes": 1, "success_rate": 0.5}
+    assert rows[1]["episodes"] == 0
+    with pytest.raises(RuntimeError, match="failed before"):
+        adapter.aggregate([result(near, 0, False, 3)])
+    with pytest.raises(RuntimeError, match="duplicate"):
+        adapter.aggregate([result(near, 0, True, 3), result(near, 0, True, 3)])
+
+
+def test_self_test_checks_every_episode(tmp_path) -> None:
+    report = benchmark_factory(BenchmarkName.TOY).self_test(load_benchmark_manifest(MANIFEST), tmp_path)
+    assert report["episodes_verified"] == len(TASKS) * EPISODES_PER_TASK
+
+
+def test_eval_plan_uses_the_shipped_manifest_and_checkpoint(isolated) -> None:
+    args = cli.build_parser().parse_args(["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY)])
+    invocation = cli.plan_eval(args)
+    assert invocation.manifest == MANIFEST
+    argv = invocation.argv
+    assert argv[argv.index("--benchmark-manifest") + 1] == str(MANIFEST)
+    assert argv[argv.index("--checkpoint-source") + 1] == str(MANIFEST.parent / "checkpoint")
+    own = isolated / "my-checkpoint"
+    args = cli.build_parser().parse_args(
+        ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--checkpoint-source", str(own)]
+    )
+    argv = cli.plan_eval(args).argv
+    assert argv[argv.index("--checkpoint-source") + 1] == str(own)
+
+
+def test_other_benchmarks_still_require_a_checkpoint(isolated, capsys) -> None:
+    assert cli.main(["eval", "libero", "libero_10", "--policy", str(EXAMPLE_POLICY)]) == cli.EXIT_USAGE
+    assert "--checkpoint-source" in capsys.readouterr().err
+
+
+def test_build_has_nothing_to_do(isolated, capsys) -> None:
+    assert cli.main(["build", "toy"]) == cli.EXIT_OK
+    assert "nothing to build" in capsys.readouterr().out
+
+
+def test_no_gpu_is_detected_without_the_nvidia_driver(monkeypatch) -> None:
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert runtime_cli.detect_gpu_devices() == ()
+
+
+def _evaluate(policy: Path, output_dir: Path, *options: str) -> dict:
+    arguments = ["eval", "toy", "reach", "--policy", str(policy), "--output-dir", str(output_dir), *options]
+    assert cli.main(arguments) == cli.EXIT_OK
+    return json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+
+
+def test_quick_start_policy_solves_every_episode_without_a_gpu(isolated) -> None:
+    output = _evaluate(EXAMPLE_POLICY, isolated / "run")
+    assert output["result"]["episodes"] == output["result"]["successes"] == len(TASKS) * EPISODES_PER_TASK
+    assert output["official_result"]["formal"] is True
+    assert [row["successes"] for row in output["official_result"]["tasks"]] == [EPISODES_PER_TASK] * 3
+    assert output["autotune"] == {"k": 4, "g": 1, "mode": "fixed"}
+
+
+def test_a_policy_that_stands_still_fails_every_episode(isolated) -> None:
+    policy = isolated / "zero_policy.py"
+    policy.write_text(ZERO_POLICY, encoding="utf-8")
+    output = _evaluate(policy, isolated / "run", "--episodes", "2")
+    assert (output["result"]["episodes"], output["result"]["successes"]) == (2 * len(TASKS), 0)
+    assert output["official_result"]["formal"] is False
+
+
+def test_an_error_in_act_is_named_in_the_summary(isolated, capsys) -> None:
+    policy = isolated / "broken_policy.py"
+    source = EXAMPLE_POLICY.read_text(encoding="utf-8")
+    marker = "        position = observation"
+    assert marker in source
+    policy.write_text(
+        source.replace(marker, f'        raise KeyError("no such model output")\n{marker}'), encoding="utf-8",
+    )
+    code = cli.main(["eval", "toy", "reach", "--policy", str(policy), "--output-dir", str(isolated / "run")])
+    assert code == cli.EXIT_FAILED
+    summary = capsys.readouterr().err.splitlines()[-1]
+    assert "KeyError" in summary and "no such model output" in summary
+
+
+def test_check_passes(isolated) -> None:
+    assert cli.main(["check", "toy", "--output-dir", str(isolated / "check")]) == cli.EXIT_OK
+    report = json.loads((isolated / "check" / "self-test.json").read_text(encoding="utf-8"))
+    assert report["episodes_verified"] == len(TASKS) * EPISODES_PER_TASK
