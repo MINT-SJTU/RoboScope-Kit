@@ -9,6 +9,7 @@ from collections import defaultdict
 from statistics import mean
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkItem
+from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
 
@@ -42,9 +43,6 @@ class Adapter:
         }
 
     def worker_process(self, context):
-        method = os.environ.get("ROBOSCOPE_ROBOINF_METHOD", "").strip()
-        if not method:
-            raise ValueError("Set ROBOSCOPE_ROBOINF_METHOD to the policy identifier")
         m = self.manifest
         args = {
             "python": m.runtime_path("python"),
@@ -56,7 +54,7 @@ class Adapter:
             "state-dir": context.state_dir,
             "output": context.output_dir,
             "queue-dir": context.queue_dir,
-            "method": method,
+            "method": context.execution_contract.policy_name or "policy",
             "domain": self.suite,
             "action-spec": context.execution_contract.action_representation.removeprefix("roboinf."),
         }
@@ -71,6 +69,10 @@ class Adapter:
                 "CUDA_VISIBLE_DEVICES": str(context.gpu_device),
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "PYTHONPATH": os.pathsep.join([str(kit_import_root()), str(m.runtime_path("source"))]),
+                "OMP_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
+                "OPENBLAS_NUM_THREADS": "1",
+                "NUMEXPR_NUM_THREADS": "1",
             },
         )
 
@@ -124,7 +126,10 @@ class Factory:
 
     def create_probe(self, request, manifest, concurrency):
         self.validate_suite(request.suite)
-        return Adapter(manifest, cases(manifest)[:concurrency], request.suite)
+        rows = cases(manifest)
+        items_per_worker = probe_items_per_worker(manifest.defaults)
+        count = max(concurrency, items_per_worker * concurrency) if items_per_worker > 0 else concurrency
+        return Adapter(manifest, rows[: min(count, len(rows))], request.suite)
 
     def self_test(self, manifest, output_dir):
         row = cases(manifest)[0]

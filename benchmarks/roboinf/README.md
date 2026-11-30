@@ -86,10 +86,9 @@ export VK_ICD_FILENAMES="$RT/nvidia_egl_icd.json"
 
 ## Run and score
 
-Start a [joint-action policy](../../examples/roboinf/README.md) and set:
+Prepare a [joint-action Policy command](../../examples/roboinf/README.md):
 
 ```sh
-export ROBOSCOPE_ROBOINF_METHOD=gr00t
 roboscope eval roboinf test_random \
   --runtime "$RT" --checkpoint "$CKPT" \
   --policy "$POLICY" --output-dir "$OUT" \
@@ -97,14 +96,17 @@ roboscope eval roboinf test_random \
 ```
 
 Replace `--quick-test` with `--concurrency 1 --replicas 1` for the full suite
-with one stateful endpoint, or with `--concurrency 4 --replicas 1` for a
-[shared GR00T endpoint](../../examples/roboinf/README.md). Use a new output directory for each
+with one stateful endpoint, or with `--concurrency 4 --replicas 1` for managed
+GR00T. Kit loads the `--checkpoint` weights in each managed GR00T replica.
+Use a new output directory for each
 domain. The policy receives three RGB views, measured joint/gripper state and
 the instruction. Each episode uses seed 0, at most 20 executed actions per
 chunk and the native action limit followed by exactly 250 passive physics
 steps. The public judge binds its receipt to the case, domain and SHA-256
 of the executed prediction. Full-suite TR and JR are macro-averaged over
-tasks; generic Kit success is TR.
+tasks; generic Kit success is TR. Predictions use the Policy's declared `policy_name`
+(or `policy` when unspecified). Workers set OpenMP, MKL, OpenBLAS and NumExpr thread
+counts to one.
 
 To reproduce the sampled comparison, `run_review.py {kit,native} --round N
 [--task TASK] -- ...` selects cases after each CLI verifies the release table.
