@@ -82,26 +82,42 @@ CONTROLLER_OPTIONS = frozenset({
     "shard_index", "shard_count", "shard_episodes", "quick_test",
 })
 
+# Names the attempt in its processes' environment: a PID reused after the host restarted is not the attempt.
+ATTEMPT_VARIABLE = "ROBOSCOPE_ATTEMPT"
+
 # Runs on a host with the Python its `roboscope` uses; reports each attempt of that host as JSON.
 STATUS_SCRIPT = r"""
-import json, os, sys
-root, names = sys.argv[1], json.loads(sys.argv[2])
+import json, os, sys, time
+root, names, variable = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+
+def read_int(path):
+    try:
+        with open(path) as handle:
+            return int(handle.read().strip())
+    except (OSError, ValueError):
+        return None
+
+def alive(base):
+    pid = read_int(base + ".pid")
+    if pid is None:
+        return False
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as handle:
+            return os.fsencode(variable + "=" + base) in handle.read().split(b"\0")
+    except OSError:
+        return False
+
 report = {}
 for name in names:
     state = {"exit": None, "alive": False, "done": None, "total": None}
     base = os.path.join(root, name)
-    try:
-        with open(base + ".exit") as handle:
-            state["exit"] = int(handle.read().strip())
-    except (OSError, ValueError):
-        try:
-            with open(base + ".pid") as handle:
-                os.kill(int(handle.read().strip()), 0)
-            state["alive"] = True
-        except PermissionError:
-            state["alive"] = True
-        except (OSError, ValueError):
-            pass
+    state["exit"] = read_int(base + ".exit")
+    if state["exit"] is None:
+        state["alive"] = alive(base)
+        if not state["alive"]:
+            # The process has ended; its exit status is written right after.
+            time.sleep(1)
+            state["exit"] = read_int(base + ".exit")
     try:
         with open(os.path.join(base, "manifest.json")) as handle:
             state["total"] = len(json.load(handle)["items"])
@@ -544,12 +560,14 @@ def launch_script(remote_dir: str, name: str, command: Sequence[str]) -> str:
     status once it ends; an attempt name is never reused.
     """
 
+    marker = _q(f"{ATTEMPT_VARIABLE}={remote_dir}/{name}")
     runner = '"$@" > "$0.out" 2> "$0.log" < /dev/null & echo $! > "$0.pid"; wait $!; echo $? > "$0.exit"'
     pid_file = _q(f"{name}.pid")
     return (
         f"mkdir -p {_q(remote_dir)} && cd {_q(remote_dir)} || exit 3\n"
         f"if [ -e {pid_file} ]; then echo 'attempt {name} was already started' >&2; exit 3; fi\n"
-        f"setsid sh -c {_q(runner)} {_q(name)} {_command_text(command)} < /dev/null > /dev/null 2>&1 &\n"
+        f"env {marker} setsid sh -c {_q(runner)} {_q(name)} {_command_text(command)} "
+        "< /dev/null > /dev/null 2>&1 &\n"
         f"i=0; while [ ! -s {pid_file} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done\n"
         f"cat {pid_file}"
     )
@@ -563,7 +581,9 @@ def start_shard(plan: dict[str, Any], shard: dict[str, Any]) -> None:
 
 
 def status_script(python: str, remote_dir: str, names: Sequence[str]) -> str:
-    return _command_text((python, "-I", "-c", STATUS_SCRIPT, remote_dir, json.dumps(list(names))))
+    return _command_text(
+        (python, "-I", "-c", STATUS_SCRIPT, remote_dir, json.dumps(list(names)), ATTEMPT_VARIABLE)
+    )
 
 
 def poll_destination(destination: str, shards: Sequence[dict[str, Any]]) -> dict[int, dict[str, Any]] | None:
@@ -622,6 +642,16 @@ def poll(shards: Sequence[dict[str, Any]]) -> dict[int, dict[str, Any] | None]:
     return statuses
 
 
+def stop_script(remote_dir: str, name: str) -> str:
+    """Send SIGTERM to an attempt, if the process with its PID still is the attempt."""
+
+    marker = _q(f"{ATTEMPT_VARIABLE}={remote_dir}/{name}")
+    return (
+        f"cd {_q(remote_dir)} && [ ! -e {_q(name + '.exit')} ] && pid=$(cat {_q(name + '.pid')}) && "
+        f"grep -Fqxz -e {marker} \"/proc/$pid/environ\" && kill -TERM \"$pid\""
+    )
+
+
 def stop_shards(shards: Sequence[dict[str, Any]]) -> None:
     """Send SIGTERM to every running attempt; the runtime then stops its Workers and Policy Servers."""
 
@@ -630,10 +660,7 @@ def stop_shards(shards: Sequence[dict[str, Any]]) -> None:
             continue
         name = shard["attempts"][-1]
         with suppress(HostError):
-            Host(shard["destination"]).run(
-                f"cd {_q(shard['remote_dir'])} && [ ! -e {_q(name + '.exit')} ] && "
-                f"kill -TERM \"$(cat {_q(name + '.pid')})\""
-            )
+            Host(shard["destination"]).run(stop_script(shard["remote_dir"], name))
 
 
 def shard_error(shard: dict[str, Any]) -> str | None:

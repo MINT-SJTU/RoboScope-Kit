@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import textwrap
 import time
@@ -260,6 +261,27 @@ def test_stop_sends_sigterm_and_the_shard_ends_failed(lab, monkeypatch):
             break
         time.sleep(0.05)
     assert [shard.get("exit") for shard in state["shards"]] == [143, 143]
+
+
+def test_a_reused_pid_is_not_taken_for_the_shard(lab, monkeypatch):
+    monkeypatch.setenv("FAKE_EVAL_SECONDS", "60")
+    assert cli.main(_eval(lab, "--detach", hosts_value="a")) == cli.EXIT_OK
+    shards = _state(lab)["shards"]
+    pid_file = next((lab / "hosts" / "a").rglob("shard-0.pid"))
+    original = pid_file.read_text()
+    other = subprocess.Popen(["sleep", "60"])
+    try:
+        running = hosts.poll(shards)[0]["alive"]
+        pid_file.write_text(f"{other.pid}\n")
+        reused = hosts.poll(shards)[0]["alive"]
+        hosts.stop_shards(shards)
+        untouched = other.poll() is None
+    finally:
+        pid_file.write_text(original)
+        hosts.stop_shards(shards)
+        other.kill()
+        other.wait()
+    assert running and not reused and untouched
 
 
 def test_an_attempt_name_is_never_reused(lab):
