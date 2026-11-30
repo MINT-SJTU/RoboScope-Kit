@@ -54,7 +54,7 @@ joint-action judge, and runs the self-test. It needs only the public case and
 scene tables, not demonstrations, predictions or judgments.
 
 ```sh
-roboscope build roboinf ./runtimes/roboinf
+roboscope build roboinf
 ```
 
 The examples below call the install directory `$RT`. The assets are the archives
