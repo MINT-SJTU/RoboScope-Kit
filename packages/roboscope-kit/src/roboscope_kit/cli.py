@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from roboscope_kit.benchmark_specs import BenchmarkName
+from roboscope_kit.benchmark_specs import BenchmarkName, benchmark_names
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
@@ -301,11 +301,24 @@ def split_policy(text: str) -> tuple[list[str], list[str]]:
     return assignments, [str(_absolute(command[0])), *command[1:]]
 
 
+def policy_script(command: Sequence[str]) -> Path | None:
+    """The Policy script ``command`` names: its first ``.py`` file, unless it runs a module (``-m``)."""
+
+    for word in command:
+        if word == "-m":
+            return None
+        if word.endswith(".py") and _absolute(word).is_file():
+            return _absolute(word)
+    return None
+
+
 def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) -> dict[str, Any]:
     """What ``benchmark-config.json`` beside the Policy script declares for this benchmark."""
 
-    script = next((word for word in command if word.endswith(".py") and _absolute(word).is_file()), None)
-    if script is None or not (path := _absolute(script).parent / "benchmark-config.json").is_file():
+    script = policy_script(command)
+    folders = [] if script is None else [script.parent, script.resolve().parent]
+    path = next((found for folder in folders if (found := folder / "benchmark-config.json").is_file()), None)
+    if path is None:
         return {}
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -313,7 +326,15 @@ def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) ->
         raise UsageError(f"{path} is not readable JSON: {exc}") from exc
     if not isinstance(value, dict):
         raise UsageError(f"{path} must hold one JSON object per benchmark")
-    return {benchmark.value: value[benchmark.value]} if benchmark.value in value else {}
+    if unknown := sorted(set(value) - set(benchmark_names())):
+        raise UsageError(f"{path} names unknown benchmarks: {', '.join(unknown)}")
+    config = value.get(benchmark.value)
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        raise UsageError(f"{path}: {benchmark.value} must be a JSON object")
+    print(f"roboscope eval: {benchmark.value} settings from {path}", file=sys.stderr)
+    return {benchmark.value: config}
 
 
 def _is_python(program: str) -> bool:

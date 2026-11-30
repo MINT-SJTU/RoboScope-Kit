@@ -150,6 +150,21 @@ def test_image_preprocessor_registers_all_supported_benchmarks(benchmark_name: s
     assert callable(starvla_policy._image_preprocessor(benchmark_name))
 
 
+def test_metaworld_without_its_declared_camera_is_refused() -> None:
+    from roboscope_kit.benchmark_specs import METAWORLD_DEFAULT_CAMERA, MetaworldBenchmarkDefinition
+
+    def require(**fields: Any) -> None:
+        camera = {**METAWORLD_DEFAULT_CAMERA, **fields}
+        spec = MetaworldBenchmarkDefinition().spec("mt50", (camera,))
+        starvla_policy._require_declared_cameras(type(spec).from_dict(spec.to_dict()))
+
+    require(output_height=224, output_width=224)
+    require(output_height=256, output_width=256)
+    with pytest.raises(ValueError, match="benchmark-config.json, which was not applied"):
+        require()
+    starvla_policy._require_declared_cameras(get_benchmark_spec("libero", "libero_10"))
+
+
 def test_image_preprocessor_rejects_unknown_benchmark() -> None:
     with pytest.raises(ValueError, match="does not support benchmark"):
         starvla_policy._image_preprocessor("unknown_bench")

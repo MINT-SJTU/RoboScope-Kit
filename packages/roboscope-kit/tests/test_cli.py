@@ -338,19 +338,49 @@ def test_every_example_policy_is_one_terminal_command(home, monkeypatch, name):
     assert config == {"schema_version": 2, "command": [*env, *words], "cwd": f"{home}{cwd}"}
 
 
-def test_benchmark_config_is_read_beside_the_policy_script(home):
-    metaworld = _policy_args("p.py", benchmark="metaworld", suite="mt50")
-    assert "benchmark_config" not in _policy(metaworld, BenchmarkName.METAWORLD)
-    cameras = {"cameras": [{"feature": "images.primary", "camera_name": "corner2"}]}
-    Path("benchmark-config.json").write_text(json.dumps({"metaworld": cameras}))
-    assert _policy(metaworld, BenchmarkName.METAWORLD)["benchmark_config"] == {"metaworld": cameras}
-    assert "benchmark_config" not in _policy(_policy_args("p.py"))
-    wrapped = _policy_args("env --unset=A python3 p.py", benchmark="metaworld", suite="mt50")
-    assert _policy(wrapped, BenchmarkName.METAWORLD)["benchmark_config"] == {"metaworld": cameras}
-    for content in ("{", "[]"):
-        Path("benchmark-config.json").write_text(content)
-        with pytest.raises(cli.UsageError, match="benchmark-config.json"):
-            cli.policy_from_args(metaworld, BenchmarkName.METAWORLD)
+CAMERAS = {"cameras": [{"feature": "images.primary", "camera_name": "corner2"}]}
+
+
+def _metaworld(policy: str) -> dict | None:
+    args = _policy_args(policy, benchmark="metaworld", suite="mt50")
+    return _policy(args, BenchmarkName.METAWORLD).get("benchmark_config")
+
+
+def test_benchmark_config_is_read_beside_the_policy_script(home, capsys):
+    assert _metaworld("p.py") is None and capsys.readouterr().err == ""
+    beside = Path("benchmark-config.json")
+    beside.write_text(json.dumps({"metaworld": CAMERAS}))
+    for policy in ("p.py", "A=1 p.py --x", "env --unset=A python3 p.py", f"{PYTHON} -u p.py"):
+        assert _metaworld(policy) == {"metaworld": CAMERAS}
+    assert f"metaworld settings from {Path.cwd() / beside}" in capsys.readouterr().err
+    assert "benchmark_config" not in _policy(_policy_args("p.py")) and capsys.readouterr().err == ""
+    # Not a Policy script: a module's argument, and a file the command does not name.
+    assert _metaworld(f"{PYTHON} -m package --config p.py") is None
+    assert _metaworld("bash -c 'exec python p.py'") is None
+    for content in ('{"metaworld": null}', '{"libero": {}}'):
+        beside.write_text(content)
+        assert _metaworld("p.py") is None
+
+
+def test_benchmark_config_is_found_beside_a_linked_script(home):
+    policy = home / "policy"
+    policy.mkdir()
+    (policy / "policy.py").write_text("")
+    (policy / "benchmark-config.json").write_text(json.dumps({"metaworld": CAMERAS}))
+    Path("linked.py").symlink_to(policy / "policy.py")
+    assert _metaworld("linked.py") == {"metaworld": CAMERAS}
+    Path("benchmark-config.json").write_text("{}")
+    assert _metaworld("linked.py") is None
+
+
+@pytest.mark.parametrize("content, message", [
+    ("{", "is not readable JSON"), ("[]", "one JSON object per benchmark"),
+    ('{"Metaworld": {}}', "unknown benchmarks: Metaworld"), ('{"metaworld": []}', "must be a JSON object"),
+])
+def test_a_wrong_benchmark_config_is_a_usage_error(home, content, message):
+    Path("benchmark-config.json").write_text(content)
+    with pytest.raises(cli.UsageError, match=f"benchmark-config.json.* {message}|json: .*{message}"):
+        _metaworld("p.py")
 
 
 def test_starvla_keeps_the_metaworld_camera_its_checkpoint_was_trained_on():

@@ -231,7 +231,8 @@ A `benchmark-config.json` beside the Policy script declares the cameras:
 {"metaworld": {"cameras": [ /* see section 3 */ ]}}
 ```
 
-It is optional and is read without importing the Policy or loading a model. The final evaluation configuration
+It is optional and is read without importing the Policy or loading a model; `roboscope eval` prints its path when
+it uses one. The Policy script is the first `.py` file the `--policy` command names. The final evaluation configuration
 is resolved once: the file's `metaworld` entry when present, otherwise the default camera. The deprecated
 `python -m roboscope_kit.runtime.benchmark` reads the same entry from `benchmark_config` in its `--policy-config`
 file.
