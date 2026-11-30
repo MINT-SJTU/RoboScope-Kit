@@ -120,9 +120,9 @@ def test_manifest_comes_from_the_registry_then_roboscope_home(home, monkeypatch)
     with pytest.raises(cli.UsageError, match="roboscope build libero"):
         cli.plan_eval(args, NOW)
     monkeypatch.setenv("ROBOSCOPE_HOME", str(home / "rh"))
-    _runtime(home / "rh" / "libero")
+    _runtime(home / "rh" / "benchmarks" / "libero")
     assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
-        home / "rh" / "libero" / "benchmark-manifest.json")
+        home / "rh" / "benchmarks" / "libero" / "benchmark-manifest.json")
     registered = _runtime(home / "data" / "libero-runtime")
     cli.register_runtime(BenchmarkName.LIBERO, registered)
     assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
@@ -590,7 +590,7 @@ def test_build_defaults_to_the_roboscope_directory_in_the_home(home, monkeypatch
     calls = []
     run = lambda command, env, check: calls.append(command) or SimpleNamespace(returncode=0)  # noqa: E731
     assert cli.command_build(_parse("build", "libero"), run=run) == cli.EXIT_OK
-    default = home / "user" / ".roboscope" / "libero"
+    default = home / "user" / ".roboscope" / "benchmarks" / "libero"
     assert calls[0][2] == str(default)
     _runtime(default)
     cli.registry_path().unlink()
@@ -624,9 +624,10 @@ def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
     assert cli.command_build(args, run=run) == cli.EXIT_OK
     command, kit_python = calls[0]
     assert command[0] == "bash" and Path(command[1]).name == "build-runtime.sh"
-    assert Path(command[1]).parent.name == "libero" and command[2] == str(home / "rh" / "libero")
+    expected = home / "rh" / "benchmarks" / "libero"
+    assert Path(command[1]).parent.name == "libero" and command[2] == str(expected)
     assert kit_python == PYTHON
-    assert cli.registered_runtimes() == {"libero": str(home / "rh" / "libero")}
+    assert cli.registered_runtimes() == {"libero": str(expected)}
     failed = cli.command_build(args, run=lambda *a, **k: SimpleNamespace(returncode=4))
     assert failed == cli.EXIT_FAILED
 

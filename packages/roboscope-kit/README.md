@@ -140,10 +140,10 @@ scripts, and `roboscope build` runs them:
 roboscope build libero
 ```
 
-The runtime is built into `~/.roboscope/<benchmark>`. Runtimes take several GB to tens of GB, so the command
+The runtime is built into `~/.roboscope/benchmarks/<benchmark>`. Runtimes take several GB to tens of GB, so the command
 refuses a first build, before it downloads anything, when the disk has less free space than the benchmark
 needs. To build elsewhere, give the directory (`roboscope build libero <dir>`) or set `ROBOSCOPE_HOME` to
-build every runtime into `$ROBOSCOPE_HOME/<benchmark>`. A failed build continues from its finished steps when
+build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`. A failed build continues from its finished steps when
 the same command runs again. A runtime records its own path, so to move one to another disk, move the
 directory and leave a symbolic link at the old path. After the build
 it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
@@ -162,7 +162,7 @@ roboscope eval libero libero_10 \
 `--checkpoint` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
 before starting the evaluation. `toy` defaults to the reference controller it ships. The Policy command is checked
 before every run. Without `--runtime`, the runtime `roboscope build` registered is used, then
-`$ROBOSCOPE_HOME/<benchmark>`.
+`$ROBOSCOPE_HOME/benchmarks/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
 scored evaluation. `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
