@@ -686,6 +686,8 @@ def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
         "not_run": list(plan.runs)[len(begun):],
         **total_counts(summaries),
     }
+    if partial := [summary["suite"] for summary in summaries if "selection" in summary]:
+        total["partial"] = partial
     if args.json:
         print(json.dumps(total, sort_keys=True))
     else:
@@ -714,6 +716,7 @@ def format_total(total: dict[str, Any], count: int) -> str:
         f"{PROG} eval {total['benchmark']}: {done} of {count} suites finished, "
         f"{total['successes']}/{total['episodes']} episodes succeeded"
         + (f" ({rate:.1%})" if rate is not None else "")
+        + (f" [partial: {', '.join(total['partial'])}]" if "partial" in total else "")
         + f", wall {total['wall_s']:.0f} s; results in {total['output_dir']}"
     )
     for name, suites in (("failed", total["failed"]), ("not run", total["not_run"])):

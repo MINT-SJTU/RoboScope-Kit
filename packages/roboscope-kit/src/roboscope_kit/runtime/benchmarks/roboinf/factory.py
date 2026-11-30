@@ -5,11 +5,12 @@ import json
 import os
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from statistics import mean
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkItem
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.selection import select
 
 
 def cases(manifest):
@@ -114,14 +115,17 @@ class Factory:
             raise ValueError("Expected test or test_random")
 
     def create(self, request, manifest):
-        self.validate_suite(request.suite)
-        rows = cases(manifest)
-        if request.episodes is not None or request.quick_test:
-            n = 1 if request.quick_test else request.episodes
-            if not 1 <= n <= len(rows):
-                raise ValueError("Invalid case limit")
-            rows = rows[:n]
+        remaining = dict(self.selection(request, manifest).counts)
+        rows = []
+        for row in cases(manifest):
+            if remaining.get(row["task"], 0):
+                remaining[row["task"]] -= 1
+                rows.append(row)
         return Adapter(manifest, rows, request.suite)
+
+    def selection(self, request, manifest):
+        self.validate_suite(request.suite)
+        return select(request, Counter(row["task"] for row in cases(manifest)))
 
     def create_probe(self, request, manifest, concurrency):
         self.validate_suite(request.suite)

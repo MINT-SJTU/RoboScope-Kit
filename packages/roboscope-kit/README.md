@@ -95,7 +95,7 @@ and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-P
 GR-1 Tabletop and RoboTwin; the other benchmarks build from a clone of this repository with
 `bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
 
-Run the evaluation with `roboscope eval BENCHMARK SUITE`:
+Run the evaluation with `roboscope eval BENCHMARK [SUITE ...]`:
 
 ```bash
 roboscope eval libero libero_10 \
@@ -107,7 +107,8 @@ roboscope eval libero libero_10 \
 before starting the evaluation. The Policy command is checked before every run.
 Without `--runtime`, the runtime `roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
-scored evaluation. `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
+scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
+`roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
 under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`. The command ends with
 one summary line (successes, evaluation time, output directory), or one JSON line with `--json`; it exits
@@ -116,6 +117,43 @@ one summary line (successes, evaluation time, output directory), or one JSON lin
 A directory containing only `errors.jsonl` can be retried; new errors are appended to preserve earlier
 failures. Pure preflight checks run before any evaluation artifacts are written. Once a run has produced
 other artifacts, choose a new directory: restarting the CLI does not resume it.
+
+### Suites, tasks and episodes
+
+```bash
+roboscope eval libero --policy ... --checkpoint ...                        # the four LIBERO suites
+roboscope eval libero libero_goal libero_10 --policy ... --checkpoint ...  # these two
+roboscope eval robotwin demo_clean --episodes 10 ...                       # 50 tasks x 10 episodes
+roboscope eval robotwin demo_clean --tasks click_bell,open_laptop ...      # 2 tasks x 100 episodes
+```
+
+Suites run one after another, each as its own evaluation with its own Policy load and concurrency search.
+Without a suite, every suite of the benchmark runs, except that LIBERO leaves out `libero_90`, RoboCasa365
+runs `target50` (the tasks of its other three suites), and CALVIN, ManiSkill and SimplerEnv need a suite. With
+several suites, each writes to `<output-dir>/<suite>`, the default `--output-dir` is
+`./roboscope-runs/<benchmark>-<time>`, and it must be new or empty. Every suite, task and episode count is
+checked before the first suite starts. A suite that fails does not stop the next one; the command then exits 1
+and names it. A signal stops all of them. The last line, or the one JSON line, holds the totals.
+
+`--tasks` takes task names in any order; LIBERO benchmarks take task ids, ManiSkill profile ids, and CALVIN
+takes none. `--episodes N` runs the first `N` episodes of each task of the full evaluation, with the same
+seeds, initial states and instructions, and refuses more than the full evaluation has:
+
+| Benchmark | `--episodes N` |
+| --- | --- |
+| CALVIN | the first `N` sequences |
+| SimplerEnv | at most `N` episodes of every variant |
+| ManiSkill, RoboCasa365 | `N` is a multiple of 10 and of 5 |
+| LIBERO-Plus | 1 only, the full evaluation |
+| All others | `N` episodes of every selected task |
+
+In the LIBERO benchmarks and RLBench an episode also depends on the episodes its simulator ran before, and
+RoboCasa GR-1 Tabletop does not seed its resets, so there a reduced run may not reproduce the full
+evaluation's episodes.
+
+`selection` in `result.json` records `partial`, `episodes` and `full_episodes`, and for a partial run its
+tasks and episodes per task. It describes the requested workload, before sharding. The summary marks a run
+reduced by `--tasks` or `--episodes` as partial. `--quick-test --tasks A,B` tests the first of them.
 
 The CLI reserves the directory with an exclusively created `.run.lock` and removes it on normal exit,
 handled failure, or interruption. Ctrl-C, SIGTERM and SIGHUP (unless already ignored, as under `nohup`)
@@ -187,8 +225,9 @@ After an evaluation, the runtime stores the searched `K`/`g` and the mean episod
 cache (`$XDG_CACHE_HOME/roboscope-kit/run-cache/`, or `ROBOSCOPE_RUN_CACHE_DIR`). The entry is keyed by the
 kit version and benchmark manifest, the benchmark, suite and episode count, the checkpoint files and Policy
 config, the GPU models, the CPU quota, the host memory limit, CUDA MPS and the evaluation mode (`--eval-mode`). The next evaluation with the same key skips the search
-and records `"autotune": {"mode": "cached", ...}`. Every evaluation hands out work items of the longest tasks
-first when the cache, or this evaluation's probes, have measured them; tasks without a measurement go
+and records `"autotune": {"mode": "cached", ...}`. A run reduced by `--tasks` or `--episodes` first uses the
+`K`/`g` of this host's full evaluation, and records `cached-full-evaluation` and where they came from. Every
+evaluation hands out work items of the longest tasks first when the cache, or this evaluation's probes, have measured them; tasks without a measurement go
 first, so no long task starts last. `--run-cache refresh` searches again and replaces the entry, and
 `--run-cache off` neither reads nor writes it. An evaluation that ran out of GPU memory or lost a Worker
 stores nothing and drops the cached `K`/`g`, so the next evaluation searches again. `result.json` records the
@@ -493,7 +532,7 @@ roboscope merge robotwin demo_clean \
 
 The runtime is found as for `roboscope eval`, and `--output-dir` defaults to a new
 `./roboscope-runs/<benchmark>-<suite>-merged-<time>`. The merge also reserves its output directory and refuses existing artifacts, including `result.json`.
-Use a new directory for each completed merge.
+Use a new directory for each completed merge. Give the merge the `--tasks` and `--episodes` the shards had.
 
 This merge rebuilds the workload from the benchmark manifest, so it needs the same manifest and benchmark
 runtime assets (including RoboTwin's seed cache). For MetaWorld, the merge reads the camera configuration

@@ -625,6 +625,43 @@ def test_a_signal_between_two_suites_stops_the_second(home, monkeypatch, capsys,
     assert capsys.readouterr().err.rstrip().endswith("; not run: libero_goal")
 
 
+@pytest.mark.parametrize("several", [False, True])
+def test_a_repeated_signal_does_not_interrupt_the_cleanup(home, monkeypatch, several):
+    events = []
+
+    def main(argv):
+        with runtime_cli.exit_on_termination():
+            try:
+                events.append("run")
+                os.kill(os.getpid(), signal.SIGTERM)
+            finally:
+                os.kill(os.getpid(), signal.SIGTERM)
+                os.kill(os.getpid(), signal.SIGHUP)
+                events.append("cleaned up")
+
+    monkeypatch.setattr(runtime_cli, "main", main)
+    argv = _eval_suites(home)
+    if not several:
+        argv.remove("libero_goal")
+    handlers = [signal.signal(item, signal.SIG_DFL) for item in (signal.SIGTERM, signal.SIGHUP)]
+    try:
+        assert cli.main(argv) == 143
+        assert [signal.getsignal(item) for item in (signal.SIGTERM, signal.SIGHUP)] == [signal.SIG_DFL] * 2
+    finally:
+        for item, handler in zip((signal.SIGTERM, signal.SIGHUP), handlers, strict=True):
+            signal.signal(item, handler)
+    assert events == ["run", "cleaned up"]
+
+
+def test_the_total_names_the_partial_suites(home, monkeypatch, capsys):
+    partial = {"result": {"episodes": 10, "successes": 7, "success_rate": 0.7},
+               "selection": {"partial": True, "episodes": 10, "full_episodes": 500}}
+    _fake_suites(monkeypatch, {"libero_goal": partial})
+    assert cli.main(_eval_suites(home, "--tasks", "0")) == cli.EXIT_OK
+    total = capsys.readouterr().out.splitlines()[-1]
+    assert "14/20 episodes succeeded (70.0%) [partial: libero_goal]" in total
+
+
 def test_every_problem_is_reported_before_any_suite_runs(home, monkeypatch, capsys):
     ran = _fake_suites(monkeypatch, {})
     argv = _eval_suites(home, "--concurrency", "2", "--json")

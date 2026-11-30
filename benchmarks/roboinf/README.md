@@ -84,7 +84,8 @@ roboscope eval roboinf test_random \
 
 Replace `--quick-test` with `--concurrency 1 --replicas 1` for the full suite
 with one stateful endpoint; use a new output directory for each
-domain. The policy receives three RGB views, measured joint/gripper state and
+domain. `--episodes N` runs the first `N` cases of every task and `--tasks` selects
+tasks. The policy receives three RGB views, measured joint/gripper state and
 the instruction. Each episode uses seed 0, at most 20 executed actions per
 chunk and the native action limit followed by exactly 250 passive physics
 steps. The public judge binds its receipt to the case, domain and SHA-256

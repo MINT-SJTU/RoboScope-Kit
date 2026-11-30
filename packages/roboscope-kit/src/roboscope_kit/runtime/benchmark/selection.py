@@ -29,21 +29,31 @@ class Selection:
         return tuple(self.counts)
 
     @property
+    def episodes(self) -> int:
+        """Episodes per task, where every selected task has the same number."""
+
+        (episodes,) = set(self.counts.values())
+        return episodes
+
+    @property
     def partial(self) -> bool:
         return dict(self.counts) != dict(self.full)
 
     def describe(self) -> dict[str, Any]:
         """The ``selection`` object of ``result.json``: the requested workload, before any sharding."""
 
-        sizes = set(self.counts.values())
-        return {
+        description: dict[str, Any] = {
             "partial": self.partial,
             "episodes": sum(self.counts.values()),
             "full_episodes": sum(self.full.values()),
-            "tasks": list(self.counts),
-            "full_tasks": len(self.full),
-            "episodes_per_task": sizes.pop() if len(sizes) == 1 else dict(self.counts),
         }
+        if self.partial:
+            sizes = set(self.counts.values())
+            if self.tasks != tuple(self.full):
+                description["tasks"] = list(self.tasks)
+            description["full_tasks"] = len(self.full)
+            description["episodes_per_task"] = sizes.pop() if len(sizes) == 1 else dict(self.counts)
+        return description
 
 
 def parse_tasks(text: str | None) -> tuple[str, ...] | None:
@@ -61,7 +71,7 @@ def select(
     request: BenchmarkRunRequest,
     full: Mapping[str, int],
     *,
-    default: int | None = None,
+    default: Any = None,
     quick_task: str | None = None,
     quick_episodes: int = 1,
     multiple: int = 1,
@@ -92,10 +102,11 @@ def select(
     if problems:
         raise ValueError("; ".join(problems))
     if request.quick_test:
-        counts = {quick_task if quick_task and requested is None else known[0]: quick_episodes}
+        task = quick_task if quick_task and requested is None else known[0]
+        counts = {task: min(quick_episodes, full[task])}
     else:
         value = request.episodes if request.episodes is not None else default
-        counts = {task: full[task] if value is None else value for task in known}
+        counts = {task: full[task] if value is None else int(value) for task in known}
     return Selection(counts, full, inexact)
 
 
@@ -107,7 +118,7 @@ def _episode_problems(request: BenchmarkRunRequest, limits: Mapping[str, int], m
     problems = []
     exceeded = {task: limit for task, limit in limits.items() if episodes > limit}
     if exceeded:
-        if len(set(limits.values())) == 1:
+        if len(limits) > 1 and len(set(limits.values())) == 1:
             listed = f"every task has {next(iter(limits.values()))}"
         else:
             shown = exceeded if len(limits) > 10 else limits

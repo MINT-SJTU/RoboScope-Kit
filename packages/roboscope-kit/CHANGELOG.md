@@ -2,6 +2,23 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.11.0b1 - 2026-11-30
+
+- `roboscope eval BENCHMARK [SUITE ...]` runs several suites one after another, and the benchmark's default
+  suites when none is given. Everything is checked before the first suite starts. See the package README.
+- `--tasks A,B` on `roboscope eval` and `roboscope merge` (and the module commands they replace) selects tasks.
+- `--episodes N` runs the first `N` episodes of every task of the full evaluation, on RoboTwin too, where it
+  had to equal 100. The fixed seeds, their validation and each seed's instruction stay as they are. Wrong tasks
+  and counts are refused before the Policy loads.
+- Changed `--episodes`: RoboInF counts cases per task instead of per suite; LIBERO (50), LIBERO-Plus (1) and
+  RoboCasa GR-1 Tabletop (50) refuse more than the full evaluation has. A LIBERO-Plus count above 1 used to be
+  accepted and failed in the Worker on variants with a single initial state.
+- A RoboTwin manifest whose `defaults.episodes` is below the protocol's count runs that many and is partial; it
+  was refused before.
+- `result.json` has a `selection` object that says whether the run is partial, and the summary line of a run
+  reduced by `--tasks` or `--episodes` says so. Such a run reuses the `K`/`g` of this host's full evaluation.
+- Shards merge only when their tasks and episode counts are equal.
+
 ## 0.10.0b1 - 2026-11-30
 
 - `roboscope eval --policy` takes the command that starts the Policy, as typed in a terminal, and is the only

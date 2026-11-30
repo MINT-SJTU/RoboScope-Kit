@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from roboscope_kit.benchmark_specs import BenchmarkName
@@ -86,24 +87,24 @@ def _items(adapter) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Without --tasks and --episodes: SHA-256 of every suite's work items, metadata and Worker command, full run
-# and quick test, recorded from commit dc8a917.
+# Without --tasks and --episodes: SHA-256 of every suite's work items, metadata and Worker command, for the
+# full run, the quick test and two autotune probes, recorded from commit dc8a917.
 
 UNCHANGED = {
-    "libero": "10a05fced3097b4b791b12d695961f1af76b56bdb34a1bd71f32c34589b5ced8",
-    "libero_plus": "3f0537b320cdda3e20efc83198fd84b079f34f6a946fb0ff6922fbbee0a633fa",
-    "libero_pro": "5a15248edd05918aef7880500cbba94f32b49c70209e0bd2fae69f39217ce1d7",
-    "robocasa": "b9db882c2b0612ba6e62184c31f58518c95387f3fb3d647e31819cc5056d8755",
-    "robocasa365": "fea548231faf529163dd7973e31042ee7de07b19799f0d03dad3aee0f14e818c",
-    "robotwin": "db0596068fc12dc6bf307fc3e149bf16695c99dbc6f59c464ddbca1e3f50e93f",
-    "roboinf": "f374b077da40190c1088c3e10f95fca3c5db1a0696d9e7e1da152116f33cb998",
-    "calvin": "1f96ce2fd2ae0ade86bf10bf644ad6e15ee7799ee6b280635137f55e6db5bdcb",
-    "metaworld": "373965cc1a6cb8b1ea3bd96e18c4fe877868bbf8c29654785e5408dcdc8847ac",
-    "robodojo": "11015351a7c72e6903a289bed934bb3366a0694078b6ab329827c83aa7e47a04",
-    "rlbench": "bde136f41a31372737cc4d84edfdbdef0dd78ffecf70976f94c0425c13363b21",
-    "robomimic": "0f6bc98cda88bc968e1aa13e48ceaf8f44193e474973340743899d38d73438ea",
-    "maniskill": "a29ae04e42b19bb48b4a978544564d68975723607a3b6f36e4ac7fa67aef85be",
-    "simpler_env": "9267acf6507e009ed8309e22c9bdd1cb43b7490f890d46833fc27a57408c8d46",
+    "libero": "1e6ccdd29ed367a0d4d5d7de6107af67c2b667e5ceed9c74149f3feb43d5c4fc",
+    "libero_plus": "f143e7a088f79c1f14c3c2adf382386dcd7c8b67a0dfe016dd44e57fd1eb2301",
+    "libero_pro": "c4d27f6db3863390c8f21f593bd7f0260b71b6356cd8d249479ad090136d09b8",
+    "robocasa": "96a7e5153bb959ab1e01f8ef52b3d1cd4a3bc5dafa04faa57e187bc013e02403",
+    "robocasa365": "3f6baa742902920ed60cb4d18182bb21d89226dca1caff964582f17ff1fb8cca",
+    "robotwin": "f238a1c9175b0ce84ac9b7edb927aaed3e8a44dc6266846e97e43a74dfd96133",
+    "roboinf": "3a52fe169fb2de846c12ae01ad40fda71364fa606ffc4d7257ca38d8fa68cbbe",
+    "calvin": "ab4cc64d05fde46d182b4ee4b86b204ef275c8b071330206f2233fd42d69aad2",
+    "metaworld": "a78f2af5ca46828c7dd9bffc6b90b61fc2507fd66450ed0cf590ff227902c178",
+    "robodojo": "c879104ac14cc5f61b3801f56644736ed30a24d9d51e136a8a4132dd6c1d2e98",
+    "rlbench": "2a345c63636f48ee314d57411937701279eb101866d46312c3981e62b1eba803",
+    "robomimic": "e380d4cea273276f422b082d3e3169ae394ee0a02786ad18a88000da3b7f35f8",
+    "maniskill": "0b97f697a04cf2e5961f97307feefa1df520e229a8421c047c2858c9c7d79e10",
+    "simpler_env": "83b442fbf74ff1bcac273f418ddd30f0525a2105f51e06ab5e45876b363826ed",
 }
 
 
@@ -118,8 +119,12 @@ def test_default_workload_is_unchanged(runtime, benchmark):
             action_representation=action, image_sizes={}, step_observation_updates=False,
             observation_stride=1))
     for suite in runtime.load(benchmark).supported_suites[BenchmarkName(benchmark)]:
-        for quick in (False, True):
-            adapter = runtime.create(benchmark, suite, quick_test=quick)
+        factory, manifest = benchmark_factory(BenchmarkName(benchmark)), runtime.load(benchmark)
+        request = runtime.request(benchmark, suite)
+        for adapter in (
+            factory.create(request, manifest), factory.create(replace(request, quick_test=True), manifest),
+            *(factory.create_probe(request, manifest, concurrency) for concurrency in (1, 8)),
+        ):
             process = adapter.worker_process(context)
             text = json.dumps([
                 [item.to_dict() for item in adapter.work_items()], adapter.metadata(),
@@ -220,6 +225,152 @@ def test_robotwin_takes_the_first_seeds_of_the_formal_generation(runtime, suite,
     assert [row["task"] for row in adapter.aggregate([])["tasks"]] == list(adapter.config.tasks)
 
 
+def _episodes(benchmark: str, adapter) -> list[tuple]:
+    """(task, whatever fixes the episode's inputs) of every episode, in work-item order."""
+
+    found: list[tuple] = []
+    for item in adapter.work_items():
+        p, task = item.payload, item.group_id
+        if benchmark.startswith("libero"):
+            start = p["start_episode"]
+            rows = [(str(p["task_id"]), start + index) for index in range(p["num_trials"])]
+        elif benchmark == "calvin":
+            rows = [(adapter.config.suite, p["start_sequence"] + i) for i in range(p["num_sequences"])]
+        elif benchmark == "maniskill":
+            rows = [(task, p["episode_start"] + i, seed) for i, seed in enumerate(p["seeds"])]
+        elif benchmark == "rlbench":
+            segments = p.get("segments", [p])
+            rows = [(row["task"], index) for row in segments for index in row["episodes"]]
+        elif benchmark == "robodojo":
+            rows = [(p["task"], p["seed"], p["start"] + index) for index in range(p["count"])]
+        elif benchmark == "roboinf":
+            rows = [(task, item.item_id)]
+        elif benchmark == "robomimic":
+            rows = [(task, seed) for seed in p["seeds"]]
+        elif benchmark == "simpler_env":
+            rows = [(task, p["variant"], index) for index in p["indices"]]
+        elif benchmark == "robotwin":
+            rows = [(p["task"], p["seed"], p["episode_start"], p["instruction_seed_limit"])]
+        else:  # One item per task, whose episodes follow from the payload and their index.
+            fixed = sorted((key, value) for key, value in p.items() if key != "episodes")
+            rows = [(task, tuple(fixed), index) for index in range(p["episodes"])]
+        assert len(rows) == item.expected_results
+        found += rows
+    return found
+
+
+# benchmark, suite, two tasks out of suite order, episodes per task, a count that is refused and why
+SUBSETS = [
+    ("libero", "libero_10", ("7", "2"), 10, 51, "every task has 50"),
+    ("libero_plus", "libero_goal", ("2590", "0"), 1, 2, "every task has 1"),
+    ("libero_pro", "libero_goal_task", ("9", "0"), 5, 51, "every task has 50"),
+    ("calvin", "task_D_D", None, 10, 1001, "task_D_D has 1000"),
+    ("maniskill", "tabletop_state_v1", None, 10, 15, "a multiple of 10"),
+    ("metaworld", "mt50", ("window-open-v3", "assembly-v3"), 10, 51, "every task has 50"),
+    ("rlbench", "peract_18", ("turn_tap", "open_drawer"), 3, 26, "every task has 25"),
+    ("robocasa", "tabletop", ("PosttrainTrayToPot", "PosttrainPlateToBowl"), 5, 51, "every task has 50"),
+    ("robocasa365", "target50", None, 10, 7, "a multiple of 5"),
+    ("robodojo", "arx_x5", ("stack_bowls", "align_blocks"), 25, 26, "arrange_largest_number has 25"),
+    ("roboinf", "test", ("place_bottle", "turn_switch"), 7, 102, "turn_switch has 101, open_laptop has 160"),
+    ("robomimic", "ph_low_dim", ("square", "can"), 10, 51, "every task has 50"),
+    ("robotwin", "demo_clean", ("open_laptop", "click_bell"), 10, 101, "every task has 100"),
+    ("simpler_env", "google_robot_visual_matching", None, 2, 0, "must be positive"),
+]
+
+
+@pytest.mark.parametrize("benchmark, suite, tasks, episodes, refused, reason", SUBSETS)
+def test_a_reduced_run_takes_the_full_evaluations_first_episodes(
+    runtime, benchmark, suite, tasks, episodes, refused, reason,
+):
+    factory, manifest = benchmark_factory(BenchmarkName(benchmark)), runtime.load(benchmark)
+    full_adapter = runtime.create(benchmark, suite)
+    full = _episodes(benchmark, full_adapter)
+    names = list(factory.selection(runtime.request(benchmark, suite), manifest).full)
+    assert set(names) == {row[0] for row in full}
+    tasks = tasks or (names[-1], names[0])
+    selections = [(None, episodes)]
+    if benchmark != "calvin":
+        selections += [(tasks, None), (tasks, episodes), (tuple(names), None)]
+    for chosen, count in selections:
+        request = runtime.request(benchmark, suite, tasks=chosen, episodes=count)
+        adapter = factory.create(request, manifest)
+        rank: dict = {}
+        expected = []
+        for row in full:
+            # SimplerEnv counts the episodes of each variant, every other benchmark those of each task.
+            key = row[:2] if benchmark == "simpler_env" else row[0]
+            rank[key] = rank.get(key, -1) + 1
+            if (chosen is None or row[0] in chosen) and (count is None or rank[key] < count):
+                expected.append(row)
+        actual = _episodes(benchmark, adapter)
+        if benchmark == "rlbench":  # Its full evaluation is one item in the native evaluator's order.
+            actual, expected = sorted(actual), sorted(expected)
+        assert actual == expected and actual
+        described = factory.selection(request, manifest).describe()
+        assert described["episodes"] == len(actual) and described["full_episodes"] == len(full)
+        assert described["partial"] == (len(actual) != len(full))
+        # A run is formal only when it is complete, and no task is listed that did not run.
+        metadata = adapter.metadata()
+        for flag in ("formal", "full_profile", "full_suite", "complete_named_suite", "formal_selection"):
+            assert not (metadata.get(flag) and described["partial"])
+        if benchmark not in ("calvin", "maniskill", "metaworld", "roboinf", "rlbench"):
+            rows = adapter.aggregate([])["tasks"]
+            assert {str(row.get("task", row.get("task_id"))) for row in rows} == {row[0] for row in actual}
+        assert set(described) >= {"partial", "episodes", "full_episodes"}
+        assert ("tasks" in described) == (described["partial"] and {*names} != {row[0] for row in actual})
+    if benchmark == "calvin":
+        with pytest.raises(ValueError, match="calvin does not take --tasks"):
+            runtime.create(benchmark, suite, tasks=("task_D_D",))
+    else:
+        quick = _episodes(benchmark, runtime.create(benchmark, suite, tasks=tasks, quick_test=True))
+        assert {row[0] for row in quick} == {next(name for name in names if name in tasks)}
+        if benchmark != "robotwin":  # Its quick test draws instructions without the protocol, as before.
+            assert set(quick) <= set(full)
+        # Autotune probes the same episodes whatever is selected.
+        probes = [factory.create_probe(runtime.request(benchmark, suite, tasks=value), manifest, 2)
+                  for value in (None, tasks)]
+        assert _items(probes[0]) == _items(probes[1])
+    with pytest.raises(ValueError, match=reason):
+        runtime.create(benchmark, suite, episodes=refused)
+
+
+def test_simpler_env_still_clamps_to_each_variant(runtime):
+    request = runtime.request("simpler_env", "widowx_visual_matching", episodes=10_000)
+    factory, manifest = benchmark_factory(BenchmarkName.SIMPLER_ENV), runtime.load("simpler_env")
+    assert not factory.selection(request, manifest).partial
+    assert _items(factory.create(request, manifest)) == _items(
+        runtime.create("simpler_env", "widowx_visual_matching"))
+
+
+def test_libero_plus_refuses_more_episodes_than_a_variant_has_states(runtime, monkeypatch):
+    """Upstream gives ``_add_`` and ``_level`` variants one state; a second episode breaks the Worker."""
+
+    monkeypatch.setitem(sys.modules, "imageio", SimpleNamespace())
+    from roboscope_kit.runtime.benchmarks.libero import worker
+
+    env = SimpleNamespace(reset=lambda: None, set_init_state=lambda state: {})
+    states = np.zeros(90).reshape(1, -1)
+    task = SimpleNamespace(task_id=0, task_description="", env=env, initial_states=states)
+    policy = SimpleNamespace(reset=lambda context: None, end_episode=lambda: None)
+    with pytest.raises(IndexError):
+        worker.run_episode(task, policy, 1, max_steps=1, settle_steps=0, save_frames=False)
+    with pytest.raises(ValueError, match="libero_plus --episodes 2 exceeds the full evaluation"):
+        runtime.create("libero_plus", "libero_goal", episodes=2)
+
+
+@pytest.mark.parametrize("benchmark", BENCHMARKS)
+def test_a_quick_test_needs_no_episode_default_or_suite_protocol(runtime, benchmark):
+    manifest = runtime.load(benchmark)
+    suite = manifest.supported_suites[BenchmarkName(benchmark)][0]
+    manifest.defaults["episodes"] = None
+    if benchmark == "robotwin":
+        tasks = manifest.benchmark_protocols[BenchmarkName.ROBOTWIN]["tasks"]
+        manifest.benchmark_protocols[BenchmarkName.ROBOTWIN] = {"tasks": tasks}
+    adapter = benchmark_factory(BenchmarkName(benchmark)).create(
+        runtime.request(benchmark, suite, quick_test=True), manifest)
+    assert _items(adapter) == _items(runtime.create(benchmark, suite, quick_test=True))
+
+
 @pytest.mark.parametrize("tasks, episodes, problems", [
     (None, 101, ["robotwin --episodes 101 exceeds the full evaluation: every task has 100"]),
     (("click_bel", "open_laptop", "open_laptop"), 0, [
@@ -268,3 +419,119 @@ def test_wrong_tasks_and_episodes_are_refused_before_the_policy_loads(
     assert code == 1
     assert {path.name for path in (tmp_path / "run").iterdir()} == {"errors.jsonl"}
     assert "benchmark failed: " in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Shards and autotune
+
+
+def _shards(runtime, root, *, selected, **options) -> list[Path]:
+    """Two finished shards of a RoboCasa GR-1 run, as the runtime leaves them."""
+
+    from roboscope_kit.runtime.benchmark.orchestrator import aggregate_standard_results
+    from roboscope_kit.runtime.benchmark.queue import WorkQueue, item_filename
+    from roboscope_kit.runtime.benchmark.schema import EvaluationRecord, WorkResult
+    from roboscope_kit.runtime.benchmark.sharding import plan_shard, shard_build
+
+    factory, manifest = benchmark_factory(BenchmarkName.ROBOCASA), runtime.load("robocasa")
+    request = runtime.request("robocasa", "tabletop", **options)
+    adapter = factory.create(request, manifest)
+    directories = []
+    for index in range(2):
+        items, meta = plan_shard(adapter.work_items(), index, 2, 500, build=shard_build(manifest))
+        directory = root / f"shard-{index}"
+        completed = WorkQueue(directory / "queue").completed_dir
+        completed.mkdir(parents=True)
+        results = []
+        for item in items:
+            records = tuple(
+                EvaluationRecord(record_id=f"{item.item_id}-{number}", success=True, steps=1, elapsed_s=1.0)
+                for number in range(item.expected_results))
+            results.append(WorkResult(item.item_id, item.group_id, 0, records, {"task_name": item.group_id}))
+            (completed / item_filename(item)).write_text(json.dumps(results[-1].to_dict()))
+        total = sum(item.expected_results for item in items)
+        (directory / "manifest.json").write_text(json.dumps({
+            "benchmark": adapter.metadata(), "items": [item.to_dict() for item in items],
+            "total_records": total, "shard": meta}))
+        (directory / "result.json").write_text(json.dumps({
+            "benchmark": adapter.metadata(), "shard": meta, "official_result": adapter.aggregate(results),
+            "result": aggregate_standard_results(results, total),
+            **({"selection": factory.selection(request, manifest).describe()} if selected else {})}))
+        directories.append(directory)
+    return directories
+
+
+def test_merging_shards_needs_the_shards_selection(runtime, tmp_path):
+    from roboscope_kit.runtime.benchmark.shard_merge import merge_shards
+    from roboscope_kit.runtime.benchmark.shard_reduce import merge_shard_results
+
+    a, b = "PosttrainTrayToPot", "PosttrainPlateToBowl"
+    c, d = "PosttrainTrayToPlate", "PosttrainPlateToPan"
+
+    def merge(directories, tasks=None, episodes=None):
+        return merge_shards(
+            benchmark=BenchmarkName.ROBOCASA, suite="tabletop", episodes=episodes, shard_dirs=directories,
+            manifest_path=REPOSITORY / "benchmarks/robocasa/benchmark-manifest.json", tasks=tasks)
+
+    def reduce(*directories):
+        return merge_shard_results([json.loads((item / "result.json").read_text()) for item in directories])
+
+    chosen = _shards(runtime, tmp_path / "chosen", selected=True, tasks=(a, b), episodes=5)
+    for merged in (merge(chosen, (b, a), 5), reduce(*chosen)):
+        assert merged["selection"] == {"partial": True, "episodes": 10, "full_episodes": 1200,
+                                       "tasks": [b, a], "full_tasks": 24, "episodes_per_task": 5}
+        assert [row["task"] for row in merged["official_result"]["tasks"]] == [b, a]
+    for tasks, episodes in ((None, 5), ((a, b), None), ((a, b), 6), ((a, c), 5)):
+        with pytest.raises(ValueError):
+            merge(chosen, tasks, episodes)
+    # RoboCasa's metadata counts the tasks without naming them, so only the selection tells these apart.
+    other = _shards(runtime, tmp_path / "other", selected=True, tasks=(c, d), episodes=5)
+    with pytest.raises(ValueError, match="different tasks or episode counts"):
+        reduce(chosen[0], other[1])
+    fewer = _shards(runtime, tmp_path / "fewer", selected=True, tasks=(a, b), episodes=4)
+    with pytest.raises(ValueError):
+        reduce(chosen[0], fewer[1])
+    unmarked = _shards(runtime, tmp_path / "unmarked", selected=False, tasks=(a, b), episodes=5)
+    with pytest.raises(ValueError, match="other --tasks or --episodes"):
+        merge(unmarked, (a, b), 5)
+    full = _shards(runtime, tmp_path / "full", selected=True)
+    complete = {"partial": False, "episodes": 1200, "full_episodes": 1200}
+    assert merge(full)["selection"] == reduce(*full)["selection"] == complete
+
+
+def test_autotune_says_when_it_uses_the_full_evaluations_k_and_g(runtime, monkeypatch, capsys):
+    from roboscope_kit.runtime.benchmark import cli, processes
+
+    adapter = SimpleNamespace(execution_contract=lambda: SimpleNamespace(to_dict=dict))
+    monkeypatch.setattr(cli, "_build_inference", lambda *a, **k: adapter)
+    monkeypatch.setattr(processes, "InferencePool",
+                        lambda **k: SimpleNamespace(contexts=[], stop=lambda: None, scale=lambda count: None))
+    monkeypatch.setattr(cli, "_run_with_pool", lambda **k: {"k": k["concurrency"], "g": k["replicas"]})
+    monkeypatch.setattr(cli, "detect_gpu_memory_bytes", lambda devices: None)
+
+    def run(cached):
+        cache = SimpleNamespace(reusable_selection=lambda: cached, has_sized_entries=False, task_seconds={})
+        return cli._autotuned_run(
+            None, runtime.request("robotwin", "demo_clean"), runtime.load("robotwin"), None, None, ("0",),
+            runtime.tmp / "run", lambda *a, **k: None, run_cache=cache)
+
+    own = {"k": 4, "g": 2, "mode": "dynamic-probe"}
+    assert run(own) == ({"k": 4, "g": 2}, {**own, "mode": "cached", "searched_mode": "dynamic-probe"})
+    assert capsys.readouterr().err == ""
+    output, selected = run({**own, "full_evaluation": "/cache/full.json"})
+    assert output == {"k": 4, "g": 2}
+    assert selected == {**own, "mode": "cached-full-evaluation", "searched_mode": "dynamic-probe",
+                        "full_evaluation": "/cache/full.json"}
+    notice = "autotune: using K=4, g=2 of this host's full evaluation (/cache/full.json)\n"
+    assert capsys.readouterr().err == notice
+
+
+def test_the_request_check_lets_defects_through(runtime, monkeypatch):
+    from roboscope_kit.runtime.benchmark import cli
+
+    argv = ["--benchmark", "robotwin", "--suite", "demo_clean", "--output-dir", "o", "--benchmark-manifest",
+            str(REPOSITORY / "benchmarks/robotwin/benchmark-manifest.json")]
+    assert cli.check_request(argv) == "--checkpoint-source is required for benchmark evaluation"
+    monkeypatch.setattr(cli, "_check_evaluation", lambda *a: {}["defect"])
+    with pytest.raises(KeyError):
+        cli.check_request(argv)

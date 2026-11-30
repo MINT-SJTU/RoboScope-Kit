@@ -39,7 +39,7 @@ class RoboTwinBenchmarkFactory:
             request,
             manifest,
             selection.tasks,
-            next(iter(selection.counts.values())),
+            selection.episodes,
             protocol_run=not request.quick_test,
         )
         if not request.quick_test:
@@ -53,9 +53,13 @@ class RoboTwinBenchmarkFactory:
         self.validate_suite(request.suite)
         tasks = self._tasks(manifest)
         protocol = manifest.benchmark_protocols[BenchmarkName.ROBOTWIN]
+        default = manifest.defaults.get("episodes", 1)
+        if request.quick_test:  # A quick test needs neither a complete protocol nor an episode default.
+            suite_protocol = (protocol.get("suites") or {}).get(request.suite) or {}
+            formal = int(suite_protocol.get("episodes_per_task") or default or 1)
+            return select(request, dict.fromkeys(tasks, formal))
         formal = int(protocol_suite(protocol, request.suite)["episodes_per_task"])
-        default = int(manifest.defaults.get("episodes", 1))
-        if not request.quick_test and request.episodes is None and not 1 <= default <= formal:
+        if request.episodes is None and not 1 <= int(default) <= formal:
             raise ValueError(f"RoboTwin manifest episodes must be in [1, {formal}]")
         return select(request, dict.fromkeys(tasks, formal), default=default)
 

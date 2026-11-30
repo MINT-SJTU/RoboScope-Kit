@@ -51,7 +51,7 @@ variant names, their arguments, and the episode counts are frozen in
 invocation the official scripts make against them (section 8).
 
 A formal run evaluates every episode of one suite. `--quick-test` runs the first episode of the suite's first
-variant; `--episodes N` takes at most `N` episodes from every variant, and any run short of the full matrix is
+variant; `--episodes N` takes at most `N` episodes from every variant, `--tasks` selects tasks, and any run short of the full matrix is
 reported with `formal: false`. `official_result.formal` is true only when the result holds a record for every
 episode of the full matrix: one `--shard-index` shard of a full run reports `formal: false` and `partial: true`,
 and only the merge of the complete shard set (`roboscope merge`) is formal. `benchmark.formal_selection` records

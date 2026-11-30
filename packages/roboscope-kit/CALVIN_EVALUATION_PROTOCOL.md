@@ -65,6 +65,9 @@ roboscope eval calvin task_ABC_D \
     --output-dir /runs/calvin-task_ABC_D
 ```
 
+`--episodes N` evaluates the first `N` of the 1,000 sequences. `--tasks` does not apply, because every sequence
+chains five tasks.
+
 `roboscope check` with the same manifest checks that every runtime path exists. Results, progress, and logs
 are written under `--output-dir`.
 

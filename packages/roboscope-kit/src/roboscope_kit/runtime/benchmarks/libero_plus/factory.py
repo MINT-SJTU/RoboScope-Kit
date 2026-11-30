@@ -15,6 +15,7 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import LiberoPlusBenchmarkAdapter, LiberoPlusRuntimeConfig
 
@@ -43,8 +44,24 @@ class LiberoPlusBenchmarkFactory:
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> LiberoPlusBenchmarkAdapter:
-        task_ids = (0,) if request.quick_test else None
-        return self._create(request, manifest, task_ids=task_ids, episodes=self._episodes(request, manifest))
+        selection = self.selection(request, manifest)
+        task_ids = None
+        if request.quick_test or request.tasks is not None:
+            task_ids = tuple(int(task) for task in selection.tasks)
+        return self._create(request, manifest, task_ids=task_ids, episodes=selection.episodes)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        # Task names exist only in the simulator environment, so tasks are selected by id.
+        # Some variants ship a single initial state, so one episode per variant is the full evaluation.
+        count = LIBERO_PLUS_TASK_COUNTS[request.suite]
+        return select(
+            request,
+            {str(task_id): 1 for task_id in range(count)},
+            default=manifest.defaults.get("episodes", 1),
+            available=f"0 to {count - 1}",
+            inexact="an episode's start depends on the episodes its simulator ran before",
+        )
 
     def create_probe(
         self,
@@ -114,16 +131,6 @@ class LiberoPlusBenchmarkFactory:
     @staticmethod
     def _runtime(manifest: BenchmarkManifest) -> dict[str, Path]:
         return {name: manifest.runtime_path(name) for name in ("python", "benchmark_root", "config_path")}
-
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", 1))
-        if value < 1:
-            raise ValueError("LIBERO+ episodes must be positive")
-        return value
-
 
 
 __all__ = ["LiberoPlusBenchmarkFactory"]

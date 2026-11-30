@@ -277,7 +277,7 @@ def check_request(argv: list[str]) -> str | None:
         benchmark = BenchmarkName(args.benchmark)
         manifest = _load_manifest(args)
         _check_evaluation(args, benchmark, manifest, benchmark_factory(benchmark))
-    except Exception as exc:
+    except (ValueError, OSError, RuntimeError) as exc:  # Anything else is a defect, not a refusal.
         return " ".join(str(exc).splitlines())
     return None
 
@@ -366,10 +366,6 @@ def _check_evaluation(
     evaluation_config = _resolve_evaluation_config(benchmark, policy)
     benchmark_spec = _build_benchmark_spec(benchmark, args.suite, evaluation_config)
     request = _run_request(args, benchmark, args.checkpoint_source)
-    if not hasattr(factory, "selection"):  # TODO(selection): every other benchmark
-        if args.tasks is not None:
-            raise ValueError("not implemented")
-        return policy, benchmark_spec, evaluation_config, Selection({}, {})
     return policy, benchmark_spec, evaluation_config, factory.selection(request, manifest)
 
 

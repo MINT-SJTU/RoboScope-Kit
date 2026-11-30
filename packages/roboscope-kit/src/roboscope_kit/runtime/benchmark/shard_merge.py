@@ -166,7 +166,7 @@ def merge_shards(
     ]
     _validate_shard_metadata(shards, adapter.metadata(), manifest)
     for shard_dir, _, document in shards:
-        if document.get("selection", selection) != selection:
+        if document.get("selection") != selection and (selection["partial"] or "selection" in document):
             raise ValueError(f"{shard_dir}: the shard ran other --tasks or --episodes than this merge")
     results_by_shard = _collect_results(shards, full_by_id)
     all_results = [result for shard_results in results_by_shard for result in shard_results]
