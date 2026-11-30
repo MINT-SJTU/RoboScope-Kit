@@ -220,5 +220,4 @@ columns are QwenOFT's per-task results in StarVLA's
 Per RoboDojo's `summarize_result.py` Generalization protocol, `stack_bowls` pools 25 base (`arx_x5`) and 25
 randomized (`arx_x5_randomized`) layouts for the 50-episode figure; the per-split breakdown is `stack_bowls`
 (`arx_x5`): `28.00%` (`7/25`), mean score `33.40`, `33.3 min`, and `stack_bowls_random` (`arx_x5_randomized`):
-`0.00%` (`0/25`), mean score `0.00`, `41.2 min` (which also matches narrowing `robodojo/demo.yaml` `suites`
-to `[arx_x5]`).
+`0.00%` (`0/25`), mean score `0.00`, `41.2 min`.

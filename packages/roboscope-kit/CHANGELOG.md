@@ -2,7 +2,7 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
-## 0.9.0b3 - 2026-11-30
+## 0.9.0b2 - 2026-11-30
 
 - Narrow `examples/starvla/robodojo/demo.yaml` `suites` to `[arx_x5]` (matching the released checkpoint's
   evaluated suite), remove `RoboCasa365` from the top-level README StarVLA table while keeping the
