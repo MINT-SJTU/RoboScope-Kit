@@ -5,7 +5,13 @@
   "supported_suites": {"roboinf": ["test", "test_random"]},
   "runtime": {"python": "sim-env/bin/python", "source": "RoboInF", "launcher": "sim_case.py",
               "data": "data", "robotwin": "RoboTwin"},
-  "defaults": {"episodes": null, "ready_timeout_s": 300},
+  "defaults": {
+    "episodes": null,
+    "autotune_candidate_timeout_s": 1800,
+    "autotune_total_budget_s": 1800,
+    "autotune_replica_memory_backoff": true,
+    "ready_timeout_s": 300
+  },
   "benchmark_protocols": {"roboinf": {
     "domains": ["test", "test_random"], "cases_per_domain": 861, "base_scenes": 115,
     "task_budgets": {"open_laptop": 700, "place_bottle": 400, "place_fan": 400,

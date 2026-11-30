@@ -20,6 +20,15 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   reduced by `--tasks` or `--episodes` says so. Such a run reuses the `K`/`g` of this host's full evaluation.
 - Shards merge only when their tasks and episode counts are equal.
 
+## 0.10.0b4 - 2026-11-30
+
+- Load the RoboInF GR00T checkpoint in the Kit-managed Policy replica by default, with one
+  observation per forward and per-episode random streams. External clients remain explicit.
+- Cap RoboInF Worker-side CPU thread pools at one and label predictions from the Policy's optional
+  `policy_name` capability instead of requiring a benchmark environment variable.
+- Configure RoboInF autotune defaults (`autotune_candidate_timeout_s`, `autotune_total_budget_s`,
+  and `autotune_replica_memory_backoff`) and size autotune probes using `probe_items_per_worker`.
+
 ## 0.10.0b3 - 2026-11-30
 
 - Consolidate all local RoboScope Kit files under `~/.roboscope` (or `$ROBOSCOPE_HOME` when set), with

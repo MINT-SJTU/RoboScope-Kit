@@ -51,8 +51,7 @@ def runtime(tmp_path, monkeypatch):
         return {"generation_digest": generation_dir.name}
 
     monkeypatch.setattr(robotwin, "validate_seed_cache_generation", validate)
-    for name, value in (("ROBOSCOPE_ROBOINF_METHOD", "m"),
-                        ("VK_ICD_FILENAMES", "/nvidia_icd.json"), ("PYTHONPATH", "/inherited"),
+    for name, value in (("VK_ICD_FILENAMES", "/nvidia_icd.json"), ("PYTHONPATH", "/inherited"),
                         ("LD_LIBRARY_PATH", "/lib")):
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("ROBOSCOPE_ROBOMIMIC_MODEL_CACHE", raising=False)
@@ -88,7 +87,7 @@ def _items(adapter) -> dict[str, dict]:
 
 # ---------------------------------------------------------------------------------------------------------
 # Without --tasks and --episodes: SHA-256 of every suite's work items, metadata and Worker command, for the
-# full run, the quick test and two autotune probes, recorded from commit dc8a917 (RoboInF: c56d8ab,
+# full run, the quick test and two autotune probes, recorded from commit dc8a917 (RoboInF: 8b6304ac,
 # toy: 9c2fdcd8).
 
 UNCHANGED = {
@@ -98,7 +97,7 @@ UNCHANGED = {
     "robocasa": "211a5e30d7d843713eec12fa9121ef2adbd126787c0cd07671b9307c545c11c5",
     "robocasa365": "f9b6f2f535fb13cc0603009dddbfb613264faef9d127ecae73d137e1208d80f4",
     "robotwin": "f238a1c9175b0ce84ac9b7edb927aaed3e8a44dc6266846e97e43a74dfd96133",
-    "roboinf": "519b362f828bceeb9517b40a2d347d9ca2eb7b156112d7f966df2af423e44eff",
+    "roboinf": "453a021a533a4f51ba41aab63ce0b1d17d64f46e39b94934c8167b8c316ce5ae",
     "calvin": "deeec8a5cebdb04cd724219f178d5e3a4d3dd688f544fde99eb53237ddebbb74",
     "metaworld": "da14cea45374ad10c070866d09454975658bb3b33bf9f28a1128f9ae14b19b61",
     "robodojo": "c879104ac14cc5f61b3801f56644736ed30a24d9d51e136a8a4132dd6c1d2e98",
@@ -119,7 +118,7 @@ def test_default_workload_is_unchanged(runtime, benchmark):
         replica_socket=runtime.tmp / "s.sock", queue_dir=runtime.tmp / "q", state_dir=runtime.tmp / "state",
         output_dir=runtime.tmp / "out", execution_contract=SimpleNamespace(
             action_representation=action, image_sizes={}, step_observation_updates=False,
-            observation_stride=1))
+            observation_stride=1, policy_name=None))
     for suite in runtime.load(benchmark).supported_suites[BenchmarkName(benchmark)]:
         factory, manifest = benchmark_factory(BenchmarkName(benchmark)), runtime.load(benchmark)
         request = runtime.request(benchmark, suite)
