@@ -164,25 +164,27 @@ if [ -n "$installed" ]; then
   pip_install "$requirement"
   echo "$env/bin/roboscope"; exit 0
 fi
-rm -rf -- "$env"; mkdir -p -- "$(dirname -- "$env")" || fail "cannot write to $(dirname -- "$env")"
-python=
-for name in python3.15 python3.14 python3.13 python3.12 python3.11 python3 python; do
-  if found=$(command -v "$name") &&
-      "$found" -c 'import ensurepip, sys, venv; sys.exit(sys.version_info < (3, 11))' > /dev/null 2>&1; then
-    python=$found; break
+make_env() {
+  rm -rf -- "$env"; mkdir -p -- "$(dirname -- "$env")" || fail "cannot write to $(dirname -- "$env")"
+  for name in python3.15 python3.14 python3.13 python3.12 python3.11 python3 python; do
+    if found=$(command -v "$name") &&
+        "$found" -c 'import ensurepip, sys, venv; sys.exit(sys.version_info < (3, 11))' > /dev/null 2>&1; then
+      "$found" -m venv "$env" >&2 || fail "$found -m venv failed"
+      return
+    fi
+  done
+  conda=$(command -v conda || command -v micromamba || true)
+  if command -v uv > /dev/null 2>&1; then
+    uv venv --no-project --seed --python 3.11 "$env" >&2 || fail "uv venv failed"
+  elif [ -n "$conda" ]; then
+    "$conda" create --yes --quiet -c conda-forge --prefix "$env" python=3.11 pip >&2 ||
+      fail "conda create failed"
+  else
+    fail "no Python 3.11 or newer with venv, uv, conda or micromamba to install roboscope-kit with"
   fi
-done
-conda=$(command -v conda || command -v micromamba || true)
-if [ -n "$python" ]; then
-  "$python" -m venv "$env" >&2 || fail "$python -m venv failed"
-elif command -v uv > /dev/null 2>&1; then
-  uv venv --no-project --seed --python 3.11 "$env" >&2 || fail "uv venv failed"
-elif [ -n "$conda" ]; then
-  "$conda" create --yes --quiet -c conda-forge --prefix "$env" python=3.11 pip >&2 ||
-    fail "conda create failed"
-else
-  fail "no Python 3.11 or newer with venv, uv, conda or micromamba to install roboscope-kit with"
-fi
+}
+# An environment left by an installation that failed later, for example for its package index, is used again.
+"$env/bin/python" -m pip --version > /dev/null 2>&1 || make_env
 pip_install "$requirement"
 : > "$env/.installed"
 echo "$env/bin/roboscope"

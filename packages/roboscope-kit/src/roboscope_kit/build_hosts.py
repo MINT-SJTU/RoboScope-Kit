@@ -34,8 +34,6 @@ BUILDS_DIR = "builds"
 REPORT_SECONDS = 60.0
 FAILURE_LINES = 5
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-# Names the attempt in the build's environment, so a PID reused after a reboot is not taken for the build.
-ATTEMPT_VARIABLE = "ROBOSCOPE_BUILD_ATTEMPT"
 DONE_STATES = frozenset({"built", "already built"})
 
 # Runs the build in a session of its own and stops all of it on SIGTERM. SSH commands get a shorter PATH than
@@ -72,7 +70,6 @@ name=attempt-$last
 pid=$(cat "$name.pid")
 running() {
   kill -0 "$pid" 2> /dev/null || return 1
-  [ -r "/proc/$pid/environ" ] || return 0
   tr '\0' '\n' < "/proc/$pid/environ" | grep -Fqx "$2=$1/$name"
 }
 if [ ! -s "$name.exit" ]; then
@@ -126,7 +123,7 @@ def make_builds(args: argparse.Namespace) -> list[dict[str, Any]]:
 def read_status(build: dict[str, Any]) -> dict[str, Any]:
     """The latest attempt on the build's host: its number, exit status, liveness and last output line."""
 
-    script = hosts._command_text(("sh", "-c", STATUS_SCRIPT, "status", build["dir"], ATTEMPT_VARIABLE))
+    script = hosts._command_text(("sh", "-c", STATUS_SCRIPT, "status", build["dir"], hosts.ATTEMPT_VARIABLE))
     lines = hosts.Host(build["destination"]).check(script).splitlines()
     values = dict(line.split("=", 1) for line in lines if "=" in line)
     return {
@@ -183,7 +180,7 @@ def prepare(build: dict[str, Any]) -> dict[str, Any]:
 def start(build: dict[str, Any]) -> dict[str, Any]:
     name = f"attempt-{build['attempt'] + 1}"
     command = [
-        "env", *build["env"], f"{ATTEMPT_VARIABLE}={build['dir']}/{name}",
+        "env", *build["env"],
         # The build starts in its state directory, so it takes the absolute directory the dry run resolved.
         "sh", "-c", SUPERVISOR, "roboscope-build", *build["command"], build["install_dir"],
     ]
@@ -281,10 +278,8 @@ def stop(builds: Sequence[dict[str, Any]]) -> None:
 
     def one(build: dict[str, Any]) -> None:
         with suppress(hosts.HostError):
-            hosts.Host(build["destination"]).run(
-                f"cd {hosts._q(build['dir'])} && [ ! -e attempt-{build['attempt']}.exit ] && "
-                f"kill -TERM \"$(cat attempt-{build['attempt']}.pid)\""
-            )
+            name = f"attempt-{build['attempt']}"
+            hosts.Host(build["destination"]).run(hosts.stop_script(build["dir"], name))
 
     in_parallel(one, running(builds))
     deadline = time.monotonic() + hosts.STOP_GRACE_SECONDS

@@ -301,7 +301,8 @@ def bin_dir(lab, monkeypatch):
         case "$1 $2" in
           "-m venv") mkdir -p "$3/bin"; cat "$0" > "$3/bin/python"; cat "$0" > "$3/bin/roboscope"
                      /bin/chmod +x "$3/bin/python" "$3/bin/roboscope";;
-          "-m pip") [ ! -e "$HOME/no-index" ] || { echo "No matching distribution found" >&2; exit 1; };;
+          "-m pip") [ "$3" = --version ] && exit 0
+                    [ ! -e "$HOME/no-index" ] || { echo "No matching distribution found" >&2; exit 1; };;
         esac
         """))
     (directory / "python3").chmod(0o755)
@@ -327,6 +328,7 @@ def test_install_failure_shows_the_output_and_is_retried(lab, bin_dir):
         hosts.install_kit("a", None, None)
     (lab / "hosts" / "a" / "no-index").unlink()
     assert hosts.install_kit("a", None, None)[0].endswith("/bin/roboscope")
+    assert (lab / "hosts" / "a" / "calls").read_text().count("-m venv") == 1  # its environment is used again
 
 
 def test_wheel_is_copied_and_replaces_the_installed_kit(lab, bin_dir, tmp_path):
