@@ -69,8 +69,7 @@ An evaluation takes:
 
   The Policy starts in the directory you run `roboscope` in. `roboscope` splits the command like a shell but
   starts it without one, so pipes, `;` and `source` do not work in it. When the Policy's Python cannot import
-  `roboscope_kit`, this installation's copy is put on its `PYTHONPATH`. MetaWorld renders its default camera
-  unless `--cameras FILE` declares others.
+  `roboscope_kit`, this installation's copy is put on its `PYTHONPATH`.
 
 - the **benchmark manifest** (`--benchmark-manifest`, a `benchmark-manifest.json`), which lists the
   benchmark's suites and protocol, points `runtime` at the benchmark's Python environment, simulator source,

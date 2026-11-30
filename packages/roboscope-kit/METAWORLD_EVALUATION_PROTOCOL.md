@@ -91,8 +91,11 @@ belongs inside the user policy.
 
 ### Camera configuration
 
-The evaluation configuration has one JSON shape, shared by the file `--cameras` names and the resolved
-`<output-dir>/evaluation-config.json` the runtime writes for the workers:
+`roboscope eval` renders one camera: `images.primary`, the default below. Crop and resize its image in the
+Policy, as the StarVLA Policy does, or ask for another native size with `image_sizes`.
+
+The evaluation configuration has one JSON shape, shared by `benchmark_config.metaworld` (section 8) and the
+resolved `<output-dir>/evaluation-config.json` the runtime writes for the workers:
 
 ```json
 {"cameras": [{"feature": "images.primary", "camera_name": "corner2", "render_width": 480,
@@ -224,19 +227,34 @@ score and must not shrink the denominator.
 
 ## 8. Configuration declaration and precedence
 
-`--cameras FILE` declares the cameras; without it, the default camera is used. The file holds the JSON object
-of section 3, and it is read without importing the Policy or loading a model. To evaluate the same Policy with
-another camera setup, pass another file.
+`roboscope eval` uses the default camera. The deprecated `python -m roboscope_kit.runtime.benchmark` reads the
+Policy from a `--policy-config` file with `schema_version: 2`, which can declare other cameras:
+
+```json
+{
+  "schema_version": 2,
+  "command": ["/opt/user/bin/python", "/workspace/user_policy.py"],
+  "cwd": "/workspace",
+  "benchmark_config": {"metaworld": {"cameras": [ /* see section 3 */ ]}}
+}
+```
+
+`benchmark_config` is optional and is read from the contract file without importing the Policy or loading
+a model. The final evaluation configuration is resolved once: the Policy contract's
+`benchmark_config.metaworld` declaration when present, otherwise the default camera. To evaluate the same
+Policy with another camera setup, use a second contract file with a different declaration.
 
 The camera list replaces the default as a whole; it is never merged by index. Every configured camera then
-has its missing fields filled from the default camera and is validated. The object must contain a non-empty
+has its missing fields filled from the default camera and is validated. A contract that omits the
+declaration (or sets it to `null`) uses the default camera; a provided object must contain a non-empty
 `cameras` list.
 The runtime writes the resolved configuration to `<output-dir>/evaluation-config.json` and passes that file
 to every worker; every worker and the Policy `load` session consume that same resolved object, and the
 effective configuration is recorded as `evaluation_config` in the result metadata. A shard merge reads
 each shard's `evaluation-config.json` and requires all of them to match.
 
-Workers never re-resolve the configuration.
+Workers never re-resolve the configuration from the Policy contract. The contract's `schema_version` `2` is
+distinct from the benchmark protocol version `metaworld-v1`.
 
 ## 9. Validation sequence
 

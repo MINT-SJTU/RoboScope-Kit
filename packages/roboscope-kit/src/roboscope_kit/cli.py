@@ -237,16 +237,10 @@ def policy_configs_dir() -> Path:
     return Path(base) / "roboscope-kit" / "policy-configs"
 
 
-def policy_config_text(
-    command: Sequence[str], cwd: Path, benchmark_config: dict[str, Any] | None = None,
-) -> str:
+def policy_config_text(command: Sequence[str], cwd: Path) -> str:
     """The canonical JSON the runtime takes the Policy as: equal Policies give equal text."""
 
-    value: dict[str, Any] = {
-        "schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd),
-    }
-    if benchmark_config is not None:
-        value["benchmark_config"] = benchmark_config
+    value = {"schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd)}
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
@@ -307,12 +301,11 @@ def _is_python(program: str) -> bool:
 
 def policy_from_args(
     args: argparse.Namespace,
-    benchmark: BenchmarkName,
     *,
     imports_kit: Callable[[str, Sequence[str]], bool] = python_imports_kit,
     kit_root: Callable[[], Path] | None = None,
 ) -> Path:
-    """The file the runtime takes the Policy from, written from ``--policy`` and ``--cameras``."""
+    """The file the runtime takes the Policy from, written from ``--policy``."""
 
     assignments, command = split_policy(args.policy)
     if _is_python(command[0]) and not imports_kit(command[0], assignments):
@@ -329,28 +322,12 @@ def policy_from_args(
         assignments = [f"PYTHONPATH={path}", *others]
     if assignments:
         command = ["/usr/bin/env", *assignments, *command]
-    benchmark_config = benchmark_config_from(args, benchmark)
-    path = write_policy_config(policy_config_text(command, Path.cwd(), benchmark_config))
+    path = write_policy_config(policy_config_text(command, Path.cwd()))
     try:
         load_policy_runtime_config(path)
     except ValueError as exc:
         raise UsageError(f"--policy: {exc}") from exc
     return path
-
-
-def benchmark_config_from(args: argparse.Namespace, benchmark: BenchmarkName) -> dict[str, Any] | None:
-    if args.cameras is None:
-        return None
-    if benchmark is not BenchmarkName.METAWORLD:
-        raise UsageError("--cameras is for metaworld")
-    from roboscope_kit.runtime.benchmarks.metaworld.config import resolve_evaluation_config
-
-    try:
-        value = json.loads(_absolute(args.cameras).read_text(encoding="utf-8"))
-        resolve_evaluation_config(value)
-    except (OSError, ValueError) as exc:
-        raise UsageError(f"--cameras {args.cameras}: {exc}") from exc
-    return {benchmark.value: value}
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -403,7 +380,7 @@ class Invocation:
 def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
-    policy = policy_from_args(args, benchmark)
+    policy = policy_from_args(args)
     manifest = resolve_manifest(benchmark, args.benchmark_manifest)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
@@ -667,10 +644,6 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--checkpoint-source", type=Path, required=True, metavar="PATH",
         help="local checkpoint file or directory, passed to Policy.load()",
-    )
-    evaluate.add_argument(
-        "--cameras", type=Path, metavar="FILE",
-        help="metaworld: JSON file of the cameras to render (default: one 480x480 corner2 camera)",
     )
     evaluate.add_argument(
         "--benchmark-manifest", type=Path, metavar="PATH",

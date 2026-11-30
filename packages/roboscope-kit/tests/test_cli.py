@@ -138,8 +138,8 @@ def test_missing_manifest_is_a_usage_error(home, capsys):
     assert "benchmark manifest not found" in capsys.readouterr().err
 
 
-def _policy(args, benchmark=BenchmarkName.LIBERO, **kwargs) -> dict:
-    return json.loads(cli.policy_from_args(args, benchmark, **kwargs).read_text())
+def _policy(args, **kwargs) -> dict:
+    return json.loads(cli.policy_from_args(args, **kwargs).read_text())
 
 
 def _policy_args(policy: str, *extra: str, benchmark: str = "libero", suite: str = "libero_10"):
@@ -156,12 +156,12 @@ def _program(path: Path) -> str:
 def test_policy_script_runs_with_this_python_in_the_current_directory(home):
     script = Path(_program(home / "agent" / "my_policy.py"))
     args = _policy_args(str(script))
-    path = cli.policy_from_args(args, BenchmarkName.LIBERO)
+    path = cli.policy_from_args(args)
     text = path.read_text()
     assert json.loads(text) == {"schema_version": 2, "command": [PYTHON, str(script)], "cwd": str(Path.cwd())}
     assert path == home / "cache" / "roboscope-kit" / "policy-configs" / (
         hashlib.sha256(text.encode()).hexdigest() + ".json")
-    assert cli.policy_from_args(args, BenchmarkName.LIBERO) == path  # same input, same file
+    assert cli.policy_from_args(args) == path  # same input, same file
     _runtime(home / "sim")
     invocation = cli.plan_eval(_policy_args(str(script), "--benchmark-manifest", str(home / "sim")), NOW)
     assert _flag(invocation.argv, "--policy-config") == str(path)
@@ -338,24 +338,12 @@ def test_every_example_policy_is_one_terminal_command(home, monkeypatch, name):
     assert config == {"schema_version": 2, "command": [*env, *words], "cwd": f"{home}{cwd}"}
 
 
-CAMERAS = {"cameras": [{"feature": "images.primary", "camera_name": "corner2", "center_crop_ratio": 2 / 3}]}
-
-
-def test_metaworld_cameras_are_optional_and_come_from_a_file(home, capsys):
-    script = _program(home / "p.py")
-    metaworld = {"benchmark": "metaworld", "suite": "mt50"}
-    assert "benchmark_config" not in _policy(_policy_args(script, **metaworld), BenchmarkName.METAWORLD)
-    cameras = home / "cameras.json"
-    cameras.write_text(json.dumps(CAMERAS))
-    config = _policy(_policy_args(script, "--cameras", str(cameras), **metaworld), BenchmarkName.METAWORLD)
-    assert config["benchmark_config"] == {"metaworld": CAMERAS}
-    for content, message in (("{}", "non-empty list"), ("{", "--cameras"), ('{"a": []}', "unknown fields")):
-        cameras.write_text(content)
-        with pytest.raises(cli.UsageError, match=message):
-            cli.policy_from_args(_policy_args(script, "--cameras", str(cameras), **metaworld),
-                                 BenchmarkName.METAWORLD)
-    with pytest.raises(cli.UsageError, match="--cameras is for metaworld"):
-        cli.policy_from_args(_policy_args(script, "--cameras", str(cameras)), BenchmarkName.LIBERO)
+def test_metaworld_takes_its_policy_like_every_benchmark(home, capsys):
+    config = _policy(_policy_args("p.py", benchmark="metaworld", suite="mt50"))
+    assert set(config) == {"schema_version", "command", "cwd"}
+    with pytest.raises(SystemExit):
+        _policy_args("p.py", "--cameras", "cameras.json")
+    assert "unrecognized arguments: --cameras" in capsys.readouterr().err
 
 
 def test_unknown_suite_is_refused_before_the_runtime_lookup(home, capsys):
@@ -570,7 +558,7 @@ def test_eval_parses_like_the_earlier_command(home):
     options = ["--episodes", "5", "--eval-mode", "fast", "--concurrency", "2", "--replicas", "1",
                "--run-cache", "refresh", "--autotune-strategy", "two-phase", "--cuda-mps", "--profile",
                "--shard-index", "1", "--shard-count", "2", "--shard-episodes", "50"]
-    policy_config = str(cli.policy_from_args(_policy_args("p.py"), BenchmarkName.LIBERO))
+    policy_config = str(cli.policy_from_args(_policy_args("p.py")))
     for extra in ([], ["--quick-test"], options):
         old = ["--benchmark", "libero", "--suite", "libero_10", "--checkpoint-source", "/models/c",
                "--benchmark-manifest", str(manifest), "--policy-config", policy_config,
@@ -620,7 +608,7 @@ def test_relative_paths_are_the_only_rewritten_values(home):
     """Absolute arguments pass through; relative ones name the same files as absolute paths."""
 
     _runtime(home / "work" / "sim")
-    policy_config = str(cli.policy_from_args(_policy_args("p.py"), BenchmarkName.LIBERO))
+    policy_config = str(cli.policy_from_args(_policy_args("p.py")))
     paths = ["--benchmark-manifest", "sim/benchmark-manifest.json", "--checkpoint-source", "ckpt",
              "--policy-config", policy_config, "--output-dir", "out"]
     old = ["--benchmark", "libero", "--suite", "libero_10", *paths]

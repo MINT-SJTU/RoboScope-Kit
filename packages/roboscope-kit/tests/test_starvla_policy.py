@@ -150,6 +150,20 @@ def test_image_preprocessor_registers_all_supported_benchmarks(benchmark_name: s
     assert callable(starvla_policy._image_preprocessor(benchmark_name))
 
 
+def test_metaworld_crop_and_resize_match_the_camera_the_checkpoint_was_trained_on() -> None:
+    pytest.importorskip("PIL")
+    from roboscope_kit.runtime.benchmarks.metaworld.agent import process_image
+    from roboscope_kit.runtime.benchmarks.metaworld.config import default_evaluation_config
+
+    default = default_evaluation_config()["cameras"][0]
+    trained = {**default, "center_crop_ratio": 2 / 3, "output_width": 224, "output_height": 224}
+    rendered = np.random.default_rng(0).integers(0, 256, (480, 480, 3), dtype=np.uint8)
+    preprocess = starvla_policy._image_preprocessor("metaworld")
+    assert np.array_equal(preprocess(process_image(rendered, default)), process_image(rendered, trained))
+    with pytest.raises(ValueError, match="expects the default"):
+        preprocess(process_image(rendered, trained))
+
+
 def test_image_preprocessor_rejects_unknown_benchmark() -> None:
     with pytest.raises(ValueError, match="does not support benchmark"):
         starvla_policy._image_preprocessor("unknown_bench")

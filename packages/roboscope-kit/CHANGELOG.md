@@ -15,9 +15,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   | --- | --- |
   | `"command": ["/usr/bin/env", "A=1", "/env/bin/python", "/p/policy.py", "--x"]` | `"A=1 /env/bin/python /p/policy.py --x"` |
   | `"cwd": "/p"` | run `roboscope eval` in `/p` |
-  | `"benchmark_config": {"metaworld": {...}}` | `--cameras FILE` holding the `{...}` object |
 
-- MetaWorld accepts `--policy`. `--cameras FILE` declares its cameras; without it, the default camera is used.
+- MetaWorld accepts `--policy` and renders its default camera. `benchmark_config.metaworld`, which declares other
+  cameras, stays with the deprecated module command. The StarVLA MetaWorld demo no longer needs it: its Policy
+  crops and resizes the image itself.
 - The examples' `roboscope-policy.json` files are removed. The deprecated
   `python -m roboscope_kit.runtime.benchmark` still reads such a file from `--policy-config`.
 
