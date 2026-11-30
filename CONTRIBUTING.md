@@ -93,9 +93,9 @@ python -m ruff check src tests ../../benchmarks/robotwin
 To build a benchmark's simulator environment and check it against the kit:
 
 ```bash
-benchmarks/libero/build-runtime.sh /sim/libero
+benchmarks/libero/build-runtime.sh ./runtimes/libero
 SELF_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-self-test.XXXXXX")
-roboscope check libero /sim/libero/benchmark-manifest.json \
+roboscope check libero ./runtimes/libero/benchmark-manifest.json \
     --output-dir "$SELF_TEST_OUTPUT"
 ```
 

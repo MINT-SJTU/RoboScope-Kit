@@ -4,7 +4,7 @@ A snapshot's ``config.yaml`` names the base model in ``framework.qwenvl.base_vlm
 snapshot. StarVLA reads that model's configuration and tokenizer, not its weights, so only the metadata is
 downloaded, from Hugging Face at a pinned revision. Run this file on a snapshot to fetch it::
 
-    python starvla_base_assets.py /models/starvla-libero
+    python starvla_base_assets.py ./models/starvla-libero
 """
 
 from __future__ import annotations

@@ -68,10 +68,10 @@ Run an evaluation from that kit, in any supported Python:
 
 ```bash
 roboscope eval libero libero_10 \
-    --checkpoint-source /models/my-checkpoint \
+    --checkpoint-source ./models/my-checkpoint \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/libero_10
+    --output-dir ./runs/libero_10
 ```
 
 Supported suites are:
@@ -110,10 +110,10 @@ The runtime reads the Policy process contract from `--policy-config`:
 {
   "schema_version": 2,
   "command": [
-    "/opt/user/bin/python",
-    "/workspace/user_policy.py"
+    "/path/to/my-policy/bin/python",
+    "/path/to/my-policy/user_policy.py"
   ],
-  "cwd": "/workspace"
+  "cwd": "/path/to/my-policy"
 }
 ```
 
@@ -408,10 +408,10 @@ Evaluate one suite per run, for example with the StarVLA demo snapshot:
 
 ```bash
 roboscope eval libero_pro libero_goal_task \
-    --checkpoint-source /models/starvla-libero \
+    --checkpoint-source ./models/starvla-libero \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy-config /path/to/RoboScope-Kit/examples/starvla/roboscope-policy.json \
-    --output-dir /runs/libero_pro/libero_goal_task
+    --output-dir ./runs/libero_pro/libero_goal_task
 ```
 
 ### Supported suites

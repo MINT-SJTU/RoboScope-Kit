@@ -52,16 +52,17 @@ authors. The paths below are placeholders.
 
    ```bash
    export OMNI_KIT_ACCEPT_EULA=YES
-   benchmarks/robodojo/build-runtime.sh /sim/robodojo
+   benchmarks/robodojo/build-runtime.sh ./runtimes/robodojo
    ```
 
 2. Create the policy environment with the policy's own installer, using the build's Conda, and add
    `roboscope-kit`:
 
    ```bash
-   cd /sim/robodojo/RoboDojo/XPolicyLab/policy/Simate_beta
-   CONDA_EXE=/sim/robodojo/miniforge/bin/conda bash install.sh simate-beta-eval
-   /sim/robodojo/miniforge/envs/simate-beta-eval/bin/python -m pip install /path/to/RoboScope-Kit/packages/roboscope-kit
+   RT="$PWD/runtimes/robodojo"
+   cd "$RT/RoboDojo/XPolicyLab/policy/Simate_beta"
+   CONDA_EXE="$RT/miniforge/bin/conda" bash install.sh simate-beta-eval
+   "$RT/miniforge/envs/simate-beta-eval/bin/python" -m pip install /path/to/RoboScope-Kit/packages/roboscope-kit
    ```
 
    The build's Conda uses `conda-forge`. Where that is slow or unreachable, set `CONDA_CHANNELS` to a reachable
@@ -70,19 +71,20 @@ authors. The paths below are placeholders.
 3. Download the checkpoint with the policy's own script, which checks the SHA-256 of every file:
 
    ```bash
-   PYTHON=/sim/robodojo/miniforge/envs/simate-beta-eval/bin/python \
-     bash download_checkpoint.sh /models/simate-beta-robodojo-eval
+   PYTHON="$RT/miniforge/envs/simate-beta-eval/bin/python" \
+     bash download_checkpoint.sh "$OLDPWD/models/simate-beta-robodojo-eval"
+   cd -
    ```
 
 4. Copy [`roboscope-policy.json`](roboscope-policy.json), set its paths, and run. `cwd` must be the RoboDojo
    checkout, which contains XPolicyLab:
 
    ```bash
-   /sim/robodojo/env/bin/python -m roboscope_kit eval robodojo arx_x5 \
-       --checkpoint-source /models/simate-beta-robodojo-eval \
-       --benchmark-manifest /sim/robodojo/benchmark-manifest.json \
+   ./runtimes/robodojo/env/bin/python -m roboscope_kit eval robodojo arx_x5 \
+       --checkpoint-source ./models/simate-beta-robodojo-eval \
+       --benchmark-manifest ./runtimes/robodojo/benchmark-manifest.json \
        --policy-config /path/to/roboscope-policy.json \
-       --output-dir /runs/simate-arx_x5 --quick-test
+       --output-dir ./runs/simate-arx_x5 --quick-test
    ```
 
    `--quick-test` runs one episode of the suite's first task, `align_blocks`. It shows that the Policy and

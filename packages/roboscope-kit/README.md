@@ -81,8 +81,8 @@ An evaluation takes two files:
   ```json
   {
     "schema_version": 2,
-    "command": ["/opt/my-policy/bin/python", "/opt/my-policy/user_policy.py"],
-    "cwd": "/opt/my-policy"
+    "command": ["/path/to/my-policy/bin/python", "/path/to/my-policy/user_policy.py"],
+    "cwd": "/path/to/my-policy"
   }
   ```
 
@@ -105,7 +105,7 @@ environment into a directory you choose and copies the benchmark manifest there.
 scripts, and `roboscope build` runs them:
 
 ```bash
-roboscope build libero /sim/libero
+roboscope build libero ./runtimes/libero
 ```
 
 The install directory is required, or set `ROBOSCOPE_HOME` to build into `$ROBOSCOPE_HOME/<benchmark>`.
@@ -120,7 +120,7 @@ Run the evaluation with `roboscope eval BENCHMARK SUITE`:
 
 ```bash
 roboscope eval libero libero_10 \
-    --checkpoint-source /models/my-checkpoint \
+    --checkpoint-source ./models/my-checkpoint \
     --policy-config /path/to/roboscope-policy.json
 ```
 
@@ -491,7 +491,7 @@ single-instance run. Run one instance per shard:
 roboscope eval robotwin demo_clean \
     --checkpoint-source ... \
     --benchmark-manifest ... --policy-config ... \
-    --shard-index I --shard-count N --output-dir /runs/shard-I
+    --shard-index I --shard-count N --output-dir ./runs/shard-I
 ```
 
 Each shard needs its own output directory. Retrying a shard that already produced artifacts requires a
@@ -509,8 +509,8 @@ record IDs are unique, and that each item has the right number of records:
 
 ```bash
 roboscope merge robotwin demo_clean \
-    --shard-dir /runs/shard-0 ... --shard-dir /runs/shard-N-1 \
-    --output-dir /runs/merged
+    --shard-dir ./runs/shard-0 ... --shard-dir ./runs/shard-N-1 \
+    --output-dir ./runs/merged
 ```
 
 `--benchmark-manifest` is found as for `roboscope eval`, and `--output-dir` defaults to a new

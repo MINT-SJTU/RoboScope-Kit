@@ -3,8 +3,8 @@
 
 """Compare a RoboScope Kit robomimic run with the pinned upstream ``run_trained_agent.py``.
 
-    python compare_native.py --runtime /sim/robomimic --checkpoint-dir /models/robomimic-zoo \\
-        --kit-run /runs/robomimic-full --output /runs/robomimic-native [--jobs 8] [--task lift ...]
+    python compare_native.py --runtime ./runtimes/robomimic --checkpoint-dir ./models/robomimic-zoo \\
+        --kit-run ./runs/robomimic-full --output ./runs/robomimic-native [--jobs 8] [--task lift ...]
 
 For every task and seed in the Kit run it executes, unmodified,
 

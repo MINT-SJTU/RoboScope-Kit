@@ -141,10 +141,10 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval rlbench peract_18 \
-    --checkpoint-source /models/peract \
+    --checkpoint-source ./models/peract \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/rlbench-peract-18
+    --output-dir ./runs/rlbench-peract-18
 ```
 
 Use a new or empty output directory for each evaluation or self-test. A directory containing only
@@ -456,21 +456,21 @@ Build and run on a suitable authorized Linux machine. `--accept-licenses` accept
 
 ```bash
 XVFB=/path/to/Xvfb KIT_PYTHON=/path/to/kit/python \
-    benchmarks/rlbench/build-runtime.sh --accept-licenses /sim/rlbench
-python examples/peract/download_assets.py /models/peract
-roboscope check rlbench /sim/rlbench/benchmark-manifest.json \
-    --output-dir /runs/rlbench-self-test
+    benchmarks/rlbench/build-runtime.sh --accept-licenses ./runtimes/rlbench
+python examples/peract/download_assets.py ./models/peract
+roboscope check rlbench ./runtimes/rlbench/benchmark-manifest.json \
+    --output-dir ./runs/rlbench-self-test
 roboscope eval rlbench peract_18 --quick-test \
-    --checkpoint-source /models/peract --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir /runs/rlbench-quick
+    --checkpoint-source ./models/peract --benchmark-manifest ./runtimes/rlbench/benchmark-manifest.json \
+    --policy-config /path/to/roboscope-policy.json --output-dir ./runs/rlbench-quick
 roboscope eval rlbench peract_18 \
-    --concurrency 1 --replicas 1 --checkpoint-source /models/peract \
-    --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir /runs/rlbench-full
-PYTHONPATH=packages/roboscope-kit/src /sim/rlbench/env/bin/python examples/peract/run_native.py \
-    --runtime /sim/rlbench --checkpoint-source /models/peract --output /runs/rlbench-native
-python examples/peract/compare_native.py --kit-run /runs/rlbench-full --native /runs/rlbench-native \
-    --output /runs/rlbench-compare.json
+    --concurrency 1 --replicas 1 --checkpoint-source ./models/peract \
+    --benchmark-manifest ./runtimes/rlbench/benchmark-manifest.json \
+    --policy-config /path/to/roboscope-policy.json --output-dir ./runs/rlbench-full
+PYTHONPATH=packages/roboscope-kit/src ./runtimes/rlbench/env/bin/python examples/peract/run_native.py \
+    --runtime ./runtimes/rlbench --checkpoint-source ./models/peract --output ./runs/rlbench-native
+python examples/peract/compare_native.py --kit-run ./runs/rlbench-full --native ./runs/rlbench-native \
+    --output ./runs/rlbench-compare.json
 ```
 
 The native runner records each test episode's state digest, protocol and Python hash seed, and checks the

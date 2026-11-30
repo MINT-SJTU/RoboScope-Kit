@@ -209,9 +209,9 @@ if __name__ == "__main__":
 ### 3. Build the simulator and evaluate
 
 ```bash
-roboscope build libero /sim/libero
+roboscope build libero ./runtimes/libero
 
-roboscope eval libero libero_10 --policy user_policy.py --checkpoint-source /models/my-checkpoint
+roboscope eval libero libero_10 --policy user_policy.py --checkpoint-source ./models/my-checkpoint
 ```
 
 `--policy` runs `user_policy.py` with the Python that runs `roboscope`. When the Policy needs another
@@ -221,8 +221,8 @@ environment, environment variables or arguments, describe it in a `roboscope-pol
 ```json
 {
   "schema_version": 2,
-  "command": ["/opt/my-policy/bin/python", "/opt/my-policy/user_policy.py"],
-  "cwd": "/opt/my-policy"
+  "command": ["/path/to/my-policy/bin/python", "/path/to/my-policy/user_policy.py"],
+  "cwd": "/path/to/my-policy"
 }
 ```
 

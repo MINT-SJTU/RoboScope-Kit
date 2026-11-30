@@ -41,10 +41,10 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval metaworld mt50 \
-    --checkpoint-source /models/my-checkpoint \
+    --checkpoint-source ./models/my-checkpoint \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/metaworld-mt50
+    --output-dir ./runs/metaworld-mt50
 ```
 
 `roboscope check` with the same manifest checks that the environment imports `metaworld.evaluation`. Results,
@@ -230,8 +230,8 @@ The runtime reads the user Policy process contract from `--policy-config`; it ha
 ```json
 {
   "schema_version": 2,
-  "command": ["/opt/user/bin/python", "/workspace/user_policy.py"],
-  "cwd": "/workspace",
+  "command": ["/path/to/my-policy/bin/python", "/path/to/my-policy/user_policy.py"],
+  "cwd": "/path/to/my-policy",
   "benchmark_config": {"metaworld": {"cameras": [ /* see section 3 */ ]}}
 }
 ```

@@ -3,7 +3,7 @@
 
 """Download the pinned PerAct 600k checkpoint and CLIP RN50 into one directory and verify them.
 
-    python examples/peract/download_assets.py /models/peract
+    python examples/peract/download_assets.py ./models/peract
 
 The directory is then the Policy's ``--checkpoint-source``. Every file is checked against the
 SHA-256 pinned in ``assets.py``; an existing verified file is not downloaded again.

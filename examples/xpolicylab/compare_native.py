@@ -3,8 +3,8 @@
 
 """Compare a RoboScope Kit RoboDojo run with the pinned upstream native entry point.
 
-    python compare_native.py --runtime /sim/robodojo --policy-env /sim/robodojo/miniforge/envs/simate-beta-eval \\
-        --checkpoint /models/simate-beta-robodojo-eval --kit-run /runs/simate-arx_x5 --output /runs/simate-native
+    python compare_native.py --runtime ./runtimes/robodojo --policy-env ./runtimes/robodojo/miniforge/envs/simate-beta-eval \\
+        --checkpoint ./models/simate-beta-robodojo-eval --kit-run ./runs/simate-arx_x5 --output "$PWD/runs/simate-native"
 
 For every task in the Kit run it evaluates the same layouts upstream, unmodified: XPolicyLab's
 ``setup_eval_policy_server.sh`` serves ``--policy`` from ``--policy-env``, and RoboDojo's own
