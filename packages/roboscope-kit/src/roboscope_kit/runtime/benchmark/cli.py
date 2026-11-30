@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import traceback
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -29,6 +30,7 @@ from roboscope_kit.policy import DEFAULT_EVAL_MODE, EVAL_MODES
 from roboscope_kit.policy_config import PolicyRuntimeConfig, load_policy_runtime_config
 from roboscope_kit.runtime.benchmarks.metaworld.config import resolve_evaluation_config
 
+from .adapters import CPU_DEVICE
 from .autotune import (
     ProbeLimits,
     ProbeProgressFn,
@@ -182,6 +184,7 @@ def _record_error(output_dir: Path, exc: Exception) -> None:
             "component": "runtime",
             "error_type": type(exc).__name__,
             "message": str(exc),
+            "traceback": "".join(traceback.format_exception(exc)),
         },
     )
 
@@ -305,7 +308,17 @@ def _preflight_evaluation(
     )
     gpu_devices = detect_gpu_devices()
     if not gpu_devices:
-        raise RuntimeError("benchmark runtime requires at least one visible GPU")
+        if manifest.defaults.get("requires_gpu", True):
+            raise RuntimeError("benchmark runtime requires at least one visible GPU")
+        if args.cuda_mps:
+            raise ValueError("--cuda-mps needs a visible GPU")
+        gpu_devices = (CPU_DEVICE,)
+    fixed = args.concurrency is not None
+    if not fixed and not args.quick_test and args.autotune_strategy is None:
+        # A manifest may fix K/g for a workload too small to search, as the toy benchmark's does.
+        concurrency, replicas = manifest.defaults.get("concurrency"), manifest.defaults.get("replicas")
+        if concurrency is not None and replicas is not None:
+            args.concurrency, args.replicas = int(concurrency), int(replicas)
     if selection.partial and selection.inexact and not args.quick_test:
         print(
             f"{benchmark.value}: a reduced run may not reproduce these episodes of the full evaluation; "
@@ -852,13 +865,16 @@ def detect_gpu_devices() -> tuple[str, ...]:
             if len(devices) != len(set(devices)):
                 raise ValueError("CUDA_VISIBLE_DEVICES must contain unique device identifiers")
             return devices
-    result = subprocess.run(
-        ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except FileNotFoundError:  # No NVIDIA driver: this host has no GPU to offer.
+        return ()
     return tuple(line.strip() for line in result.stdout.splitlines() if line.strip())
 
 

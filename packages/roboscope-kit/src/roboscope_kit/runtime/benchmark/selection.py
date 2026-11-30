@@ -123,7 +123,7 @@ def _episode_problems(name: str, episodes: int, limits: Mapping[str, int], multi
         else:
             shown = exceeded if len(limits) > 10 else limits
             listed = ", ".join(f"{task} has {limit}" for task, limit in shown.items())
-        problems.append(f"{name} {episodes} exceeds the full evaluation: {listed}")
+        problems.append(f"{name} {episodes} exceeds the full evaluation's episodes per task: {listed}")
     if episodes % multiple:
         problems.append(f"{name} must be a multiple of {multiple}; received {episodes}")
     return problems

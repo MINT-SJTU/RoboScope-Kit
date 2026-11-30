@@ -115,12 +115,12 @@ shard results renders nothing and needs no ICD setting.
 
 ```bash
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json   # or /etc/vulkan/icd.d/; see above
-benchmarks/simpler_env/build-runtime.sh /sim/simpler-env
+benchmarks/simpler_env/build-runtime.sh ./runtimes/simpler-env
 roboscope eval simpler_env google_robot_visual_matching \
-    --checkpoint /models/my-checkpoint \
-    --runtime /sim/simpler-env \
+    --checkpoint ./models/my-checkpoint \
+    --runtime ./runtimes/simpler-env \
     --policy my_policy.py \
-    --output-dir /runs/simpler-vm
+    --output-dir ./runs/simpler-vm
 ```
 
 Use a new or empty output directory for each evaluation or self-test.

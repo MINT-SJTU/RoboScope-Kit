@@ -42,6 +42,45 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - The examples' `roboscope-policy.json` files are removed. The deprecated
   `python -m roboscope_kit.runtime.benchmark` still reads such a file from `--policy-config`.
 
+## 0.9.0b9 - 2026-11-30
+
+- `roboscope build toy` needs no install directory: it installs into `$ROBOSCOPE_HOME/toy`, else
+  `~/.roboscope/toy`.
+- The package README has the first robomimic run of the quick start, and the robomimic example starts its
+  Policy with `--policy` and `--policy-python` in place of an edited `roboscope-policy.json`.
+
+## 0.9.0b8 - 2026-11-30
+
+- The build scripts that run on uv 0.11.14 (robomimic, RLBench, SimplerEnv, MetaWorld, RoboCasa365 and
+  ManiSkill) name the uv they found and the command that installs the required one, when the versions differ.
+- The quick start walks through a first benchmark run from a clone: build the robomimic runtime, download its
+  model zoo, and evaluate with the example Policy through `--policy` and `--policy-python`.
+
+## 0.9.0b7 - 2026-11-30
+
+- A failed `roboscope eval` or `roboscope check` prints one line that names the cause. The traceback, which
+  used to fill the terminal, is in the `traceback` field of the last record of `<output-dir>/errors.jsonl`.
+
+## 0.9.0b6 - 2026-11-30
+
+- `roboscope check` names the runtime directory it checked, which it often finds through the registry:
+  `roboscope check toy: runtime /work/runtimes/toy passed; report in ...`.
+
+## 0.9.0b5 - 2026-11-30
+
+- Add the built-in `toy` benchmark with the suite `reach`: a 2-D reaching task simulated in NumPy that ships
+  in the package. `roboscope build toy <install-dir>` writes its manifest, a reference checkpoint and an
+  example Policy into the directory and registers it; `roboscope check toy` replays every episode; and
+  `roboscope eval toy reach --policy <install-dir>/reach_policy.py` runs right after the install, with no GPU,
+  on Linux and macOS. `--checkpoint-source` defaults to the reference checkpoint, and `eval` and `check` also
+  run without a build. The quick start uses these three commands.
+- A benchmark manifest can set `requires_gpu` to false, which lets the benchmark run on a host without a
+  visible GPU (the Policy process then starts with `CUDA_VISIBLE_DEVICES` empty), and `concurrency` with
+  `replicas`, which replace the K/g search when the command gives neither. Benchmarks other than `toy` set
+  neither and run as before.
+- The failure line of `roboscope eval` names the error. After a Policy fails, the requests it refuses name
+  that first failure.
+
 ## 0.9.0b3 - 2026-11-30
 
 - Score RoboInF joint-action episodes in the rollout simulator and validate the prediction-bound

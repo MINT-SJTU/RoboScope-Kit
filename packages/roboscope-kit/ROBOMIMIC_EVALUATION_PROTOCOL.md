@@ -110,10 +110,10 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval robomimic ph_low_dim \
-    --checkpoint /models/robomimic-zoo \
+    --checkpoint ./models/robomimic-zoo \
     --runtime <install-dir> \
     --policy my_policy.py \
-    --output-dir /runs/robomimic-ph-low-dim
+    --output-dir ./runs/robomimic-ph-low-dim
 ```
 
 Use a new or empty output directory for each evaluation or self-test. A directory containing only
@@ -383,21 +383,21 @@ and, for the comparison, `comparison.json`, `native-episodes.jsonl`, and one ups
 commands, with `CUDA_VISIBLE_DEVICES=0`:
 
 ```bash
-benchmarks/robomimic/build-runtime.sh /sim/robomimic
-python examples/robomimic/download_model_zoo.py /models/robomimic-zoo
-roboscope check robomimic /sim/robomimic/benchmark-manifest.json \
-    --output-dir /runs/robomimic-self-test
+benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
+roboscope check robomimic ./runtimes/robomimic/benchmark-manifest.json \
+    --output-dir ./runs/robomimic-self-test
 roboscope eval robomimic ph_low_dim --quick-test \
-    --checkpoint /models/robomimic-zoo --runtime /sim/robomimic \
-    --policy "/sim/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
-    --output-dir /runs/robomimic-quick
+    --checkpoint ./models/robomimic-zoo --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --output-dir ./runs/robomimic-quick
 roboscope eval robomimic ph_low_dim \
     --concurrency 16 --replicas 1 \
-    --checkpoint /models/robomimic-zoo --runtime /sim/robomimic \
-    --policy "/sim/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
-    --output-dir /runs/robomimic-full
-python examples/robomimic/compare_native.py --runtime /sim/robomimic --checkpoint-dir /models/robomimic-zoo \
-    --kit-run /runs/robomimic-full --output /runs/robomimic-native --jobs 6 --batch-rollouts 50
+    --checkpoint ./models/robomimic-zoo --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --output-dir ./runs/robomimic-full
+python examples/robomimic/compare_native.py --runtime ./runtimes/robomimic --checkpoint-dir ./models/robomimic-zoo \
+    --kit-run ./runs/robomimic-full --output ./runs/robomimic-native --jobs 6 --batch-rollouts 50
 ```
 
 Autotune was not measured: on this shared host its worker search would take most of the CPUs other jobs

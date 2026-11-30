@@ -60,7 +60,7 @@ dependencies; no upstream training packages or separate environment are needed.
 
 ```bash
 PYTHON=/path/to/maniskill-runtime/env/bin/python
-"$PYTHON" examples/maniskill/download_newt.py /autodl-fs/models/maniskill-newt
+"$PYTHON" examples/maniskill/download_newt.py ./models/maniskill-newt
 ```
 
 Evaluate with `--policy "$PYTHON examples/maniskill/newt_policy.py"`.

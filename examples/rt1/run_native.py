@@ -5,8 +5,8 @@
 
 Usage::
 
-    python examples/rt1/run_native.py --runtime /sim/simpler-env --checkpoint-source /models/rt1 \\
-        --suite google_robot_visual_matching --output /runs/native-vm [--jobs 2]
+    python examples/rt1/run_native.py --runtime ./runtimes/simpler-env --checkpoint-source ./models/rt1 \\
+        --suite google_robot_visual_matching --output ./runs/native-vm [--jobs 2]
 
 1. **Plan.** The suite's official scripts from the runtime's SimplerEnv checkout are executed
    by bash with ``python`` on ``PATH`` replaced by a shim that only records each

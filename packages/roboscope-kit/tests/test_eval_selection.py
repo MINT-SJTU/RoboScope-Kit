@@ -88,7 +88,8 @@ def _items(adapter) -> dict[str, dict]:
 
 # ---------------------------------------------------------------------------------------------------------
 # Without --tasks and --episodes: SHA-256 of every suite's work items, metadata and Worker command, for the
-# full run, the quick test and two autotune probes, recorded from commit dc8a917 (RoboInF: c56d8ab).
+# full run, the quick test and two autotune probes, recorded from commit dc8a917 (RoboInF: c56d8ab,
+# toy: 9c2fdcd8).
 
 UNCHANGED = {
     "libero": "1e6ccdd29ed367a0d4d5d7de6107af67c2b667e5ceed9c74149f3feb43d5c4fc",
@@ -105,6 +106,7 @@ UNCHANGED = {
     "robomimic": "e380d4cea273276f422b082d3e3169ae394ee0a02786ad18a88000da3b7f35f8",
     "maniskill": "0b97f697a04cf2e5961f97307feefa1df520e229a8421c047c2858c9c7d79e10",
     "simpler_env": "83b442fbf74ff1bcac273f418ddd30f0525a2105f51e06ab5e45876b363826ed",
+    "toy": "055779cbddf34902478d555382196696b972ac8cd07402409d5780184ea967ac",
 }
 
 
@@ -245,7 +247,7 @@ def _episodes(benchmark: str, adapter) -> list[tuple]:
             rows = [(p["task"], p["seed"], p["start"] + index) for index in range(p["count"])]
         elif benchmark == "roboinf":
             rows = [(task, item.item_id)]
-        elif benchmark == "robomimic":
+        elif benchmark in ("robomimic", "toy"):
             rows = [(task, seed) for seed in p["seeds"]]
         elif benchmark == "simpler_env":
             rows = [(task, p["variant"], index) for index in p["indices"]]
@@ -274,6 +276,7 @@ SUBSETS = [
     ("roboinf", "test", ("place_bottle", "turn_switch"), 7, 102, "turn_switch has 101, open_laptop has 160"),
     ("robomimic", "ph_low_dim", ("square", "can"), 10, 51, "every task has 50"),
     ("robotwin", "demo_clean", ("open_laptop", "click_bell"), 10, 101, "every task has 100"),
+    ("toy", "reach", ("reach_far", "reach_near"), 4, 11, "every task has 10"),
     ("simpler_env", "google_robot_visual_matching", None, 2, 0, "must be positive"),
 ]
 
@@ -341,6 +344,7 @@ def test_a_reduced_run_takes_the_full_evaluations_first_episodes(
     ("robocasa365", 7, "must be a multiple of 5"), ("robotwin", 101, "every task has 100"),
     ("libero_pro", 51, "every task has 50"), ("libero", 51, "every task has 50"),
     ("libero_plus", 2, "every task has 1"), ("robocasa", 51, "every task has 50"),
+    ("toy", 11, "every task has 10"),
 ])
 def test_a_wrong_manifest_default_is_refused_before_the_policy_loads(
     runtime, monkeypatch, capsys, benchmark, default, reason,
@@ -409,7 +413,7 @@ def test_a_quick_test_needs_no_episode_default_or_suite_protocol(runtime, benchm
 
 
 @pytest.mark.parametrize("tasks, episodes, problems", [
-    (None, 101, ["robotwin --episodes 101 exceeds the full evaluation: every task has 100"]),
+    (None, 101, ["robotwin --episodes 101 exceeds the full evaluation", "every task has 100"]),
     (("click_bel", "open_laptop", "open_laptop"), 0, [
         "demo_clean has no task 'click_bel'", "repeated task 'open_laptop'", "must be positive",
         "the tasks of demo_clean are adjust_bottle, beat_block_hammer"]),
@@ -432,7 +436,7 @@ def test_an_exceeded_episode_count_names_tasks_and_limits(runtime):
     with pytest.raises(ValueError, match="short has 25, long has 50"):
         select(request, few)
     many = {**{f"long{index}": 50 for index in range(10)}, "short": 25}
-    with pytest.raises(ValueError, match="evaluation: short has 25$"):
+    with pytest.raises(ValueError, match="per task: short has 25$"):
         select(request, many)
     assert select(replace(request, tasks=("long",)), few).counts == {"long": 30}
 

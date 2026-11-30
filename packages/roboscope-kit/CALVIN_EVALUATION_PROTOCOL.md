@@ -59,10 +59,10 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval calvin task_ABC_D \
-    --checkpoint /models/my-checkpoint \
+    --checkpoint ./models/my-checkpoint \
     --runtime <install-dir> \
     --policy my_policy.py \
-    --output-dir /runs/calvin-task_ABC_D
+    --output-dir ./runs/calvin-task_ABC_D
 ```
 
 `--episodes N` evaluates the first `N` of the 1,000 sequences. `--tasks` does not apply, because every sequence
@@ -92,10 +92,10 @@ snapshot's `config.yaml`. Use the same seed for both modes when making a compari
 
 ```bash
 roboscope eval calvin task_D_D \
-    --checkpoint /models/starvla-calvin \
+    --checkpoint ./models/starvla-calvin \
     --runtime <install-dir> \
     --policy my_policy.py \
-    --eval-mode fast --concurrency 16 --replicas 1 --output-dir /runs/calvin-task_D_D-fast
+    --eval-mode fast --concurrency 16 --replicas 1 --output-dir ./runs/calvin-task_D_D-fast
 ```
 
 The initial action noise is seeded by episode ID and observation step, independent of batch position.

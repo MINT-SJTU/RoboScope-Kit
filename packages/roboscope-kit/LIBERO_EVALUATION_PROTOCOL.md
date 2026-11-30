@@ -68,10 +68,10 @@ Run an evaluation from that kit, in any supported Python:
 
 ```bash
 roboscope eval libero libero_10 \
-    --checkpoint /models/my-checkpoint \
+    --checkpoint ./models/my-checkpoint \
     --runtime <install-dir> \
     --policy my_policy.py \
-    --output-dir /runs/libero_10
+    --output-dir ./runs/libero_10
 ```
 
 Supported suites are:
@@ -396,10 +396,10 @@ Name the suites to run, or none for all 16, for example with the StarVLA demo sn
 
 ```bash
 roboscope eval libero_pro libero_goal_task \
-    --checkpoint /models/starvla-libero \
+    --checkpoint ./models/starvla-libero \
     --runtime <install-dir> \
     --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
-    --output-dir /runs/libero_pro/libero_goal_task
+    --output-dir ./runs/libero_pro/libero_goal_task
 ```
 
 ### Supported suites

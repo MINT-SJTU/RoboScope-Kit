@@ -9,11 +9,29 @@ class; the benchmark runtime starts your Policy, drives the simulators, tunes th
 and scores the results. The design and measurements are in the
 [technical report](https://arxiv.org/abs/2611.03850).
 
+RoboScope Kit needs Python 3.11 or newer. Create an environment with that Python and install the package
+into it.
+
+With [uv](https://docs.astral.sh/uv/):
+
 ```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install roboscope-kit
+```
+
+With conda:
+
+```bash
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
 python -m pip install roboscope-kit
 ```
 
-Python 3.11 or newer is required. The import name is `roboscope_kit`.
+`roboscope --help` confirms the install. pip answers `No matching distribution found for roboscope-kit` when
+it runs on Python 3.10 or older; `python --version` shows the Python in use.
+
+The import name is `roboscope_kit`.
 
 > Versions up to `0.7.0b77` were published as `roboscope-inference-sdk` and imported as
 > `roboscope_inference_sdk`. From `0.8.0b1` on, use `roboscope-kit` and `roboscope_kit`; no alias is
@@ -48,6 +66,41 @@ if __name__ == "__main__":
 The runtime starts this script once per inference replica. It passes the staged checkpoint and the
 benchmark contract to `Policy.load()`, then calls `act()` through a local socket. Your process never starts
 a simulator or chooses how many evaluators run.
+
+To run the whole path before you build a simulator, use the built-in `toy` benchmark: a 2-D reaching task
+simulated in NumPy that ships in the package and needs no GPU:
+
+```bash
+roboscope build toy ./runtimes/toy
+roboscope check toy
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
+```
+
+Its build writes a manifest, a reference checkpoint and an example Policy,
+[`reach_policy.py`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/reach_policy.py),
+into `runtimes/toy`. It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
+benchmark and its numbers are not results. See the
+[toy guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/README.md).
+
+A benchmark needs Linux x86_64 and a GPU. The shortest first run is robomimic with the Policy the repository
+ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 39 MB in all.
+
+```bash
+git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
+uv pip install uv==0.11.14
+bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
+
+roboscope eval robomimic ph_low_dim --quick-test \
+    --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --checkpoint ./models/robomimic-zoo
+```
+
+Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
+`python -m pip install uv==0.11.14`. `--policy` starts the Policy with the simulator environment's
+Python, which holds the robomimic and torch the checkpoints need. The
+[robomimic example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/robomimic/README.md) has the comparison with upstream.
 
 LIBERO, LIBERO-Plus and LIBERO-Pro accept `float32` and `float64` actions and preserve their
 precision through the simulator step. Existing `float32` Policies work unchanged. To return
@@ -84,7 +137,7 @@ environment into a directory you choose and copies the benchmark manifest there.
 scripts, and `roboscope build` runs them:
 
 ```bash
-roboscope build libero /sim/libero
+roboscope build libero ./runtimes/libero
 ```
 
 The install directory is required, or set `ROBOSCOPE_HOME` to build into `$ROBOSCOPE_HOME/<benchmark>`.
@@ -99,13 +152,14 @@ Run the evaluation with `roboscope eval BENCHMARK [SUITE ...]`:
 
 ```bash
 roboscope eval libero libero_10 \
-    --checkpoint /models/my-checkpoint \
+    --checkpoint ./models/my-checkpoint \
     --policy user_policy.py
 ```
 
 `--checkpoint` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
-before starting the evaluation. The Policy command is checked before every run.
-Without `--runtime`, the runtime `roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
+before starting the evaluation. `toy` defaults to the reference controller it ships. The Policy command is checked
+before every run. Without `--runtime`, the runtime `roboscope build` registered is used, then
+`$ROBOSCOPE_HOME/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
 scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
 `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
@@ -274,7 +328,8 @@ Item is still running; the official score still uses only each item's final resu
 
 Output-directory rejections are printed to stderr without changing existing logs. For an available
 output directory, runtime errors are appended to `<output-dir>/errors.jsonl`: recoverable Worker failures as well as
-checkpoint, Policy Server, simulator, and configuration errors. When a RoboTwin simulator crashes with a
+checkpoint, Policy Server, simulator, and configuration errors. The error that ends a run is recorded with
+its traceback, and `roboscope eval` prints one line that names the cause. When a RoboTwin simulator crashes with a
 normal error exit, the episodes it finished are kept and the rest of that window count as failures, so the
 evaluation continues. Out-of-memory and signal exits restart the Worker and replay its Work Item, with one
 retry per run. Each component also keeps its own detailed log.
@@ -508,7 +563,7 @@ single-instance run. Run one instance per shard:
 roboscope eval robotwin demo_clean \
     --checkpoint ... \
     --runtime ... --policy ... \
-    --shard-index I --shard-count N --output-dir /runs/shard-I
+    --shard-index I --shard-count N --output-dir ./runs/shard-I
 ```
 
 Each shard needs its own output directory. Retrying a shard that already produced artifacts requires a
@@ -526,8 +581,8 @@ record IDs are unique, and that each item has the right number of records:
 
 ```bash
 roboscope merge robotwin demo_clean \
-    --shard-dir /runs/shard-0 ... --shard-dir /runs/shard-N-1 \
-    --output-dir /runs/merged
+    --shard-dir ./runs/shard-0 ... --shard-dir ./runs/shard-N-1 \
+    --output-dir ./runs/merged
 ```
 
 The runtime is found as for `roboscope eval`, and `--output-dir` defaults to a new

@@ -62,13 +62,6 @@ def _parse(*argv: str):
     return cli.build_parser().parse_args(list(argv))
 
 
-def _plan(args, now=NOW) -> cli.Invocation:
-    """The plan of a command that runs one suite."""
-
-    (invocation,) = cli.plan_evals(args, now).runs.values()
-    return invocation
-
-
 def _flag(argv: list[str], name: str) -> str:
     return argv[argv.index(name) + 1]
 
@@ -81,7 +74,7 @@ def test_eval_argv_forwards_every_option_under_its_runtime_name(home):
         "--concurrency", "2", "--replicas", "1", "--run-cache", "off", "--cuda-mps", "--profile",
         "--shard-index", "1", "--shard-count", "2", "--shard-episodes", "50",
     )
-    invocation = _plan(args, NOW)
+    invocation = cli.plan_eval(args, NOW)
     argv = invocation.argv
     assert argv[:2] == ["--benchmark", "libero"] and _flag(argv, "--suite") == "libero_10"
     assert _flag(argv, "--benchmark-manifest") == str(runtime / "benchmark-manifest.json")
@@ -104,7 +97,7 @@ def test_eval_leaves_runtime_defaults_to_the_runtime(home):
     _runtime(home / "sim")
     args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",
                   "--runtime", str(home / "sim" / "benchmark-manifest.json"))
-    argv = _plan(args, NOW).argv
+    argv = cli.plan_eval(args, NOW).argv
     for name in ("--episodes", "--eval-mode", "--run-cache", "--concurrency", "--shard-index"):
         assert name not in argv
     parsed = runtime_cli.parse_args(argv)
@@ -115,25 +108,25 @@ def test_default_output_directory_is_new_and_names_the_run(home):
     _runtime(home / "sim")
     base = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",
             "--runtime", str(home / "sim")]
-    first = _plan(_parse(*base), NOW).output_dir
+    first = cli.plan_eval(_parse(*base), NOW).output_dir
     assert first == Path.cwd() / "roboscope-runs" / "libero-libero_10-20261127-093005"
     first.mkdir(parents=True)
-    assert _plan(_parse(*base), NOW).output_dir.name == "libero-libero_10-20261127-093005-2"
-    quick = _plan(_parse(*base, "--quick-test"), NOW).output_dir
+    assert cli.plan_eval(_parse(*base), NOW).output_dir.name == "libero-libero_10-20261127-093005-2"
+    quick = cli.plan_eval(_parse(*base, "--quick-test"), NOW).output_dir
     assert quick.name == "libero-libero_10-quick-20261127-093005"
 
 
 def test_manifest_comes_from_the_registry_then_roboscope_home(home, monkeypatch):
     args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt")
     with pytest.raises(cli.UsageError, match="roboscope build libero"):
-        _plan(args, NOW)
+        cli.plan_eval(args, NOW)
     monkeypatch.setenv("ROBOSCOPE_HOME", str(home / "rh"))
     _runtime(home / "rh" / "libero")
-    assert _flag(_plan(args, NOW).argv, "--benchmark-manifest") == str(
+    assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
         home / "rh" / "libero" / "benchmark-manifest.json")
     registered = _runtime(home / "data" / "libero-runtime")
     cli.register_runtime(BenchmarkName.LIBERO, registered)
-    assert _flag(_plan(args, NOW).argv, "--benchmark-manifest") == str(
+    assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
         registered / "benchmark-manifest.json")
     stored = json.loads((home / "config" / "roboscope-kit" / "runtimes.json").read_text())
     assert stored == {"schema_version": 1, "runtimes": {"libero": str(registered)}}
@@ -171,7 +164,7 @@ def test_policy_script_runs_with_this_python_in_the_current_directory(home):
         hashlib.sha256(text.encode()).hexdigest() + ".json")
     assert cli.policy_from_args(args, BenchmarkName.LIBERO) == path  # same input, same file
     _runtime(home / "sim")
-    invocation = _plan(_policy_args(str(script), "--runtime", str(home / "sim")), NOW)
+    invocation = cli.plan_eval(_policy_args(str(script), "--runtime", str(home / "sim")), NOW)
     assert _flag(invocation.argv, "--policy-config") == str(path)
     assert not str(path).startswith(str(invocation.output_dir))
 
@@ -418,7 +411,8 @@ def test_unknown_suite_is_refused_before_the_runtime_lookup(home, capsys):
 @pytest.mark.parametrize("argv, message", [
     (["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c"],
      "no libero runtime is registered"),
-    (["eval", "libero", "libero_10", "--json"], "--checkpoint"),
+    (["eval", "libero", "libero_10", "--json"], "--policy"),
+    (["eval", "libero", "libero_10", "--policy", "p.py", "--json"], "--checkpoint PATH"),
 ])
 def test_startup_errors_are_one_json_line_with_json(home, capsys, argv, message):
     code = cli.main([*argv, "--json"] if "--json" not in argv else argv)
@@ -594,6 +588,26 @@ def test_a_failed_suite_does_not_stop_the_next(home, monkeypatch, capsys):
     assert total["failed"] == ["libero_spatial"] and total["not_run"] == []
     assert [item["exit_code"] for item in total["suites"]] == [1, 0]
     assert (total["episodes"], total["successes"], total["exit_code"]) == (10, 7, 1)
+
+
+def test_a_failed_suite_prints_one_line_with_its_cause(home, monkeypatch, capsys):
+    from roboscope_kit.runtime.benchmark.cli import _record_error
+
+    def main(argv):
+        output = Path(_flag(argv, "--output-dir"))
+        output.mkdir(parents=True)
+        error = RuntimeError("worker 0 failed\nTraceback (most recent call last):\nm.KeyError: 'state'")
+        _record_error(output, error)
+        raise error
+
+    monkeypatch.setattr(runtime_cli, "main", main)
+    assert cli.main(_eval_suites(home)) == cli.EXIT_FAILED
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    assert captured.out == "" and len(lines) == 3  # one line per suite and the total
+    for line, suite in zip(lines, SUITES, strict=False):
+        assert line.startswith(f"roboscope eval libero/{suite}: failed with exit code 1 (KeyError: 'state')")
+    assert lines[2].endswith("; failed: libero_spatial, libero_goal")
 
 
 @pytest.mark.parametrize("outcome, code", [(SystemExit(143), 143), (SystemExit(129), 129),
@@ -839,7 +853,7 @@ def test_eval_parses_like_the_earlier_command(home):
         old = ["--benchmark", "libero", "--suite", "libero_10", "--checkpoint-source", "/models/c",
                "--benchmark-manifest", str(manifest), "--policy-config", policy_config,
                "--output-dir", str(out), *extra]
-        new = _plan(_parse("eval", "libero", "libero_10", "--checkpoint", "/models/c",
+        new = cli.plan_eval(_parse("eval", "libero", "libero_10", "--checkpoint", "/models/c",
                                    "--runtime", str(manifest), "--policy", "p.py",
                                    "--output-dir", str(out), *extra), NOW).argv
         _same(runtime_cli.parse_args(new), runtime_cli.parse_args(old))
@@ -889,7 +903,7 @@ def test_relative_paths_are_the_only_rewritten_values(home):
              "--policy-config", policy_config, "--output-dir", "out"]
     old = ["--benchmark", "libero", "--suite", "libero_10", *paths]
     before = vars(runtime_cli.parse_args(old))
-    after = vars(runtime_cli.parse_args(_plan(_parse(
+    after = vars(runtime_cli.parse_args(cli.plan_eval(_parse(
         "eval", "libero", "libero_10", "--runtime", "sim/benchmark-manifest.json",
         "--checkpoint", "ckpt", "--policy", "p.py", "--output-dir", "out"), NOW).argv))
     changed = {name for name in before if before[name] != after[name]}
@@ -910,14 +924,15 @@ def test_build_scripts_check_their_own_benchmark():
     """Every build script with a self-test runs it through ``roboscope_kit check <benchmark>``."""
 
     found = set()
-    for benchmark in BenchmarkName:
+    built = set(BenchmarkName) - cli.BUILTIN_BENCHMARKS
+    for benchmark in built:
         text = cli.build_script(benchmark).read_text(encoding="utf-8")
         assert "runtime.benchmark --benchmark" not in text
         if "-m roboscope_kit check" in text:
             assert f"-m roboscope_kit check {benchmark.value} " in text
             found.add(benchmark)
     # RoboInF's build script ends without a self-test; its README runs the check separately.
-    assert found == set(BenchmarkName) - {BenchmarkName.ROBOINF}
+    assert found == built - {BenchmarkName.ROBOINF}
 
 
 @pytest.mark.parametrize("argv", [
