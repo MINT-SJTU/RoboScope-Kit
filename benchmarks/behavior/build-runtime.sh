@@ -16,7 +16,7 @@ set -Eeuo pipefail
 #     check.json                the data check and one rendered instance load (check.py)
 #
 # Usage: build-runtime.sh --accept-licenses <install-dir>
-# Then:  python -m roboscope_kit.runtime.benchmark --benchmark behavior --suite challenge_2026 \
+# Then:  roboscope eval behavior challenge_2026 \
 #          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
 #
 # Licences. The runtime runs NVIDIA Isaac Sim, distributed under the NVIDIA Isaac Sim End User
@@ -28,7 +28,7 @@ set -Eeuo pipefail
 # licensed is committed to the repository.
 #
 # Host prerequisites: Linux x86_64 with an NVIDIA driver that supports Isaac Sim 5.1 and a working
-# Vulkan ICD (vulkaninfo lists the GPU), git, curl, sha256sum, and uv 0.11.14. The datasets need
+# Vulkan ICD (vulkaninfo lists the GPU), git, curl, sha256sum, and uv. The datasets need
 # about 70 GB while the archives are unpacked and 36 GB afterwards; env/ needs about 25 GB.
 #
 # Sources. Every package comes from runtime-requirements.txt, an exact lock resolved with
@@ -44,7 +44,6 @@ set -Eeuo pipefail
 # existing <install-dir> reuses what is already verified.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-KIT_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 usage() {
   echo "usage: $0 --accept-licenses <install-dir>" >&2
   exit 2
@@ -78,7 +77,8 @@ fi
 
 MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 LOCK="${SCRIPT_DIR}/runtime-requirements.txt"
-KIT_SOURCE="${KIT_ROOT}/packages/roboscope-kit/src"
+KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
+KIT_SOURCE="$("${KIT_PYTHON}" -c 'import pathlib, roboscope_kit; print(pathlib.Path(roboscope_kit.__file__).resolve().parents[1])' 2>/dev/null || true)"
 for input in "${MANIFEST}" "${LOCK}"; do
   [[ -f "${input}" ]] || {
     echo "BEHAVIOR build input is missing: ${input}" >&2
@@ -96,14 +96,10 @@ for executable in git curl sha256sum; do
   }
 done
 command -v uv >/dev/null 2>&1 || {
-  echo "uv 0.11.14 is required to build the BEHAVIOR runtime" >&2
+  echo "uv is required to build the BEHAVIOR runtime" >&2
   exit 3
 }
 UV_BIN="$(command -v uv)"
-if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the BEHAVIOR runtime" >&2
-  exit 3
-fi
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 install -d -m 0755 "$1"
@@ -313,8 +309,7 @@ if [[ -n "${KIT_PYTHON:-}" ]] || python3 -c 'import roboscope_kit' >/dev/null 2>
     exit 6
   }
   rm -rf -- "${INSTALL_DIR}/self-test"
-  "${KIT_PYTHON}" -m roboscope_kit.runtime.benchmark --benchmark behavior --self-test \
-    --benchmark-manifest "${INSTALL_DIR}/benchmark-manifest.json" \
+  "${KIT_PYTHON}" -m roboscope_kit check behavior "${INSTALL_DIR}" \
     --output-dir "${INSTALL_DIR}/self-test"
 else
   echo "Skipped the kit self-test: python3 cannot import roboscope_kit; set KIT_PYTHON to run it" >&2

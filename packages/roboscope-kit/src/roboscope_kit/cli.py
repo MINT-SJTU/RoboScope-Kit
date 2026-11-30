@@ -59,6 +59,7 @@ REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 # it. The values are the free space, in GB, a first build needs: rough upper bounds from the asset sizes the
 # scripts state plus their environments.
 BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
+    BenchmarkName.BEHAVIOR: 95,
     BenchmarkName.CALVIN: 10,
     BenchmarkName.LIBERO: 10,
     BenchmarkName.LIBERO_PLUS: 25,

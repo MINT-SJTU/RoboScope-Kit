@@ -32,11 +32,10 @@ class BehaviorBenchmarkFactory:
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest
     ) -> Selection:
         self.validate_suite(request.suite)
-        default_episodes = int(manifest.defaults.get("episodes", INSTANCES_PER_TASK))
         return select(
             request,
             {task: INSTANCES_PER_TASK for task in TASK_NAMES},
-            default={task: default_episodes for task in TASK_NAMES},
+            default=manifest.defaults.get("episodes"),
             quick_task=QUICK_TEST_TASK,
             quick_episodes=1,
         )
