@@ -46,7 +46,7 @@ match the actual returned horizon if the checkpoint differs from the client defa
 
 Start stateful endpoints with `--concurrency 1 --replicas 1` and a fixed
 concurrency, not autotuning. Do not share a stateful server across Kit replicas.
-Use `--suite test` or `--suite test_random` with the benchmark manifest,
+Use suite `test` or `test_random` with the benchmark manifest,
 policy configuration and the installed public judge. The
 [benchmark guide](../../benchmarks/roboinf/README.md) distinguishes the
 160 real rollouts from the public judge's replay of 861 historical predictions.

@@ -52,8 +52,7 @@ case and scene tables, not demonstrations, predictions or judgments.
 export ROBOINF_ASSETS=/path/to/expanded/RoboTwin/assets
 RT=/absolute/path/to/new/runtime
 benchmarks/roboinf/build-runtime.sh "$RT"
-python -m roboscope_kit.runtime.benchmark --benchmark roboinf --self-test \
-  --benchmark-manifest "$RT/benchmark-manifest.json" --output-dir /path/to/new/check
+roboscope check roboinf "$RT" --output-dir /path/to/new/check
 ```
 
 Set `ROBOINF_EVALUATION_DIR` before building to reuse downloaded evaluation
@@ -77,7 +76,7 @@ Start a [joint-action policy](../../examples/roboinf/README.md) and set:
 ```sh
 export ROBOSCOPE_ROBOINF_METHOD=gr00t
 export ROBOSCOPE_ROBOINF_JUDGE="$RT/replay-judge.sh"
-python -m roboscope_kit.runtime.benchmark --benchmark roboinf --suite test_random \
+roboscope eval roboinf test_random \
   --benchmark-manifest "$RT/benchmark-manifest.json" --checkpoint-source "$CKPT" \
   --policy-config "$POLICY_CONFIG" --output-dir "$OUT" \
   --quick-test

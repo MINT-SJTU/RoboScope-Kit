@@ -129,8 +129,7 @@ Quick Test runs the first complete ten-lane vector group of the first selected p
 It uses the same initial-state grouping as the corresponding full run:
 
 ```bash
-/path/to/runtime/env/bin/python -m roboscope_kit.runtime.benchmark \
-  --benchmark maniskill --suite baseline_state_v1 \
+/path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
   --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
   --checkpoint-source /path/to/maniskill-models \
   --policy-config /path/to/roboscope-policy.json \
@@ -140,8 +139,7 @@ It uses the same initial-state grouping as the corresponding full run:
 For a representative multi-task run, fix K/G and request ten episodes per task:
 
 ```bash
-/path/to/runtime/env/bin/python -m roboscope_kit.runtime.benchmark \
-  --benchmark maniskill --suite baseline_state_v1 \
+/path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
   --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
   --checkpoint-source /path/to/maniskill-models \
   --policy-config /path/to/roboscope-policy.json \
@@ -151,7 +149,7 @@ For a representative multi-task run, fix K/G and request ten episodes per task:
 
 This runs 30 episodes and 2,300 control steps, exercising two robots, different state/action shapes
 and task horizons. Omit `--episodes` for the declared 100 episodes per task. Use
-`--suite official_ppo_state_v1` with an `--all` checkpoint bundle to exercise all eleven models.
+suite `official_ppo_state_v1` with an `--all` checkpoint bundle to exercise all eleven models.
 Each record retains its profile, seed, initial-observation hash, first action, actual steps,
 `success_once` and `success_at_end`. Broader suites require a compatible real policy for each task.
 The published state actors cannot validate RGB policies, and RGB acceptance remains separate.
