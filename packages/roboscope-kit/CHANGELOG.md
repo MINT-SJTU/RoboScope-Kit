@@ -22,6 +22,23 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - The examples' `roboscope-policy.json` files are removed. The deprecated
   `python -m roboscope_kit.runtime.benchmark` still reads such a file from `--policy-config`.
 
+## 0.9.0b2 - 2026-11-30
+
+- Narrow `examples/starvla/robodojo/demo.yaml` `suites` to `[arx_x5]` (matching the released checkpoint's
+  evaluated suite), remove `RoboCasa365` from the top-level README StarVLA table while keeping the
+  self-exported snapshot guide in `examples/starvla/README.md`, and add 50-layout RoboDojo evaluation
+  results and timings for `StarVLA/Qwen3vl4b-OFT-RoboDojo` in `examples/starvla/README.md`.
+- Add a StarVLA SimplerEnv Policy example (`examples/starvla/starvla_simpler_policy.py`), a WidowX Bridge demo
+  (`examples/starvla/simpler_env/demo.yaml`: `StarVLA/Qwen3VL-GR00T-Bridge-RT-1` on `widowx_visual_matching`) with
+  its process contract, and `simpler_env/run_native.sh`, which runs StarVLA's own evaluator on the same episodes
+  and step limits. The Policy ports StarVLA's SimplerEnv client with its state kept per episode: the adaptive
+  ensembler in the chunks' `float32`, static XYZ Euler-to-axis-angle conversion, and WidowX gripper
+  binarization. It stops at load when the suite's `unnorm_key` is missing or the ensembler horizon exceeds the
+  predicted chunk. Google Robot suites are not evaluated.
+- `examples/starvla/starvla_policy.py`: the batch prediction and the unnormalization move into
+  `_predict_normalized` and `_unnormalize`, which the SimplerEnv Policy reuses, so it also applies
+  `inference.action_noise_seed`.
+
 ## 0.9.0b1 - 2026-11-30
 
 - Add the `roboscope` command (also `python -m roboscope_kit`) with `eval`, `check`, `build` and `merge`. It

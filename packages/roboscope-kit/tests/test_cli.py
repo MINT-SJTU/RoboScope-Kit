@@ -296,6 +296,11 @@ EXAMPLE_POLICIES = {
          "/path/to/RoboScope-Kit/examples/rt1/rt1_policy.py"],
         "/path/to/RoboScope-Kit/examples/rt1",
     ),
+    "starvla/simpler_env": (
+        ["/path/to/envs/starVLA/bin/python",
+         "/path/to/RoboScope-Kit/examples/starvla/starvla_simpler_policy.py"],
+        "/path/to/starVLA",
+    ),
     "starvla/libero": (
         ["/path/to/envs/starVLA/bin/python",
          "/path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py"],
