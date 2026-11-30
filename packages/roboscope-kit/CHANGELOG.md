@@ -2,6 +2,13 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.9.0b9 - 2026-11-30
+
+- `roboscope build toy` needs no install directory: it installs into `$ROBOSCOPE_HOME/toy`, else
+  `~/.roboscope/toy`.
+- The package README has the first robomimic run of the quick start, and the robomimic example starts its
+  Policy with `--policy` and `--policy-python` in place of an edited `roboscope-policy.json`.
+
 ## 0.9.0b8 - 2026-11-30
 
 - The build scripts that run on uv 0.11.14 (robomimic, RLBench, SimplerEnv, MetaWorld, RoboCasa365 and

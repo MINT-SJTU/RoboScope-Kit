@@ -11,7 +11,8 @@ roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
 ```
 
 `build` copies this directory into `runtimes/toy` and registers it: the manifest, the reference checkpoint, the
-example Policy `reach_policy.py` and this guide. A rebuild keeps a `reach_policy.py` that is already there. `eval` and `check` also run
+example Policy `reach_policy.py` and this guide. Without a directory, `roboscope build toy` installs into
+`$ROBOSCOPE_HOME/toy`, else `~/.roboscope/toy`. A rebuild keeps a `reach_policy.py` that is already there. `eval` and `check` also run
 without a build, from the package's own copy.
 
 The run takes the same path as every benchmark: the runtime starts the Policy in its own process, Workers

@@ -205,8 +205,6 @@ def test_other_benchmarks_still_require_a_checkpoint(isolated, capsys) -> None:
 
 
 def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
-    assert cli.main(["build", "toy"]) == cli.EXIT_USAGE
-    assert "install directory" in capsys.readouterr().err
     runtime = isolated / "sim" / "toy"
     assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
     assert (runtime / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
@@ -256,6 +254,18 @@ def test_build_uses_roboscope_home(isolated, monkeypatch) -> None:
     monkeypatch.setenv("ROBOSCOPE_HOME", str(isolated / "home"))
     assert cli.main(["build", "toy"]) == cli.EXIT_OK
     assert (isolated / "home" / "toy" / cli.MANIFEST_NAME).is_file()
+
+
+def test_build_without_a_directory_uses_the_default_home(isolated, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("HOME", str(isolated / "user"))
+    assert cli.main(["build", "toy"]) == cli.EXIT_OK
+    runtime = isolated / "user" / ".roboscope" / "toy"
+    assert (runtime / cli.MANIFEST_NAME).is_file()
+    assert (runtime / "reach_policy.py").is_file()
+    assert cli.registered_runtimes() == {"toy": str(runtime)}
+    assert f"--policy {runtime / 'reach_policy.py'}" in capsys.readouterr().out
+    output = _evaluate(runtime / "reach_policy.py", isolated / "run")
+    assert output["result"]["successes"] == len(TASKS) * EPISODES_PER_TASK
 
 
 def test_no_gpu_is_detected_without_the_nvidia_driver(monkeypatch) -> None:

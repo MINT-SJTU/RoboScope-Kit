@@ -82,6 +82,27 @@ into `runtimes/toy`. It checks your installation and your Policy's interface in 
 benchmark and its numbers are not results. See the
 [toy guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/README.md).
 
+A benchmark needs Linux x86_64 and a GPU. The shortest first run is robomimic with the Policy the repository
+ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 39 MB in all.
+
+```bash
+git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
+uv pip install uv==0.11.14
+bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
+
+roboscope eval robomimic ph_low_dim --quick-test \
+    --benchmark-manifest ./runtimes/robomimic \
+    --policy examples/robomimic/robomimic_policy.py \
+    --policy-python ./runtimes/robomimic/env/bin/python \
+    --checkpoint-source ./models/robomimic-zoo
+```
+
+Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
+`python -m pip install uv==0.11.14`. `--policy-python` starts the Policy with the simulator environment's
+Python, which holds the robomimic and torch the checkpoints need. The
+[robomimic example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/robomimic/README.md) has the comparison with upstream.
+
 LIBERO, LIBERO-Plus and LIBERO-Pro accept `float32` and `float64` actions and preserve their
 precision through the simulator step. Existing `float32` Policies work unchanged. To return
 `float64`, use roboscope-kit 0.8.0b91 or later in both the CLI and Policy environments; see the

@@ -621,12 +621,9 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     the package's own copy.
     """
 
-    if given is None and roboscope_home() is None:
-        raise UsageError(
-            f"give the install directory (`{PROG} build {benchmark.value} <install-dir>`) or set "
-            "ROBOSCOPE_HOME"
-        )
-    install_dir = install_dir_for(benchmark, given)
+    # A built-in runtime is a few files, so it has a default home: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``.
+    home = roboscope_home() or Path.home() / ".roboscope"
+    install_dir = _absolute(given) if given is not None else home / benchmark.value
     source = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
     if source is None:
         raise UsageError(
@@ -792,7 +789,8 @@ def build_parser() -> argparse.ArgumentParser:
     _benchmark_argument(build, "benchmark to build")
     build.add_argument(
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
-        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>; one of the two is required)",
+        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>; one of the two is required, "
+        "except that toy defaults to ~/.roboscope/toy)",
     )
     build.set_defaults(handler=command_build)
 
