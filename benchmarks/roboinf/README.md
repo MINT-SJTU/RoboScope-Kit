@@ -91,8 +91,8 @@ Start a [joint-action policy](../../examples/roboinf/README.md) and set:
 ```sh
 export ROBOSCOPE_ROBOINF_METHOD=gr00t
 roboscope eval roboinf test_random \
-  --benchmark-manifest "$RT/benchmark-manifest.json" --checkpoint-source "$CKPT" \
-  --policy-config "$POLICY_CONFIG" --output-dir "$OUT" \
+  --runtime "$RT" --checkpoint "$CKPT" \
+  --policy "$POLICY" --output-dir "$OUT" \
   --quick-test
 ```
 

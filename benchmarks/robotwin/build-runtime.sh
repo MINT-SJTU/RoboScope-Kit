@@ -15,7 +15,7 @@ set -Eeuo pipefail
 #     seed-generations/<digest>/       one verified generation per suite; used by formal runs
 #
 # Usage: build-runtime.sh [--curobo-commit <sha>] [--assets-source <dataset>] <install-dir>
-# Then:  roboscope eval robotwin <suite> --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval robotwin <suite> --runtime <install-dir> ...
 #
 # Environment:
 #   KIT_PYTHON                     Python with roboscope-kit installed (default python3); builds the

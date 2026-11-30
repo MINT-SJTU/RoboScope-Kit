@@ -10,7 +10,7 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval metaworld <suite> --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval metaworld <suite> --runtime <install-dir> ...
 #
 # The build verifies the frozen MT50(seed=42) train-task digest against the
 # constant the kit's MetaWorld adapter asserts, so an environment whose task

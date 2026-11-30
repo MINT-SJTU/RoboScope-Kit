@@ -252,10 +252,9 @@ bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
 python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
 
 roboscope eval robomimic ph_low_dim --quick-test \
-    --benchmark-manifest ./runtimes/robomimic \
-    --policy examples/robomimic/robomimic_policy.py \
-    --policy-python ./runtimes/robomimic/env/bin/python \
-    --checkpoint-source ./models/robomimic-zoo
+    --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --checkpoint ./models/robomimic-zoo
 ```
 
 ```text
@@ -263,7 +262,7 @@ roboscope eval robomimic/ph_low_dim: 1/1 episodes succeeded (100.0%), evaluation
 ```
 
 Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
-`python -m pip install uv==0.11.14`. `--policy-python` starts the Policy with the simulator environment's
+`python -m pip install uv==0.11.14`. `--policy` starts the Policy with the simulator environment's
 Python, which holds the robomimic and torch the checkpoints need. On a 54 Mb/s connection the build took 15
 minutes and the checkpoints 32 s; the quick test ran on one RTX 3080. Without `--quick-test` the command
 tunes its concurrency and runs all 250 episodes. The
@@ -303,19 +302,16 @@ Build the benchmark's simulator once, then evaluate:
 ```bash
 roboscope build libero ./runtimes/libero
 
-roboscope eval libero libero_10 --policy user_policy.py --checkpoint-source ./models/my-checkpoint
+roboscope eval libero libero_10 --policy user_policy.py --checkpoint ./models/my-checkpoint
 ```
 
-`--policy` runs `user_policy.py` with the Python that runs `roboscope`. When the Policy needs another
-environment, environment variables or arguments, describe it in a `roboscope-policy.json` and pass
-`--policy-config` instead:
+`--policy` is the command that starts your Policy, as you would type it in a terminal. A script alone runs
+with the Python that runs `roboscope`; quote the whole command to choose another Python, or to add arguments
+or environment variables:
 
-```json
-{
-  "schema_version": 2,
-  "command": ["/path/to/my-policy/bin/python", "/path/to/my-policy/user_policy.py"],
-  "cwd": "/path/to/my-policy"
-}
+```bash
+roboscope eval libero libero_10 --checkpoint ./models/my-checkpoint \
+    --policy "MY_SETTING=1 /opt/my-policy/bin/python user_policy.py --precision bf16"
 ```
 
 Add `--quick-test` for a short real evaluation with one Worker and one Server. Results, progress, and logs are

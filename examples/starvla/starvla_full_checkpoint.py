@@ -17,7 +17,7 @@ import yaml
 from accelerate import init_empty_weights
 from transformers import AutoConfig, PreTrainedModel
 
-# The StarVLA checkout: STARVLA_ROOT, or the working directory (the Policy contract `cwd`).
+# The StarVLA checkout: STARVLA_ROOT, or the directory `roboscope eval` runs in.
 STARVLA_ROOT = Path(os.environ.get("STARVLA_ROOT", os.getcwd())).resolve()
 sys.path.insert(0, str(STARVLA_ROOT))
 

@@ -12,7 +12,7 @@ set -Eeuo pipefail
 #     self-test/                output of the `roboscope check`
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval libero <suite> --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval libero <suite> --runtime <install-dir> ...
 #
 # Requires Linux x86_64, conda or micromamba, git, network access, and KIT_PYTHON
 # (default python3): a Python 3.11+ that imports roboscope_kit, used to write and

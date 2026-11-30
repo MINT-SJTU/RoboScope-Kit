@@ -12,7 +12,7 @@ set -Eeuo pipefail
 #     self-test/                output of the `roboscope check`
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval libero_plus <suite> --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval libero_plus <suite> --runtime <install-dir> ...
 #
 # Requires Linux x86_64, conda or micromamba, git, curl, unzip, network access,
 # room for the 6.4 GB assets.zip and its extracted tree, and KIT_PYTHON (default

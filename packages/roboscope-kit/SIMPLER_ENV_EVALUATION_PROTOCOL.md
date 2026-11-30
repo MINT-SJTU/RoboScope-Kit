@@ -117,9 +117,9 @@ shard results renders nothing and needs no ICD setting.
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json   # or /etc/vulkan/icd.d/; see above
 benchmarks/simpler_env/build-runtime.sh ./runtimes/simpler-env
 roboscope eval simpler_env google_robot_visual_matching \
-    --checkpoint-source ./models/my-checkpoint \
-    --benchmark-manifest ./runtimes/simpler-env/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
+    --checkpoint ./models/my-checkpoint \
+    --runtime ./runtimes/simpler-env \
+    --policy my_policy.py \
     --output-dir ./runs/simpler-vm
 ```
 
@@ -127,7 +127,7 @@ Use a new or empty output directory for each evaluation or self-test.
 
 ## 2. User policy lifecycle
 
-The runtime starts one process per Policy replica with the command from `--policy-config` and calls:
+The runtime starts one process per Policy replica with the command from `--policy` and calls:
 
 1. `Policy.load(SessionContext)` once per replica with the resolved `BenchmarkSpec` of the suite;
 2. `Policy.reset(EpisodeContext)` after the episode's environment is built and reset, before its first action;

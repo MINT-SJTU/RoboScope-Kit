@@ -193,7 +193,7 @@ def test_eval_plan_uses_the_shipped_manifest_and_checkpoint(isolated) -> None:
     assert (shipped / "checkpoint" / "controller.json").is_file()
     own = isolated / "my-checkpoint"
     args = cli.build_parser().parse_args(
-        ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--checkpoint-source", str(own)]
+        ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--checkpoint", str(own)]
     )
     argv = cli.plan_eval(args).argv
     assert argv[argv.index("--checkpoint-source") + 1] == str(own)
@@ -201,7 +201,7 @@ def test_eval_plan_uses_the_shipped_manifest_and_checkpoint(isolated) -> None:
 
 def test_other_benchmarks_still_require_a_checkpoint(isolated, capsys) -> None:
     assert cli.main(["eval", "libero", "libero_10", "--policy", str(EXAMPLE_POLICY)]) == cli.EXIT_USAGE
-    assert "--checkpoint-source" in capsys.readouterr().err
+    assert "--checkpoint PATH" in capsys.readouterr().err
 
 
 def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:

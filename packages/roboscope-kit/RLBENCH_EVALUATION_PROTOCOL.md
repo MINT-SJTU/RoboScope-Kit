@@ -141,9 +141,9 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval rlbench peract_18 \
-    --checkpoint-source ./models/peract \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
+    --checkpoint ./models/peract \
+    --runtime <install-dir> \
+    --policy my_policy.py \
     --output-dir ./runs/rlbench-peract-18
 ```
 
@@ -153,7 +153,7 @@ Use a new or empty output directory for each evaluation or self-test. A director
 ## 3. User policy lifecycle
 
 The user entrypoint implements `Policy` and calls `run(policy)`. The runtime starts one process per Policy
-replica with the command from `--policy-config` and calls `load(SessionContext)` once per replica,
+replica with the command from `--policy` and calls `load(SessionContext)` once per replica,
 `reset(EpisodeContext)` before every episode, `act(Observation)` before every action, `end_episode` when the
 episode ends or the worker stops, and `unload()` at the end. One replica serves many workers concurrently,
 so a Policy with per-episode state keys it by `episode_id`.
@@ -461,12 +461,18 @@ python examples/peract/download_assets.py ./models/peract
 roboscope check rlbench ./runtimes/rlbench/benchmark-manifest.json \
     --output-dir ./runs/rlbench-self-test
 roboscope eval rlbench peract_18 --quick-test \
-    --checkpoint-source ./models/peract --benchmark-manifest ./runtimes/rlbench/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir ./runs/rlbench-quick
+    --checkpoint ./models/peract --runtime ./runtimes/rlbench \
+    --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \
+        LD_LIBRARY_PATH=$PWD/runtimes/rlbench/coppeliasim \
+        ./runtimes/rlbench/env/bin/python examples/peract/peract_policy.py" \
+    --output-dir ./runs/rlbench-quick
 roboscope eval rlbench peract_18 \
-    --concurrency 1 --replicas 1 --checkpoint-source ./models/peract \
-    --benchmark-manifest ./runtimes/rlbench/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir ./runs/rlbench-full
+    --concurrency 1 --replicas 1 --checkpoint ./models/peract \
+    --runtime ./runtimes/rlbench \
+    --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \
+        LD_LIBRARY_PATH=$PWD/runtimes/rlbench/coppeliasim \
+        ./runtimes/rlbench/env/bin/python examples/peract/peract_policy.py" \
+    --output-dir ./runs/rlbench-full
 PYTHONPATH=packages/roboscope-kit/src ./runtimes/rlbench/env/bin/python examples/peract/run_native.py \
     --runtime ./runtimes/rlbench --checkpoint-source ./models/peract --output ./runs/rlbench-native
 python examples/peract/compare_native.py --kit-run ./runs/rlbench-full --native ./runs/rlbench-native \
