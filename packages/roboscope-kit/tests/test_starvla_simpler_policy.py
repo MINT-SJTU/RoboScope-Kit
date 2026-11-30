@@ -236,7 +236,9 @@ GOOGLE_ROBOT_EXPECTED = [
 def test_postprocessor_matches_values_recorded_from_upstream_model_client(
     policy_setup: str, instructions: list[str], expected: list[list[float]]
 ) -> None:
-    post = starvla_simpler_policy.SimplerEnvPostprocessor(default_policy_setup=policy_setup, action_horizon=16)
+    post = starvla_simpler_policy.SimplerEnvPostprocessor(
+        default_policy_setup=policy_setup, action_horizon=16
+    )
     post.reset_episode("ep", {"policy_setup": policy_setup})
     got = np.concatenate(
         [
@@ -593,7 +595,9 @@ def test_starvla_simpler_policy_passes_the_action_noise_seeds_of_the_base_policy
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(inference_mode=lambda: nullcontext()))
-    config = starvla_policy.parse_inference_config(_simpler_config(inference_overrides={"action_noise_seed": 7}))
+    config = starvla_policy.parse_inference_config(
+        _simpler_config(inference_overrides={"action_noise_seed": 7})
+    )
     received: list[list[int] | None] = []
 
     class _Framework:
