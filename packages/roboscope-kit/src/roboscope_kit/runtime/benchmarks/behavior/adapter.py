@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import os
 import shutil
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -122,6 +123,40 @@ def _split_task_batches(
     return batches
 
 
+def _order_tasks_for_cache_and_balance(tasks: Sequence[str]) -> list[str]:
+    """Order tasks with a two-scene rolling heavy/light frontier.
+
+    Keeping at most two active scenes preserves per-scene RTX texture cache reuse and bounded disk
+    usage while allowing two scenes to build cold caches in parallel, pairing heavy and light scenes
+    to reduce peak VRAM concurrency, and pulling long tasks of secondary scenes away from the tail.
+    """
+
+    by_scene: dict[str, deque[str]] = {}
+    scene_steps: dict[str, int] = {}
+    for task in sorted(tasks, key=lambda t: (-MAX_STEPS[t], TASK_IDS[t])):
+        scene = TASK_SCENES[task]
+        by_scene.setdefault(scene, deque()).append(task)
+        scene_steps[scene] = scene_steps.get(scene, 0) + MAX_STEPS[task]
+
+    ordered_scenes = deque(sorted(by_scene, key=lambda s: (-scene_steps[s], s)))
+    if len(ordered_scenes) <= 1:
+        return [task for scene in ordered_scenes for task in by_scene[scene]]
+
+    heavy = by_scene[ordered_scenes.popleft()]
+    light = by_scene[ordered_scenes.pop()]
+    result: list[str] = []
+    while heavy or light:
+        if heavy:
+            result.append(heavy.popleft())
+            if not heavy and ordered_scenes:
+                heavy = by_scene[ordered_scenes.popleft()]
+        if light:
+            result.append(light.popleft())
+            if not light and ordered_scenes:
+                light = by_scene[ordered_scenes.pop()]
+    return result
+
+
 class BehaviorBenchmarkAdapter:
     """Run the BEHAVIOR Challenge 2026 public-test protocol against an SDK Policy."""
 
@@ -130,18 +165,7 @@ class BehaviorBenchmarkAdapter:
         self.texture_cache_dirs: set[Path] = set()
 
     def work_items(self) -> Sequence[WorkItem]:
-        scene_steps: dict[str, int] = {}
-        for task in self.config.tasks:
-            scene_steps[TASK_SCENES[task]] = scene_steps.get(TASK_SCENES[task], 0) + MAX_STEPS[task]
-        tasks = sorted(
-            self.config.tasks,
-            key=lambda task: (
-                -scene_steps[TASK_SCENES[task]],
-                TASK_SCENES[task],
-                -MAX_STEPS[task],
-                TASK_IDS[task],
-            ),
-        )
+        tasks = _order_tasks_for_cache_and_balance(self.config.tasks)
         items: list[WorkItem] = []
         for task in tasks:
             batches = _split_task_batches(

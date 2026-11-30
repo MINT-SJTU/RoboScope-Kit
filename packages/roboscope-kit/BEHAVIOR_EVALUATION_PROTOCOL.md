@@ -420,10 +420,30 @@ Real `BEHAVIOR2026VLA` paired runs on the same 12-core / 48 GB RTX 4090 host (co
 | `isaac_opt` `K=2 x 4 envs` (2 procs, non-tiled) | 1,050.3 s | 12,685 | 12.08 | 758.0 s | 0.8750 (7/8) | 3.08/12 (2.6 %) | 26.4 GiB |
 | `isaac_opt` `K=2 x seq4` (`instances_per_worker=4`) | 745.9 s | 16,044 | 21.51 | 340.4 s | 0.6875 (5/8) | 3.51/12 (3.7 %) | 24.7 GiB |
 
-`instances_per_worker` and `envs_per_worker` default to `1` in `benchmark-manifest.json` to preserve full
-compatibility with existing autotune and sharding workflows and can be enabled via manifest or
-`ROBOSCOPE_BEHAVIOR_INSTANCES_PER_WORKER` / `ROBOSCOPE_BEHAVIOR_ENVS_PER_WORKER`. Batching Policy calls across
-workers and a full 100-task paired comparison remain open for formal Issue #35 acceptance.
+- **Pinned-CPU PhysX contact/joint staging (`isaac_opt_warp`):** stages `RigidContactAPI` and
+  `ArticulatedObjectViewAPI` host reads in persistent pinned CPU buffers and flushes one stream-ordered async
+  H2D batch before `_capture_warp_graph`, reducing `wp.synchronize_stream` from 7.92 to 1.40 calls/step
+  (200 steps + instance switch `301 -> 302` on `turning_on_radio`: 48.67 -> 47.10 ms/step solo, `0.0` diff
+  across all 125 physics/contact/pose/state/proprio checks, RGB mean abs diff 0.48-1.29/255).
+- **Two-scene heavy/light rolling interleave + waiter stagger + multi-episode reuse:** orders tasks across at
+  most two active scenes (pairing heavy and light scenes longest-first) so two scenes build cold caches in
+  parallel while bounding disk usage and peak VRAM; spaces simultaneous cold-cache waiters by 10 s; and sets
+  `instances_per_worker: 5` in `benchmark-manifest.json` for formal multi-episode runs (while forcing `1` in
+  `create_probe` so autotune probes keep full worker parallelism). Both `instances_per_worker` and
+  `envs_per_worker` remain overridable via `ROBOSCOPE_BEHAVIOR_INSTANCES_PER_WORKER` /
+  `ROBOSCOPE_BEHAVIOR_ENVS_PER_WORKER`.
+
+Paired multi-task `BEHAVIOR2026VLA` comparison on `short8.txt` (8 tasks across `house_double_floor_lower` +
+`Rs_int`, 1 episode/task, identical 12-core cgroup + single 48 GB RTX 4090, `eval_mode=strict`):
+
+| Configuration | Eval time | Total wall | Policy load | Actions | Actions/s | Speedup | Scene load sum | Mean Q (succ) | CPU cores (throttle) | Peak VRAM | Eval GPU util |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PR `#128` (`8cd005c`, `K=2, G=2`) | 2,410.8 s | 2,546.4 s | 129.7 s | 33,373 | 13.84 | 1.00x | 1,519.6 s | 0.250 (2/8) | 8.90/12 (33.1 %) | 38.8 GiB | 28.9 % |
+| PR `#190` v1 (`c884980`, `K=4, G=2`) | 1,088.0 s | 1,270.9 s | 177.0 s | 22,614 | 20.78 | 1.50x | 1,639.3 s | 0.625 (5/8) | 4.14/12 (0.02 %) | 46.6 GiB | 41.9 % |
+| PR `#190` v2 (`K=4, G=1`) | 1,016.8 s | 1,123.0 s | 100.0 s | 30,478 | 29.97 | **2.17x** | 1,157.6 s | 0.375 (3/8) | 5.18/12 (0.0 %) | 44.7 GiB | 55.3 % |
+
+Batching Policy calls across workers and a full 100-task paired comparison remain open for formal Issue #35
+acceptance.
 
 ### GR00T N1.7 on `challenge_2026`
 

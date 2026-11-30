@@ -85,6 +85,8 @@ CACHE_LOCK = ".lock"
 CACHE_HOLDERS = ".holders"
 READY_SUFFIX = ".ready"
 CACHE_POLL_S = 2.0
+CACHE_WAIT_STAGGER_S = 10.0
+CACHE_STAGGER_FILE = ".launch-stagger.json"
 
 
 def process_start_time(pid: int) -> str | None:
@@ -160,8 +162,29 @@ def claim_texture_cache(root: Path, queue_dir: Path, scene: str) -> tuple[Path, 
                     encoding="utf-8",
                 )
                 partial.replace(entry)
-                return cache, not ready, time.monotonic() - started
+                waited = time.monotonic() - started
+                stagger_delay = 0.0
+                if ready and waited >= CACHE_POLL_S * 0.5 and CACHE_WAIT_STAGGER_S > 0:
+                    now = time.time()
+                    stagger_path = root / CACHE_STAGGER_FILE
+                    last_slot = 0.0
+                    try:
+                        raw = json.loads(stagger_path.read_text(encoding="utf-8"))
+                        last_slot = float(raw.get("next_slot", 0.0))
+                    except (OSError, ValueError, TypeError, AttributeError):
+                        last_slot = 0.0
+                    my_slot = max(now, last_slot)
+                    stagger_delay = max(0.0, my_slot - now)
+                    stagger_tmp = stagger_path.with_suffix(".tmp")
+                    stagger_tmp.write_text(
+                        json.dumps({"next_slot": my_slot + CACHE_WAIT_STAGGER_S}), encoding="utf-8"
+                    )
+                    stagger_tmp.replace(stagger_path)
+                break
         time.sleep(CACHE_POLL_S)
+    if stagger_delay > 0.0:
+        time.sleep(stagger_delay)
+    return cache, not ready, time.monotonic() - started
 
 
 def mark_texture_cache_ready(root: Path, scene: str) -> None:

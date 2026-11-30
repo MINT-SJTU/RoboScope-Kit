@@ -13,7 +13,7 @@
     "kit_cpu_threads": 3,
     "physx_threads": 2,
     "envs_per_worker": 1,
-    "instances_per_worker": 1,
+    "instances_per_worker": 5,
     "isaac_opt": true,
     "write_video": false,
     "ready_timeout_s": 1200,

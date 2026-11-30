@@ -81,7 +81,9 @@ class BehaviorBenchmarkFactory:
         )
         instances = min(INSTANCES_PER_TASK, math.ceil(items / PROBE_BASE_TASKS))
         count = max(min(items, PROBE_BASE_TASKS), math.ceil(items / instances))
-        return self._create(request, manifest, PROBE_TASKS[:count], instances)
+        return self._create(
+            request, manifest, PROBE_TASKS[:count], instances, instances_per_worker_override=1
+        )
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
         paths = self._runtime_paths(manifest)
@@ -134,6 +136,8 @@ class BehaviorBenchmarkFactory:
         manifest: BenchmarkManifest,
         tasks: tuple[str, ...],
         instances: int,
+        *,
+        instances_per_worker_override: int | None = None,
     ) -> BehaviorBenchmarkAdapter:
         self.validate_suite(request.suite)
         paths = self._runtime_paths(manifest)
@@ -158,8 +162,13 @@ class BehaviorBenchmarkFactory:
                 envs_per_worker=_env_int(
                     "ROBOSCOPE_BEHAVIOR_ENVS_PER_WORKER", int(defaults.get("envs_per_worker", 1))
                 ),
-                instances_per_worker=_env_int(
-                    "ROBOSCOPE_BEHAVIOR_INSTANCES_PER_WORKER", int(defaults.get("instances_per_worker", 1))
+                instances_per_worker=(
+                    instances_per_worker_override
+                    if instances_per_worker_override is not None
+                    else _env_int(
+                        "ROBOSCOPE_BEHAVIOR_INSTANCES_PER_WORKER",
+                        int(defaults.get("instances_per_worker", 1)),
+                    )
                 ),
                 isaac_opt=_env_bool("ROBOSCOPE_BEHAVIOR_ISAAC_OPT", bool(defaults.get("isaac_opt", True))),
             )

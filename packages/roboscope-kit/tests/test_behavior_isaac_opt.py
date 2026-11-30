@@ -239,3 +239,229 @@ def test_kit_policy_bridge_multi_env_chunking_and_early_finish() -> None:
     assert bridge.steps == [2, 4]
     assert bridge.queries_per_env == [1, 2]
     assert client.acts == [("ep_0", 0), ("ep_1", 0), ("ep_1", 3)]
+
+
+def test_order_tasks_for_cache_and_balance_interleaves_heavy_and_light() -> None:
+    from roboscope_kit.runtime.benchmarks.behavior.adapter import _order_tasks_for_cache_and_balance
+    from roboscope_kit.runtime.benchmarks.behavior.tasks import MAX_STEPS, TASK_NAMES, TASK_SCENES
+
+    single = ("turning_on_radio", "sweeping_garage", "hanging_pictures")
+    assert _order_tasks_for_cache_and_balance(single) == [
+        "sweeping_garage",
+        "hanging_pictures",
+        "turning_on_radio",
+    ]
+
+    short8 = (
+        "turning_on_radio",
+        "hanging_pictures",
+        "installing_smoke_detectors",
+        "make_microwave_popcorn",
+        "sweeping_garage",
+        "installing_a_modem",
+        "make_cabinet_doors",
+        "composting_waste",
+    )
+    ordered = _order_tasks_for_cache_and_balance(short8)
+    assert set(ordered) == set(short8)
+    assert len(ordered) == len(short8)
+    assert ordered[0] == "sweeping_garage"
+    assert ordered[1] == "composting_waste"
+    assert ordered[2] == "make_microwave_popcorn"
+    assert ordered[3] == "make_cabinet_doors"
+
+    full = _order_tasks_for_cache_and_balance(TASK_NAMES)
+    assert set(full) == set(TASK_NAMES)
+    assert len(full) == len(TASK_NAMES)
+    seen_steps: dict[str, int] = {}
+    remaining_per_scene: dict[str, int] = {}
+    for task in full:
+        scene = TASK_SCENES[task]
+        remaining_per_scene[scene] = remaining_per_scene.get(scene, 0) + 1
+    active: set[str] = set()
+    for task in full:
+        scene = TASK_SCENES[task]
+        if scene in seen_steps:
+            assert MAX_STEPS[task] <= seen_steps[scene]
+        seen_steps[scene] = MAX_STEPS[task]
+        active.add(scene)
+        assert len(active) <= 2, f"Too many active scenes: {active}"
+        remaining_per_scene[scene] -= 1
+        if remaining_per_scene[scene] == 0:
+            active.remove(scene)
+
+
+def test_factory_uses_manifest_instances_per_worker_but_probe_forces_one(tmp_path: Path) -> None:
+    import json
+
+    from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
+    from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+    from roboscope_kit.runtime.benchmarks.behavior.factory import BehaviorBenchmarkFactory
+
+    py = tmp_path / "python"
+    py.write_text("", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    manifest_file = tmp_path / "benchmark-manifest.json"
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 3,
+                "supported_benchmarks": ["behavior"],
+                "protocol_versions": {"behavior": "behavior-challenge-2026-v1"},
+                "supported_suites": {"behavior": ["challenge_2026_rgb224"]},
+                "runtime": {"python": "python", "data": "data"},
+                "defaults": {"episodes": 10, "instances_per_worker": 5},
+                "benchmark_protocols": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = load_benchmark_manifest(manifest_file)
+    req = BenchmarkRunRequest(
+        benchmark="behavior",
+        suite="challenge_2026_rgb224",
+        checkpoint_path=tmp_path / "ckpt",
+        output_dir=tmp_path / "out",
+        episodes=None,
+        quick_test=False,
+    )
+    factory = BehaviorBenchmarkFactory()
+    full_adapter = factory.create(req, manifest)
+    assert full_adapter.config.instances_per_worker == 5
+    assert len(full_adapter.work_items()) == 200
+
+    probe_adapter = factory.create_probe(req, manifest, concurrency=4)
+    assert probe_adapter.config.instances_per_worker == 1
+    assert all(item.expected_results == 1 for item in probe_adapter.work_items())
+
+
+def test_pinned_physx_staging_suppresses_redundant_syncs_and_flushes_exact() -> None:
+    th = pytest.importorskip("torch")
+    from roboscope_kit.runtime.benchmarks.behavior.isaac_opt_warp import install_pinned_physx_staging
+
+    sync_calls: list[str] = []
+
+    class FakeWP:
+        float32 = "f32"
+        int32 = "i32"
+
+        @staticmethod
+        def from_torch(t, dtype=None):
+            return t
+
+        @staticmethod
+        def copy(dst, src):
+            dst.copy_(src)
+
+        @staticmethod
+        def synchronize_stream(stream=None):
+            sync_calls.append("sync")
+
+        @staticmethod
+        def get_stream():
+            return "s0"
+
+    class FakeContactView:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def get_contact_force_matrix(self, dt: float):
+            self.step += 1
+            return th.full((2, 3, 3), float(self.step), dtype=th.float32)
+
+        def get_net_contact_forces(self, dt: float):
+            return th.full((2, 3), float(self.step) * 10.0, dtype=th.float32)
+
+    class FakeBodyView:
+        def __init__(self, cv: FakeContactView) -> None:
+            self.cv = cv
+
+        def get_transforms(self):
+            return th.full((2, 7), float(self.cv.step) * 0.5, dtype=th.float32)
+
+    cv = FakeContactView()
+    p_imp = th.zeros((4, 2, 3, 3), dtype=th.float32)
+    p_nf = th.zeros((4, 2, 3), dtype=th.float32)
+    p_tr = th.zeros((4, 2, 7), dtype=th.float32)
+    n_steps_gpu = th.zeros((1,), dtype=th.int32)
+    contact_api = SimpleNamespace(
+        _PENDING_STEPS=0,
+        _CONTACT_VIEW={0: cv},
+        _RIGID_BODY_VIEW={0: FakeBodyView(cv)},
+        _PENDING_IMPULSES={0: p_imp},
+        _PENDING_NET_FORCES={0: p_nf},
+        _PENDING_TRANSFORMS={0: p_tr},
+        _PENDING_IMPULSES_WP={0: p_imp},
+        _PENDING_NET_FORCES_WP={0: p_nf},
+        _PENDING_TRANSFORMS_WP={0: p_tr},
+        _N_STEPS_GPU=n_steps_gpu,
+    )
+
+    class FakeArtAPI:
+        _VIEW = SimpleNamespace(get_dof_positions=lambda: th.tensor([[1.5, -2.5]], dtype=th.float32))
+        _JOINT_POSITIONS = th.zeros((1, 2), dtype=th.float32)
+
+        @classmethod
+        def read_from_physx(cls):
+            raise AssertionError("should be wrapped")
+
+    sim = SimpleNamespace(
+        currently_stepping=True,
+        n_physics_timesteps_per_render=4,
+        get_physics_dt=lambda: 1.0 / 120.0,
+        _state_graph=object(),
+    )
+    ts = SimpleNamespace(graph_dirty=False)
+    wp_fake = FakeWP()
+
+    orig_empty = th.empty
+    orig_zeros = th.zeros
+
+    def _cpu_empty(*a, **kw):
+        kw.pop("pin_memory", None)
+        return orig_empty(*a, **kw)
+
+    def _cpu_zeros(*a, **kw):
+        kw.pop("pin_memory", None)
+        return orig_zeros(*a, **kw)
+
+    th.empty, th.zeros = _cpu_empty, _cpu_zeros
+    try:
+        res = install_pinned_physx_staging(
+            sim=sim,
+            wp_mod=wp_fake,
+            th_mod=th,
+            contact_api=contact_api,
+            articulated_api=FakeArtAPI,
+            tensorized_state=ts,
+        )
+        assert res["pinned_physx_staging"] is True
+
+        for _ in range(4):
+            contact_api.read_from_physx()
+            wp_fake.synchronize_stream(wp_fake.get_stream())
+        assert sync_calls == []
+        assert contact_api._PENDING_STEPS == 4
+
+        FakeArtAPI.read_from_physx()
+        wp_fake.synchronize_stream(wp_fake.get_stream())
+        assert sync_calls == []
+        assert int(n_steps_gpu[0]) == 4
+        assert float(p_imp[3, 0, 0, 0]) == 4.0
+        assert float(p_nf[2, 0, 0]) == 30.0
+        assert float(p_tr[1, 0, 0]) == 1.0
+        assert th.allclose(FakeArtAPI._JOINT_POSITIONS, th.tensor([[1.5, -2.5]]))
+
+        wp_fake.synchronize_stream(wp_fake.get_stream())
+        assert sync_calls == ["sync"]
+
+        ts.graph_dirty = True
+        contact_api._PENDING_STEPS = 0
+        contact_api.read_from_physx()
+        wp_fake.synchronize_stream(wp_fake.get_stream())
+        FakeArtAPI.read_from_physx()
+        wp_fake.synchronize_stream(wp_fake.get_stream())
+        assert sync_calls == ["sync", "sync"]
+    finally:
+        th.empty, th.zeros = orig_empty, orig_zeros
