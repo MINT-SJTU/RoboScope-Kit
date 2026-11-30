@@ -371,4 +371,9 @@ def _shard_summary(
 
 
 if __name__ == "__main__":
+    print(
+        "python -m roboscope_kit.runtime.benchmark.shard_merge is deprecated and will be removed in a later "
+        "version; use `roboscope merge`",
+        file=sys.stderr,
+    )
     raise SystemExit(main())

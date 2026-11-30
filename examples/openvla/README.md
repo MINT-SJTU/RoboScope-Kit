@@ -81,8 +81,7 @@ from the repository root.
 
    ```bash
    export OPENVLA_SEED=7
-   /sim/openvla-policy/env/bin/python -m roboscope_kit.runtime.benchmark \
-     --benchmark libero --suite libero_spatial \
+   /sim/openvla-policy/env/bin/python -m roboscope_kit eval libero libero_spatial \
      --checkpoint-source /models/openvla/spatial \
      --benchmark-manifest /sim/libero/benchmark-manifest.json \
      --policy-config /absolute/roboscope-policy.json \
@@ -92,7 +91,7 @@ from the repository root.
    Drop `--quick-test` for the default ten-task × 50-state evaluation (500 episodes).
    For a 50-episode block using states 0–4, replace it with `--episodes 5`.
    Add `--concurrency 2 --replicas 2` for fixed two-Worker/two-replica execution;
-   omit both flags to use SDK Autotune. To change suites, change both `--suite`
+   omit both flags to use SDK Autotune. To change suites, change both the suite
    and the matching checkpoint path. Use a new output directory for each run.
 
 ## Checkpoints
