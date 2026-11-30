@@ -597,8 +597,9 @@ def check_disk(install_dir: Path, required_gb: int) -> None:
 def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     """Install a built-in benchmark's runtime: copy what the package ships and register the directory.
 
-    The simulator is in the package, so the runtime is the manifest and the files beside it. ``eval`` and
-    ``check`` also run without this step, from the package's own copy.
+    The simulator is in the package, so the runtime is the manifest and the files beside it: the reference
+    checkpoint and an example Policy to run and edit. ``eval`` and ``check`` also run without this step, from
+    the package's own copy.
     """
 
     if given is None and roboscope_home() is None:
@@ -613,9 +614,18 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
             f"this roboscope-kit installation carries no {benchmark.value} benchmark; reinstall it"
         )
     print(f"{PROG} build {benchmark.value}: copying {source} to {install_dir}", file=sys.stderr)
-    shutil.copytree(source, install_dir, dirs_exist_ok=True)
+    # A rebuild keeps an example Policy that is already there: the user may have edited it.
+    kept = {policy.name for policy in install_dir.glob("*_policy.py")}
+    shutil.copytree(
+        source, install_dir, dirs_exist_ok=True,
+        ignore=lambda directory, names: kept & set(names) if Path(directory) == source else (),
+    )
     registry = register_runtime(benchmark, install_dir)
     print(f"{PROG} build {benchmark.value}: built {install_dir}; registered in {registry}")
+    for policy in sorted(install_dir.glob("*_policy.py")):
+        suites = " ".join(shipped_suites(benchmark))
+        command = f"{PROG} eval {benchmark.value} {suites} --policy {policy}"
+        print(f"{PROG} build {benchmark.value}: try `{command}`")
     return EXIT_OK
 
 

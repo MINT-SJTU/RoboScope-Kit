@@ -3,7 +3,9 @@
 
 """The Policy of the quick start: a proportional controller for the built-in toy ``reach`` suite.
 
-    roboscope eval toy reach --policy examples/toy/reach_policy.py
+``roboscope build toy <install-dir>`` copies this file into the install directory:
+
+    roboscope eval toy reach --policy <install-dir>/reach_policy.py
 """
 
 import json

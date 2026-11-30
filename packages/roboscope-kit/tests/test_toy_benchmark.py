@@ -30,7 +30,7 @@ from roboscope_kit.runtime.benchmarks.toy.tasks import (
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 MANIFEST = REPOSITORY / "benchmarks" / "toy" / "benchmark-manifest.json"
-EXAMPLE_POLICY = REPOSITORY / "examples" / "toy" / "reach_policy.py"
+EXAMPLE_POLICY = MANIFEST.parent / "reach_policy.py"
 
 ZERO_POLICY = """
 import numpy as np
@@ -211,8 +211,18 @@ def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
     assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
     assert (runtime / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
     assert (runtime / "checkpoint" / "controller.json").is_file()
+    assert (runtime / "reach_policy.py").read_bytes() == EXAMPLE_POLICY.read_bytes()
+    assert f"eval toy reach --policy {runtime / 'reach_policy.py'}" in capsys.readouterr().out
     assert cli.registered_runtimes() == {"toy": str(runtime)}
-    assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK  # A rebuild refreshes the directory.
+    # A rebuild refreshes the directory and keeps the Policy the user edited.
+    (runtime / "reach_policy.py").write_text("# edited\n", encoding="utf-8")
+    (runtime / cli.MANIFEST_NAME).write_text("{}", encoding="utf-8")
+    assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
+    assert (runtime / "reach_policy.py").read_text(encoding="utf-8") == "# edited\n"
+    assert (runtime / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
+    (runtime / "reach_policy.py").unlink()
+    assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
+    capsys.readouterr()
 
     args = cli.build_parser().parse_args(["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY)])
     argv = cli.plan_eval(args).argv
@@ -226,6 +236,19 @@ def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
     shutil.rmtree(runtime)
     shipped = cli.shipped_benchmark_dir(BenchmarkName.TOY, cli.MANIFEST_NAME)
     assert cli.plan_eval(args).manifest == shipped / cli.MANIFEST_NAME
+
+
+def test_built_policy_runs_from_the_install_directory(isolated) -> None:
+    runtime = isolated / "sim" / "toy"
+    assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
+    output = _evaluate(runtime / "reach_policy.py", isolated / "run")
+    assert output["result"]["successes"] == len(TASKS) * EPISODES_PER_TASK
+
+
+def test_readme_shows_the_shipped_policy() -> None:
+    readme = (REPOSITORY / "README.md").read_text(encoding="utf-8")
+    source = EXAMPLE_POLICY.read_text(encoding="utf-8")
+    assert source[source.index("import json"):] in readme
 
 
 def test_build_uses_roboscope_home(isolated, monkeypatch) -> None:

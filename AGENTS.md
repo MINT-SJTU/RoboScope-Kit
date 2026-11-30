@@ -13,7 +13,7 @@ A change is complete when it is committed, carries the required version bump, an
 | Path | Owns |
 | --- | --- |
 | `packages/roboscope-kit/` | The public `Policy` API, protocol client and server, benchmark runtime, and the evaluation protocol documents |
-| `benchmarks/<benchmark>/` | The benchmark's `benchmark-manifest.json`, the `build-runtime.sh` that builds its pinned simulator environment, and its pin files; RoboTwin also has its launcher and seed-cache tooling. The built-in `toy` ships complete: its manifest, reference checkpoint and guide, with no build script |
+| `benchmarks/<benchmark>/` | The benchmark's `benchmark-manifest.json`, the `build-runtime.sh` that builds its pinned simulator environment, and its pin files; RoboTwin also has its launcher and seed-cache tooling. The built-in `toy` ships complete: its manifest, reference checkpoint, example Policy and guide, with no build script |
 | `examples/starvla/` | The StarVLA `Policy` and one demo per benchmark, including the configurations behind the RoboScope Kit technical report |
 | `examples/xvla/` | The X-VLA `Policy` example: a stateful Policy serving several benchmarks |
 | `examples/xpolicylab/` | An XPolicyLab `Policy` example: serves any XPolicyLab policy on RoboDojo, validated with Simate-beta |
@@ -21,7 +21,6 @@ A change is complete when it is committed, carries the required version bump, an
 | `examples/robomimic/` | A robomimic model-zoo `Policy` example: per-episode RNN and RNG state, with a native comparison script |
 | `examples/maniskill/` | ManiSkill PPO and visual Policy examples, pinned checkpoint catalogs, native comparisons and task-specific model limitations |
 | `examples/rt1/` | An RT-1-X `Policy` example for SimplerEnv, with a runner for SimplerEnv's official scripts and an episode-by-episode comparison |
-| `examples/toy/` | The Policy of the quick start, for the built-in `toy` benchmark |
 | `ci/` and `.github/workflows/` | Build, compatibility, and PyPI release automation |
 
 When a path moves, update the source and every caller directly. Do not add compatibility wrappers or

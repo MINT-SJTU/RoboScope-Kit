@@ -5,10 +5,11 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 ## 0.9.0b5 - 2026-11-30
 
 - Add the built-in `toy` benchmark with the suite `reach`: a 2-D reaching task simulated in NumPy that ships
-  in the package. `roboscope eval toy reach --policy reach_policy.py` runs right after the install, with no
-  simulator build and no GPU, on Linux and macOS; `--checkpoint-source` defaults to the reference controller
-  the benchmark ships. `roboscope build toy <install-dir>` copies its manifest and checkpoint and registers
-  the directory, and `roboscope check toy` replays every episode; `eval` and `check` also run without a build. The quick start uses it with `examples/toy/reach_policy.py`.
+  in the package. `roboscope build toy <install-dir>` writes its manifest, a reference checkpoint and an
+  example Policy into the directory and registers it; `roboscope check toy` replays every episode; and
+  `roboscope eval toy reach --policy <install-dir>/reach_policy.py` runs right after the install, with no GPU,
+  on Linux and macOS. `--checkpoint-source` defaults to the reference checkpoint, and `eval` and `check` also
+  run without a build. The quick start uses these three commands.
 - A benchmark manifest can set `requires_gpu` to false, which lets the benchmark run on a host without a
   visible GPU (the Policy process then starts with `CUDA_VISIBLE_DEVICES` empty), and `concurrency` with
   `replicas`, which replace the K/g search when the command gives neither. Benchmarks other than `toy` set
