@@ -3,8 +3,9 @@
 
 """Registered SSH hosts (``roboscope hosts``) and multi-host evaluation (``roboscope eval ... --hosts``).
 
-``roboscope hosts add NAME DESTINATION`` sets up key login to an SSH destination, checks the kit there and
-records the host in ``$XDG_CONFIG_HOME/roboscope-kit/hosts.json``.
+``roboscope hosts add NAME DESTINATION`` sets up key login to an SSH destination, installs this machine's kit
+version there unless the host already has it, checks it and records the host in
+``$XDG_CONFIG_HOME/roboscope-kit/hosts.json``.
 
 ``roboscope eval ... --hosts a,b,c`` runs shard *i* of ``len(hosts)`` on host *i* with the same ``roboscope
 eval`` arguments, detached from the SSH session. This process checks every host first with ``roboscope eval
@@ -56,6 +57,9 @@ STOP_GRACE_SECONDS = 120.0
 CHECK_TIMEOUT_S = 600.0
 COMMAND_TIMEOUT_S = 120.0
 TRANSFER_TIMEOUT_S = 4 * 3600.0
+INSTALL_TIMEOUT_S = 3600.0
+# Installations `hosts add` makes, under the host's home; one directory per kit version.
+INSTALL_ROOT = ".local/share/roboscope-kit"
 HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 # What `roboscope merge` reads from a shard directory; evaluation-config.json exists for MetaWorld only.
 MERGE_INPUTS = ("manifest.json", "result.json", "evaluation-config.json", "queue/completed")
@@ -116,6 +120,56 @@ for name in names:
         pass
     report[name] = state
 print(json.dumps(report))
+"""
+
+
+# Runs on a host: installs $2 (a requirement, or wheel:<path under $HOME>) into $HOME/$1 from the index $3
+# (empty: the host's own configuration) and prints the path of its `roboscope`. Uses the first of a Python
+# 3.11+ with venv, uv, and conda or micromamba that the host has.
+INSTALL_SCRIPT = r"""
+set -u
+env="$HOME/$1"; requirement=$2; index=$3
+fail() { echo "$*" >&2; exit 4; }
+PATH="$PATH:$HOME/.local/bin:$HOME/miniconda3/bin:$HOME/miniforge3/bin:$HOME/anaconda3/bin:/opt/conda/bin"
+export PATH
+wheel=
+if [ "$requirement" != "${requirement#wheel:}" ]; then wheel=1; requirement="$HOME/${requirement#wheel:}"; fi
+installed=
+if [ -x "$env/bin/roboscope" ] && [ -e "$env/.installed" ]; then installed=1; fi
+if [ -n "$installed" ] && [ -z "$wheel" ]; then echo "$env/bin/roboscope"; exit 0; fi
+pip_install() {
+  if [ -n "$index" ]; then set -- --index-url "$index" "$@"; fi
+  "$env/bin/python" -m pip install --disable-pip-version-check --no-input "$@" >&2 ||
+    fail "pip install failed"
+}
+if [ -n "$installed" ]; then
+  # Replace the kit only, so runs that use this installation keep their other packages.
+  pip_install --force-reinstall --no-deps "$requirement"
+  pip_install "$requirement"
+  echo "$env/bin/roboscope"; exit 0
+fi
+rm -rf -- "$env"; mkdir -p -- "$(dirname -- "$env")" || fail "cannot write to $(dirname -- "$env")"
+python=
+for name in python3.15 python3.14 python3.13 python3.12 python3.11 python3 python; do
+  if found=$(command -v "$name") &&
+      "$found" -c 'import ensurepip, sys, venv; sys.exit(sys.version_info < (3, 11))' > /dev/null 2>&1; then
+    python=$found; break
+  fi
+done
+conda=$(command -v conda || command -v micromamba || true)
+if [ -n "$python" ]; then
+  "$python" -m venv "$env" >&2 || fail "$python -m venv failed"
+elif command -v uv > /dev/null 2>&1; then
+  uv venv --no-project --seed --python 3.11 "$env" >&2 || fail "uv venv failed"
+elif [ -n "$conda" ]; then
+  "$conda" create --yes --quiet -c conda-forge --prefix "$env" python=3.11 pip >&2 ||
+    fail "conda create failed"
+else
+  fail "no Python 3.11 or newer with venv, uv, conda or micromamba to install roboscope-kit with"
+fi
+pip_install "$requirement"
+: > "$env/.installed"
+echo "$env/bin/roboscope"
 """
 
 
@@ -338,6 +392,82 @@ def probe(entry: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
+def install_kit(destination: str, wheel: Path | None, index_url: str | None) -> list[str]:
+    """Install this machine's kit version on the host, apart from its other Pythons; return its command."""
+
+    version = cli.kit_version()
+    if version == "unknown":
+        raise cli.UsageError(
+            "this roboscope_kit is not an installed package, so the host cannot get the same version; "
+            "install roboscope-kit here first"
+        )
+    host = Host(destination)
+    requirement = f"roboscope-kit=={version}"
+    if wheel is not None:
+        if not wheel.is_file() or not wheel.name.startswith(f"roboscope_kit-{version}-"):
+            raise cli.UsageError(
+                f"--wheel must name a wheel file of this machine's roboscope-kit {version}: {wheel}"
+            )
+        remote = f"{INSTALL_ROOT}/{wheel.name}"
+        send_file(host, wheel, remote)
+        requirement = f"wheel:{remote}"
+    print(f"{cli.PROG} hosts: setting up roboscope-kit {version} on {destination}", file=sys.stderr)
+    script = _command_text(
+        ("sh", "-c", INSTALL_SCRIPT, "install", f"{INSTALL_ROOT}/{version}", requirement, index_url or "")
+    )
+    result = host.run(script, INSTALL_TIMEOUT_S)
+    if result.returncode != 0:
+        lines = [line for line in result.stderr.strip().splitlines() if line.strip()]
+        detail = "\n  ".join(lines[-6:]) or "no output"
+        raise cli.UsageError(
+            f"{destination}: installing roboscope-kit {version} failed:\n  {detail}\n"
+            "Give a reachable --index-url or a --wheel file, or install it there and give --roboscope"
+        )
+    return [result.stdout.strip().splitlines()[-1]]
+
+
+def send_file(host: Host, source: Path, target: str) -> None:
+    script = f"mkdir -p {_q(str(Path(target).parent))} && cat > {_q(target)}"
+    with open(source, "rb") as handle:
+        try:
+            result = subprocess.run(
+                host.argv(script), stdin=handle, capture_output=True, timeout=INSTALL_TIMEOUT_S, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise cli.UsageError(f"{host.destination}: copying {source.name} did not finish") from exc
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise cli.UsageError(f"{host.destination}: copying {source.name} failed: {detail}")
+
+
+def add_host(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The entry ``hosts add`` registers and what its ``roboscope hosts probe`` reports."""
+
+    entry = host_entry(args.name, args.destination, args.roboscope or DEFAULT_ROBOSCOPE, args.dir)
+    installs = args.roboscope is None and not args.no_install
+    if not installs and (args.wheel is not None or args.index_url is not None):
+        raise cli.UsageError("--wheel and --index-url do not go with --roboscope or --no-install")
+    ensure_key_login(entry["destination"], interactive=sys.stdin.isatty())
+    if installs:
+        report = None
+        if args.wheel is None:
+            with suppress(HostError):
+                report = probe(entry)
+        if report is not None and report.get("kit_version") == cli.kit_version():
+            return entry, report
+        entry["roboscope"] = install_kit(entry["destination"], args.wheel, args.index_url)
+    try:
+        report = probe(entry)
+    except HostError as exc:
+        raise cli.UsageError(str(exc)) from exc
+    if installs and report.get("kit_version") != cli.kit_version():
+        raise cli.UsageError(
+            f"{entry['destination']}: installed roboscope-kit {report.get('kit_version')} instead of "
+            f"{cli.kit_version()}"
+        )
+    return entry, report
+
+
 def describe_probe(name: str, entry: dict[str, Any], report: dict[str, Any] | HostError) -> str:
     if isinstance(report, HostError):
         return f"{name}  {entry['destination']}  unreachable: {report}"
@@ -372,12 +502,7 @@ def command_hosts(args: argparse.Namespace) -> int:
     if action == "add":
         if HOST_NAME.fullmatch(args.name) is None:
             raise cli.UsageError(f"{args.name!r} is not a host name: use letters, digits, '.', '-' and '_'")
-        entry = host_entry(args.name, args.destination, args.roboscope, args.dir)
-        ensure_key_login(entry["destination"], interactive=sys.stdin.isatty())
-        try:
-            report = probe(entry)
-        except HostError as exc:
-            raise cli.UsageError(str(exc)) from exc
+        entry, report = add_host(args)
         hosts = registered_hosts()
         hosts[args.name] = {key: entry[key] for key in ("destination", "roboscope", "dir")}
         registry = write_registry(hosts)

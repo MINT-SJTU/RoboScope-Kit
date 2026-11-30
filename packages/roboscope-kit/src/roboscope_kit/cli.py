@@ -644,6 +644,13 @@ def check_disk(install_dir: Path, required_gb: int) -> None:
 
 
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
+    if args.hosts is not None:
+        from roboscope_kit import build_hosts
+
+        return build_hosts.run(args)
+    for flag, given in (("--env", args.env), ("--detach", args.detach)):
+        if given:
+            raise UsageError(f"{flag} needs --hosts")
     benchmark = BenchmarkName(args.benchmark)
     if benchmark not in BUILDABLE_BENCHMARKS:
         given = str(install_dir_for(benchmark, args.install_dir)) if args.install_dir else "<install-dir>"
@@ -651,6 +658,14 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
     check_disk(install_dir, BUILDABLE_BENCHMARKS[benchmark])
+    if args.dry_run:
+        report = {
+            "command": "build", "dry_run": True, "benchmark": benchmark.value, "kit_version": kit_version(),
+            "python": str(_absolute(sys.executable)), "script": str(script), "install_dir": str(install_dir),
+            "built": (install_dir / MANIFEST_NAME).is_file(),
+        }
+        print(json.dumps(report, sort_keys=True, indent=None if args.json else 2))
+        return EXIT_OK
     env = {**os.environ, "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable))}
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
     result = run(["bash", str(script), str(install_dir)], env=env, check=False)
@@ -798,6 +813,25 @@ def build_parser() -> argparse.ArgumentParser:
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
         help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>; one of the two is required)",
     )
+    build.add_argument(
+        "--hosts", metavar="HOSTS", help="build on each of these comma-separated registered hosts or SSH "
+        "destinations; INSTALL_DIR names a directory on each host (see `roboscope hosts`)",
+    )
+    build.add_argument(
+        "--env", action="append", default=[], metavar="NAME=VALUE", help="with --hosts: an environment "
+        "variable for the build on every host, such as a proxy or mirror; repeat for more",
+    )
+    build.add_argument(
+        "--detach", action="store_true", help="with --hosts: start the builds and return; run the same "
+        "command to follow them",
+    )
+    build.add_argument(
+        "--dry-run", action="store_true", help="check the arguments and the disk and print what would be "
+        "built; with --hosts, check every host",
+    )
+    build.add_argument(
+        "--json", action="store_true", help="with --hosts or --dry-run: print the result as one JSON line",
+    )
     build.set_defaults(handler=command_build)
 
     merge = commands.add_parser(
@@ -844,8 +878,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="SSH destination: an ~/.ssh/config host, user@host or ssh://user@host:port",
     )
     add.add_argument(
-        "--roboscope", default="roboscope", metavar="COMMAND",
-        help="the roboscope command on the host (default: roboscope on its PATH)",
+        "--roboscope", metavar="COMMAND",
+        help="the roboscope command on the host, used as it is (default: roboscope on its PATH if it is this "
+        "machine's version, else an installation of this version that `hosts add` makes)",
+    )
+    add.add_argument(
+        "--no-install", action="store_true", help="do not install roboscope-kit on the host",
+    )
+    add.add_argument(
+        "--wheel", type=Path, metavar="FILE", help="install this roboscope-kit wheel from this machine "
+        "instead of this machine's version from the package index",
+    )
+    add.add_argument(
+        "--index-url", metavar="URL", help="package index for the installation (default: the host's own)",
     )
     add.add_argument(
         "--dir", default="roboscope-runs", metavar="DIR",
