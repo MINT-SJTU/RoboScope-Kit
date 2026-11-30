@@ -132,7 +132,7 @@ def _msgpack_object(value):
         return value
     data = value.get("data")
     if not isinstance(data, bytes):
-        raise RuntimeError("Policy array data must be a MessagePack bin value")
+        raise TypeError("Policy array data must be a MessagePack bin value")
     dtype = np.dtype(value["dtype"])
     if dtype.hasobject:
         raise RuntimeError("Policy object arrays are not supported")
