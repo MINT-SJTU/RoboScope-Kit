@@ -14,21 +14,32 @@ Formal evaluation throughput is `episodes / sum(evaluation_s)` (`evaluation_s` i
 `phase_timings.evaluation_s`, from first episode dispatch to last terminal record), reported alongside
 `sum(total_steps) / sum(evaluation_s)` and end-to-end CLI wall time.
 
-## Headline comparison on `libero_goal_object` (`K=16, g=4`, `--cuda-mps`, 3 runs/arm, 2026-11-30)
+## Headline comparison on `libero_goal_object` (`K=16, g=4`, `--cuda-mps`, 3 runs/arm, 2026-12-01)
 
-Three interleaved 500-episode passes per arm (`--run-cache off`) on `libero_goal_object` comparing
-`origin/main` (`7734935`, Kit `0.9.0b1`) against `chunk_camera_rendering` + `policy_encoding: "msgpack"`
-(arm 2 of the `2026-11-30` ablation at `d8c4657`; see PR #214 for the dropped intermediate arms):
+Clean unpatched simulator runtime built from scratch with `benchmarks/libero_pro/build-runtime.sh` and
+verified with `roboscope check libero_pro`, followed by three interleaved 500-episode passes per arm
+(`--run-cache off`) on `libero_goal_object` comparing `origin/main` (`7d94531`) against final runtime
+commit `8552da4` (`policy_encoding: "msgpack"` + `chunk_camera_rendering: true`, zero `robosuite`
+patches):
 
-| Arm | `evaluation_s` (`r1, r2, r3`) | `evaluation_s` (`mean ± SD`) | `steps/s` (`mean ± SD`) | Speedup | Successes (`mean ± SD`) |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `main` (`7734935`, JSON, gating off) | `299.17, 296.11, 299.63` | 298.30 ± 1.91 s | 276.50 ± 1.37 | 1.000× | 341.0 ± 3.6 |
-| `d8c4657` (`msgpack` + `chunk_camera_rendering` + dropped `compiled_model_cache`) | `268.95, 268.91, 267.88` | **268.58 ± 0.61 s** | **306.44 ± 1.27** | **1.111×** | 342.7 ± 0.6 |
+| Arm | `evaluation_s` (`r1, r2, r3`) | `evaluation_s` (`mean ± SD`) | `steps/s` (`mean ± SD`) | `cli_wall_s` (`mean ± SD`) | Speedup | Successes (`mean ± SD`) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `main` (`7d94531`, JSON, gating off) | `309.11, 302.08, 304.28` | 305.16 ± 3.59 s | 269.68 ± 2.92 | 365.48 ± 25.15 s | 1.000× | 340.0 ± 3.0 |
+| **`8552da4` (`msgpack` + `chunk_camera_rendering`)** | **`281.51, 273.57, 278.09`** | **277.72 ± 3.98 s** | **295.32 ± 2.65** | **324.54 ± 3.35 s** | **1.099×** | **343.0 ± 4.6** |
 
-In that ablation, `chunk_camera_rendering` alone accounted for **`−27.26 s`** (`295.84 ± 0.97 s` →
-`268.58 ± 0.61 s`, `+10.1%` `steps/s`, skipping `153,469` of `174,607` RGB renders per 500-episode run,
-`87.9%`). A single-run confirmation of `ce1d7a0` (same configuration before `compiled_model_cache` was
-dropped) measured `270.46 s`, `299.10 steps/s`, `351/500` successes (`312.6 steps/s` steady rate).
+- **Throughput:** **`1.099×`** (`−27.44 s` formal `evaluation_s`, **`+9.51%`** `steps/s`, `1.126×`
+  `cli_wall_s`), with zero range overlap across all 3 interleaved rounds (`main` `302.08–309.11 s` vs
+  `8552da4` `273.57–281.51 s`; `20.57 s` separation). Worker non-Policy episode time dropped from
+  `1,516.36 s` to `1,174.08 s` (`−22.6%`), and `ChunkCameraGate` skipped `153,442 / 151,374 / 154,066`
+  RGB renders (`mean 152,961` of `174,023`, **`87.9%`**, backed by `queue/completed/item-*.json` in the
+  `2026-12-01` release).
+- **Correctness:** `500/500` episodes completed per run (`0` failures, `0` OOMs); `51/500` episodes
+  varied across any of the 6 runs and **`0/500`** were 3-vs-3 opposite between `main` and `8552da4`.
+- **Ablation provenance (2026-11-30):** In the earlier 5-arm × 3-repeat ablation on `libero_goal_object`
+  (see PR #214 for the dropped intermediate arms), `chunk_camera_rendering` alone accounted for
+  **`−27.26 s`** (`295.84 ± 0.97 s` → `268.58 ± 0.61 s`, `+10.1%` `steps/s`, no overlap), while a
+  single-run confirmation of `ce1d7a0` (before `compiled_model_cache` was dropped) measured `270.46 s`,
+  `299.10 steps/s`, `351/500` successes (`312.6 steps/s` steady rate).
 
 ## Zero-simulator Policy ceiling on `libero_goal_object` (`g=4`, `--cuda-mps`, 2026-11-30)
 
@@ -148,6 +159,8 @@ roboscope eval libero_pro libero_goal_object \
 
 ## Raw evidence
 
+- [2026-12-01 clean-build headline release (`7d94531` vs `8552da4`, 6 interleaved runs)](https://github.com/Tab-ibito/RoboScope-Kit/releases/tag/pr214-libero-pro-evidence-2026-12-01)
+  (`pr214-headline-evidence.tar.gz`, `headline_report.json`, `clean-build-head.log`, `SHA256SUMS`)
 - [2026-11-30 ablation and zero-simulator ceiling release](https://github.com/Tab-ibito/RoboScope-Kit/releases/tag/pr214-libero-pro-evidence-2026-11-30)
   (`pr214-round2-evidence.tar.gz`, `round2_report.json`, `measure_policy_ceiling.py`, `clean-build-final.log`, `confirm-final-result.json`, `SHA256SUMS`)
 - [2026-11-29 full 16-suite and 4-suite 3-repeat release (`8d12cf4` vs `534f746`)](https://github.com/Tab-ibito/RoboScope-Kit/releases/tag/pr214-libero-pro-evidence-2026-11-29)
