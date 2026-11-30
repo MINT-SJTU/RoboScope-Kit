@@ -59,8 +59,8 @@ Use a new or empty `--output-dir` for each quick test, self-test, or evaluation.
 containing `errors.jsonl` alone can be retried in place. Existing run artifacts are preserved, not resumed.
 Keep shell and scheduler logs outside the output directory.
 
-Run the benchmark CLI from a Python that has `roboscope-kit` installed, in the X-VLA checkout: the Policy starts in the
-current directory, with the `xvla` environment's Python. For example LIBERO-10:
+Run the benchmark CLI with the `xvla` environment active and in the X-VLA checkout: the Policy runs with the environment's
+Python and starts in the current directory. For example LIBERO-10:
 
 ```bash
 export XVLA_ROOT=/path/to/RoboScope-Kit/examples/xvla   # defaults to this directory for the Policy
@@ -68,7 +68,7 @@ cd "$XVLA_ROOT/X-VLA"
 roboscope eval libero libero_10 \
     --checkpoint-source "$XVLA_ROOT/checkpoints/libero" \
     --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
-    --policy "/path/to/envs/xvla/bin/python $XVLA_ROOT/xvla_demo_policy.py" \
+    --policy "$XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/libero_10
 ```
 
@@ -79,7 +79,7 @@ export ROBOTWIN_RUNTIME_ROOT=/path/to/robotwin-install/RoboTwin
 roboscope eval robotwin demo_clean \
     --checkpoint-source "$XVLA_ROOT/checkpoints/robotwin" \
     --benchmark-manifest /path/to/robotwin-install/benchmark-manifest.json \
-    --policy "/path/to/envs/xvla/bin/python $XVLA_ROOT/xvla_demo_policy.py" \
+    --policy "$XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/demo_clean
 ```
 

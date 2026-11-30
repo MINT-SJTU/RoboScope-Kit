@@ -391,13 +391,13 @@ LIBERO-Pro registry and checks it has 10 tasks, a BDDL file per task, and 50 ini
 manifest layout matches section 1 with `benchmark_root` set to `LIBERO-PRO`. `roboscope check` additionally
 checks that each suite has its 10 BDDL and 10 initial-state files.
 
-Evaluate one suite per run, for example with the StarVLA demo snapshot:
+Evaluate one suite per run, for example with the StarVLA demo snapshot, in the StarVLA checkout and environment:
 
 ```bash
 roboscope eval libero_pro libero_goal_task \
     --checkpoint-source /models/starvla-libero \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy "/path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py" \
+    --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
     --output-dir /runs/libero_pro/libero_goal_task
 ```
 

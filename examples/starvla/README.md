@@ -53,21 +53,22 @@ below are placeholders.
      libero /models/starvla-libero
    ```
 
-4. Evaluate with the benchmark CLI, from any Python environment that has `roboscope-kit` installed. Run it
-   from the StarVLA checkout: the Policy starts in the current directory and imports StarVLA from there.
-   `--policy` runs the `starVLA` environment's Python on `starvla_libero_policy.py` for the LIBERO demo, on
-   `starvla_simpler_policy.py` for the SimplerEnv demo, and on `starvla_policy.py` for every other demo. The run
-   snapshot is the checkpoint source:
+4. Evaluate with the benchmark CLI, with the `starVLA` environment active and from the StarVLA checkout: the
+   Policy runs with the environment's Python, starts in the current directory and imports StarVLA from there.
+   `--policy` is `starvla_libero_policy.py` for the LIBERO demo, `starvla_simpler_policy.py` for the SimplerEnv
+   demo, and `starvla_policy.py` for every other demo. The run snapshot is the checkpoint source:
 
    ```bash
    cd /path/to/starVLA
    roboscope eval libero libero_10 \
        --checkpoint-source /models/starvla-libero \
        --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
-       --policy "/path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py" \
+       --policy /path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py \
        --output-dir /runs/starvla/libero_10
    ```
 
+   To run `roboscope` from another environment, name the Policy's Python:
+   `--policy "/path/to/envs/starVLA/bin/python .../starvla_libero_policy.py"`.
    Add `--quick-test` for a short smoke run, or `--concurrency K --replicas G` to evaluate at a fixed K/g
    instead of letting Autotune choose. Results, progress, and logs are written under `--output-dir`.
 
@@ -272,7 +273,7 @@ evaluator on the checkpoint as downloaded from Hugging Face (the same file):
 roboscope eval simpler_env widowx_visual_matching --concurrency 2 --replicas 1 \
     --checkpoint-source /models/starvla-simpler \
     --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
-    --policy "/path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/starvla_simpler_policy.py" \
+    --policy /path/to/RoboScope-Kit/examples/starvla/starvla_simpler_policy.py \
     --output-dir /runs/starvla/widowx-kit
 STARVLA_ROOT=/path/to/starVLA STARVLA_PYTHON=/path/to/envs/starVLA/bin/python SIM_PYTHONPATH=/path/to/client-deps \
     bash /path/to/RoboScope-Kit/examples/starvla/simpler_env/run_native.sh \
