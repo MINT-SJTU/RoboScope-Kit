@@ -154,9 +154,11 @@ def test_factory_reads_render_mode_from_manifest_and_env(
     monkeypatch.delenv("EVO_DEXBENCH_RENDER_MODE", raising=False)
     monkeypatch.delenv("EVO_DEXBENCH_RENDER_SERVICES_PER_GPU", raising=False)
     req = BenchmarkRunRequest(
-        benchmark="evo_dexbench",
+        benchmark=BenchmarkName.EVO_DEXBENCH,
         suite="single_hand",
         checkpoint_path=tmp_path / "ckpt",
+        output_dir=tmp_path / "out",
+        quick_test=False,
         episodes=NATIVE_ENVS,
     )
     adapter = EvoDexBenchBenchmarkFactory().create(
