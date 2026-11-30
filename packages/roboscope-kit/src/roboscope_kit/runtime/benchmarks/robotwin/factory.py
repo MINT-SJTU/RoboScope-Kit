@@ -17,6 +17,7 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import ROBOTWIN_ALL_TASKS, RoboTwinBenchmarkAdapter, RoboTwinRuntimeConfig
 from .seed_protocol import protocol_suite, validate_seed_cache_generation
@@ -33,21 +34,30 @@ class RoboTwinBenchmarkFactory:
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> RoboTwinBenchmarkAdapter:
-        tasks = self._tasks(manifest)
-        if request.quick_test:
-            tasks = tasks[:1]
-        episodes = self._episodes(request, manifest)
+        selection = self.selection(request, manifest)
         adapter = self._create(
             request,
             manifest,
-            tasks,
-            episodes,
+            selection.tasks,
+            next(iter(selection.counts.values())),
             protocol_run=not request.quick_test,
-            require_exact_episodes=not request.quick_test,
         )
         if not request.quick_test:
-            self._validate_formal_generation(adapter, manifest, tasks, episodes)
+            # The generation always holds every task with every formal episode; a reduced run takes the
+            # first seeds of its tasks from it.
+            formal_episodes = next(iter(selection.full.values()))
+            self._validate_formal_generation(adapter, manifest, tuple(selection.full), formal_episodes)
         return adapter
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        tasks = self._tasks(manifest)
+        protocol = manifest.benchmark_protocols[BenchmarkName.ROBOTWIN]
+        formal = int(protocol_suite(protocol, request.suite)["episodes_per_task"])
+        default = int(manifest.defaults.get("episodes", 1))
+        if not request.quick_test and request.episodes is None and not 1 <= default <= formal:
+            raise ValueError(f"RoboTwin manifest episodes must be in [1, {formal}]")
+        return select(request, dict.fromkeys(tasks, formal), default=default)
 
     @staticmethod
     def _validate_formal_generation(
@@ -102,7 +112,6 @@ class RoboTwinBenchmarkFactory:
             selected,
             episodes,
             protocol_run=True,
-            require_exact_episodes=False,
         )
         formal_episodes = int(protocol_suite(protocol, request.suite)["episodes_per_task"])
         self._validate_formal_generation(adapter, manifest, tasks, formal_episodes)
@@ -149,7 +158,6 @@ class RoboTwinBenchmarkFactory:
         episodes: int,
         *,
         protocol_run: bool,
-        require_exact_episodes: bool,
     ) -> RoboTwinBenchmarkAdapter:
         self.validate_suite(request.suite)
         # The Scanner cache is mandatory for a full evaluation run (it makes the
@@ -174,8 +182,6 @@ class RoboTwinBenchmarkFactory:
             seed_cache_dir = generation_root / generation_digest
             protocol_id = str(protocol["protocol_id"])
             instruction_seed_limit = int(suite_protocol["seed_selection"]["instruction_seed_limit"])
-            if require_exact_episodes and episodes != int(suite_protocol["episodes_per_task"]):
-                raise ValueError("RoboTwin formal episodes must match the benchmark protocol")
         return RoboTwinBenchmarkAdapter(
             RoboTwinRuntimeConfig(
                 sdk_python=Path(sys.executable),
@@ -210,17 +216,6 @@ class RoboTwinBenchmarkFactory:
         if tasks != ROBOTWIN_ALL_TASKS:
             raise ValueError("RoboTwin benchmark protocol tasks must match the official task order")
         return tasks
-
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", 1))
-        if value < 1:
-            raise ValueError("RoboTwin episodes must be positive")
-        return value
-
-
 
 
 __all__ = ["RoboTwinBenchmarkFactory"]

@@ -1,0 +1,121 @@
+# Copyright 2026 RoboScope Team
+# SPDX-License-Identifier: Apache-2.0
+
+"""Which episodes of the full evaluation one run evaluates (``--tasks`` and ``--episodes``)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from .factories import BenchmarkRunRequest
+
+
+@dataclass(frozen=True)
+class Selection:
+    """Episodes per selected task, next to the episodes per task of the full evaluation.
+
+    ``counts`` is in suite order, so selecting every task equals leaving ``--tasks`` out. ``inexact`` says
+    why episodes of a reduced run may differ from the full evaluation's, when they may.
+    """
+
+    counts: Mapping[str, int]
+    full: Mapping[str, int]
+    inexact: str | None = None
+
+    @property
+    def tasks(self) -> tuple[str, ...]:
+        return tuple(self.counts)
+
+    @property
+    def partial(self) -> bool:
+        return dict(self.counts) != dict(self.full)
+
+    def describe(self) -> dict[str, Any]:
+        """The ``selection`` object of ``result.json``: the requested workload, before any sharding."""
+
+        sizes = set(self.counts.values())
+        return {
+            "partial": self.partial,
+            "episodes": sum(self.counts.values()),
+            "full_episodes": sum(self.full.values()),
+            "tasks": list(self.counts),
+            "full_tasks": len(self.full),
+            "episodes_per_task": sizes.pop() if len(sizes) == 1 else dict(self.counts),
+        }
+
+
+def parse_tasks(text: str | None) -> tuple[str, ...] | None:
+    """The names in a comma-separated ``--tasks`` value."""
+
+    if text is None:
+        return None
+    names = tuple(name.strip() for name in text.split(","))
+    if not all(names):
+        raise ValueError("--tasks must be a comma-separated list of task names")
+    return names
+
+
+def select(
+    request: BenchmarkRunRequest,
+    full: Mapping[str, int],
+    *,
+    default: int | None = None,
+    quick_task: str | None = None,
+    quick_episodes: int = 1,
+    multiple: int = 1,
+    available: str | None = None,
+    inexact: str | None = None,
+) -> Selection:
+    """Apply the request to ``full``, the suite's tasks and their episode counts.
+
+    ``default`` is the manifest's episode count per task, ``multiple`` the size of an indivisible episode
+    group, ``quick_task`` the quick test's own task, and ``available`` how an error lists the tasks, by
+    default all their names. One error names every problem.
+    """
+
+    problems = []
+    requested = request.tasks
+    if requested is not None:
+        unknown = list(dict.fromkeys(name for name in requested if name not in full))
+        repeated = list(dict.fromkeys(name for name in requested if requested.count(name) > 1))
+        if unknown:
+            problems.append(f"{request.suite} has no task {', '.join(map(repr, unknown))}")
+        if repeated:
+            problems.append(f"repeated task {', '.join(map(repr, repeated))}")
+        if problems:
+            problems.append(f"the tasks of {request.suite} are {available or ', '.join(full)}")
+    known = tuple(task for task in full if requested is None or task in requested)
+    if request.episodes is not None and not request.quick_test:
+        problems += _episode_problems(request, {task: full[task] for task in known or full}, multiple)
+    if problems:
+        raise ValueError("; ".join(problems))
+    if request.quick_test:
+        counts = {quick_task if quick_task and requested is None else known[0]: quick_episodes}
+    else:
+        value = request.episodes if request.episodes is not None else default
+        counts = {task: full[task] if value is None else value for task in known}
+    return Selection(counts, full, inexact)
+
+
+def _episode_problems(request: BenchmarkRunRequest, limits: Mapping[str, int], multiple: int) -> list[str]:
+    episodes = request.episodes
+    name = request.benchmark.value
+    if episodes < 1:
+        return [f"{name} episodes must be positive"]
+    problems = []
+    exceeded = {task: limit for task, limit in limits.items() if episodes > limit}
+    if exceeded:
+        if len(set(limits.values())) == 1:
+            listed = f"every task has {next(iter(limits.values()))}"
+        else:
+            shown = exceeded if len(limits) > 10 else limits
+            listed = ", ".join(f"{task} has {limit}" for task, limit in shown.items())
+        problems.append(f"{name} --episodes {episodes} exceeds the full evaluation: {listed}")
+    if episodes % multiple:
+        problems.append(f"{name} --episodes must be a multiple of {multiple}; received {episodes}")
+    return problems
+
+
+__all__ = ["Selection", "parse_tasks", "select"]

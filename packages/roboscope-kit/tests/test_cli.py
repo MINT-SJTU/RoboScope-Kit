@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from datetime import datetime
@@ -61,6 +62,13 @@ def _parse(*argv: str):
     return cli.build_parser().parse_args(list(argv))
 
 
+def _plan(args, now=NOW) -> cli.Invocation:
+    """The plan of a command that runs one suite."""
+
+    (invocation,) = cli.plan_evals(args, now).runs.values()
+    return invocation
+
+
 def _flag(argv: list[str], name: str) -> str:
     return argv[argv.index(name) + 1]
 
@@ -73,7 +81,7 @@ def test_eval_argv_forwards_every_option_under_its_runtime_name(home):
         "--concurrency", "2", "--replicas", "1", "--run-cache", "off", "--cuda-mps", "--profile",
         "--shard-index", "1", "--shard-count", "2", "--shard-episodes", "50",
     )
-    invocation = cli.plan_eval(args, NOW)
+    invocation = _plan(args, NOW)
     argv = invocation.argv
     assert argv[:2] == ["--benchmark", "libero"] and _flag(argv, "--suite") == "libero_10"
     assert _flag(argv, "--benchmark-manifest") == str(runtime / "benchmark-manifest.json")
@@ -96,7 +104,7 @@ def test_eval_leaves_runtime_defaults_to_the_runtime(home):
     _runtime(home / "sim")
     args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",
                   "--runtime", str(home / "sim" / "benchmark-manifest.json"))
-    argv = cli.plan_eval(args, NOW).argv
+    argv = _plan(args, NOW).argv
     for name in ("--episodes", "--eval-mode", "--run-cache", "--concurrency", "--shard-index"):
         assert name not in argv
     parsed = runtime_cli.parse_args(argv)
@@ -107,25 +115,25 @@ def test_default_output_directory_is_new_and_names_the_run(home):
     _runtime(home / "sim")
     base = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",
             "--runtime", str(home / "sim")]
-    first = cli.plan_eval(_parse(*base), NOW).output_dir
+    first = _plan(_parse(*base), NOW).output_dir
     assert first == Path.cwd() / "roboscope-runs" / "libero-libero_10-20261127-093005"
     first.mkdir(parents=True)
-    assert cli.plan_eval(_parse(*base), NOW).output_dir.name == "libero-libero_10-20261127-093005-2"
-    quick = cli.plan_eval(_parse(*base, "--quick-test"), NOW).output_dir
+    assert _plan(_parse(*base), NOW).output_dir.name == "libero-libero_10-20261127-093005-2"
+    quick = _plan(_parse(*base, "--quick-test"), NOW).output_dir
     assert quick.name == "libero-libero_10-quick-20261127-093005"
 
 
 def test_manifest_comes_from_the_registry_then_roboscope_home(home, monkeypatch):
     args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt")
     with pytest.raises(cli.UsageError, match="roboscope build libero"):
-        cli.plan_eval(args, NOW)
+        _plan(args, NOW)
     monkeypatch.setenv("ROBOSCOPE_HOME", str(home / "rh"))
     _runtime(home / "rh" / "libero")
-    assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
+    assert _flag(_plan(args, NOW).argv, "--benchmark-manifest") == str(
         home / "rh" / "libero" / "benchmark-manifest.json")
     registered = _runtime(home / "data" / "libero-runtime")
     cli.register_runtime(BenchmarkName.LIBERO, registered)
-    assert _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest") == str(
+    assert _flag(_plan(args, NOW).argv, "--benchmark-manifest") == str(
         registered / "benchmark-manifest.json")
     stored = json.loads((home / "config" / "roboscope-kit" / "runtimes.json").read_text())
     assert stored == {"schema_version": 1, "runtimes": {"libero": str(registered)}}
@@ -163,7 +171,7 @@ def test_policy_script_runs_with_this_python_in_the_current_directory(home):
         hashlib.sha256(text.encode()).hexdigest() + ".json")
     assert cli.policy_from_args(args, BenchmarkName.LIBERO) == path  # same input, same file
     _runtime(home / "sim")
-    invocation = cli.plan_eval(_policy_args(str(script), "--runtime", str(home / "sim")), NOW)
+    invocation = _plan(_policy_args(str(script), "--runtime", str(home / "sim")), NOW)
     assert _flag(invocation.argv, "--policy-config") == str(path)
     assert not str(path).startswith(str(invocation.output_dir))
 
@@ -474,6 +482,184 @@ def test_eval_json_summary_and_failure_exit_code(home, monkeypatch, capsys):
     assert "episodes" not in summary and summary.get("error") is None
 
 
+SUITES = ("libero_spatial", "libero_goal")
+
+
+def _eval_suites(home, *options: str) -> list[str]:
+    _runtime(home / "sim", suites=SUITES)
+    (home / "ckpt").touch()
+    return ["eval", "libero", *SUITES, "--policy", "p.py", "--checkpoint", str(home / "ckpt"),
+            "--runtime", str(home / "sim"), "--output-dir", "out", *options]
+
+
+def _fake_suites(monkeypatch, outcomes):
+    """Replace the runtime's evaluation; ``outcomes`` gives each suite's exit code, result or exception."""
+
+    ran = []
+
+    def main(argv):
+        suite = _flag(argv, "--suite")
+        ran.append(suite)
+        outcome = outcomes.get(suite, {"result": {"episodes": 10, "successes": 7, "success_rate": 0.7}})
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if isinstance(outcome, int):
+            return outcome
+        output = Path(_flag(argv, "--output-dir"))
+        output.mkdir(parents=True)
+        (output / "result.json").write_text(json.dumps(outcome))
+        return 0
+
+    monkeypatch.setattr(runtime_cli, "main", main)
+    return ran
+
+
+@pytest.mark.parametrize("words, suites", [
+    ("libero --policy p.py --checkpoint c libero_10", ["libero_10"]),
+    ("--policy p.py --checkpoint c libero libero_10", ["libero_10"]),
+    ("libero libero_10 --policy p.py --checkpoint c", ["libero_10"]),
+    ("--policy p.py libero --checkpoint c libero_10 --json", ["libero_10"]),
+    ("libero --policy p.py --checkpoint c -- libero_10", ["libero_10"]),
+    ("libero b a --policy p.py --checkpoint c", ["b", "a"]),
+    ("libero b --policy p.py a --checkpoint c d", ["b", "a", "d"]),
+    ("libero --policy p.py b --checkpoint c a", ["b", "a"]),
+    ("libero --policy p.py --checkpoint c", []),
+])
+def test_suites_and_options_mix_in_any_order(words, suites):
+    args = _parse("eval", *words.split())
+    assert (args.benchmark, args.suites, args.policy) == ("libero", suites, "p.py")
+
+
+@pytest.mark.parametrize("words", [
+    "eval libero libero_10 --policy p.py --checkpoint c --bogus x", "check libero runtime extra",
+    "merge libero libero_10 libero_goal --shard-dir s",
+])
+def test_unknown_arguments_are_still_refused(home, capsys, words):
+    assert cli.main(words.split()) == cli.EXIT_USAGE
+    assert "unrecognized arguments: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("benchmark, suites", [
+    ("libero", ["libero_spatial", "libero_object", "libero_goal", "libero_10"]),
+    ("robocasa365", ["target50"]), ("robodojo", ["arx_x5", "arx_x5_randomized"]),
+    ("robotwin", ["demo_clean", "demo_randomized"]), ("metaworld", ["mt50"]),
+    ("calvin", None), ("simpler_env", None), ("maniskill", None),
+])
+def test_default_suites(home, capsys, benchmark, suites):
+    runtime = _runtime(home / "sim", benchmark, cli.shipped_suites(BenchmarkName(benchmark)))
+    args = _parse("eval", benchmark, "--policy", "p.py", "--checkpoint", "c", "--runtime", str(runtime))
+    if suites is None:
+        with pytest.raises(cli.UsageError, match=f"{benchmark} has no default suite; give one or more of "):
+            cli.plan_evals(args, NOW)
+        return
+    plan = cli.plan_evals(args, NOW)
+    assert list(plan.runs) == suites
+    notice = f"roboscope eval {benchmark}: no suite given, running {' '.join(suites)}\n"
+    assert capsys.readouterr().err == notice
+    root = Path.cwd() / "roboscope-runs"
+    if len(suites) == 1:  # like naming that suite
+        assert plan.output_dir == root / f"{benchmark}-{suites[0]}-20261127-093005"
+        assert plan.runs[suites[0]].output_dir == plan.output_dir
+    else:
+        assert plan.output_dir == root / f"{benchmark}-20261127-093005"
+        assert all(run.output_dir == plan.output_dir / suite for suite, run in plan.runs.items())
+
+
+def test_unknown_and_repeated_suites_are_all_named(home, capsys):
+    code = cli.main(["eval", "libero", "libero_1", "libero_goal", "x", "libero_goal", "--policy", "p.py",
+                     "--checkpoint", "c", "--runtime", str(home)])
+    assert code == cli.EXIT_USAGE
+    error = capsys.readouterr().err
+    for text in ("no suite 'libero_1'", "no suite 'x'", "suite 'libero_goal' is given more than once"):
+        assert text in error
+
+
+def test_several_suites_print_a_line_each_and_a_total(home, monkeypatch, capsys):
+    ran = _fake_suites(monkeypatch, {})
+    assert cli.main(_eval_suites(home)) == cli.EXIT_OK
+    assert ran == list(SUITES)
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(":")[0] for line in lines] == [
+        "roboscope eval libero/libero_spatial", "roboscope eval libero/libero_goal", "roboscope eval libero"]
+    assert "2 of 2 suites finished, 14/20 episodes succeeded (70.0%)" in lines[2]
+    assert (Path.cwd() / "out" / "libero_goal" / "result.json").is_file()
+
+
+def test_a_failed_suite_does_not_stop_the_next(home, monkeypatch, capsys):
+    ran = _fake_suites(monkeypatch, {"libero_spatial": 1})
+    assert cli.main(_eval_suites(home, "--json")) == cli.EXIT_FAILED
+    assert ran == list(SUITES)
+    (line,) = capsys.readouterr().out.splitlines()
+    total = json.loads(line)
+    assert total["failed"] == ["libero_spatial"] and total["not_run"] == []
+    assert [item["exit_code"] for item in total["suites"]] == [1, 0]
+    assert (total["episodes"], total["successes"], total["exit_code"]) == (10, 7, 1)
+
+
+@pytest.mark.parametrize("outcome, code", [(SystemExit(143), 143), (SystemExit(129), 129),
+                                           (KeyboardInterrupt(), 130)])
+def test_a_signal_stops_every_suite(home, monkeypatch, capsys, outcome, code):
+    ran = _fake_suites(monkeypatch, {"libero_spatial": outcome})
+    assert cli.main(_eval_suites(home)) == code
+    assert ran == ["libero_spatial"]
+    assert "failed: libero_spatial; not run: libero_goal" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("number, code", [(signal.SIGTERM, 143), (signal.SIGHUP, 129), (signal.SIGINT, 130)])
+def test_a_signal_between_two_suites_stops_the_second(home, monkeypatch, capsys, number, code):
+    ran = _fake_suites(monkeypatch, {})
+    original = cli.eval_summary
+
+    def between(*args, **kwargs):  # The runtime has returned, so its own signal handling is over.
+        os.kill(os.getpid(), number)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "eval_summary", between)
+    handlers = [signal.signal(item, signal.SIG_DFL) for item in (signal.SIGTERM, signal.SIGHUP)]
+    try:
+        assert cli.main(_eval_suites(home)) == code
+    finally:
+        for item, handler in zip((signal.SIGTERM, signal.SIGHUP), handlers, strict=True):
+            signal.signal(item, handler)
+    assert ran == ["libero_spatial"]
+    assert "libero_goal" in capsys.readouterr().err.split("not run: ")[1]
+
+
+def test_every_problem_is_reported_before_any_suite_runs(home, monkeypatch, capsys):
+    ran = _fake_suites(monkeypatch, {})
+    argv = _eval_suites(home, "--concurrency", "2", "--json")
+    (Path.cwd() / "out").mkdir()
+    (Path.cwd() / "out" / "file").touch()
+    monkeypatch.setattr(runtime_cli, "detect_gpu_devices", lambda: pytest.fail("the check used the GPU"))
+    assert cli.main(argv) == cli.EXIT_FAILED
+    captured = capsys.readouterr()
+    assert "libero_spatial, libero_goal: --concurrency and --replicas must be given together" in captured.err
+    assert "out must be new or empty" in captured.err
+    assert json.loads(captured.out)["exit_code"] == 1
+    assert ran == [] and [path.name for path in (Path.cwd() / "out").iterdir()] == ["file"]
+
+
+@pytest.mark.parametrize("options, marked", [([], False), (["--quick-test"], False),
+                                             (["--episodes", "5"], True), (["--tasks", "0"], True),
+                                             (["--quick-test", "--tasks", "0"], True)])
+def test_only_a_requested_reduction_changes_the_summary(home, monkeypatch, capsys, options, marked):
+    _runtime(home / "sim")
+    result = {"result": {"episodes": 10, "successes": 7, "success_rate": 0.7},
+              "phase_timings": {"evaluation_s": 4.0}, "recovery": {"oom_events": 1, "worker_failures": []},
+              "selection": {"partial": True, "episodes": 10, "full_episodes": 500}}
+    _fake_runtime(monkeypatch, result)
+    argv = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
+            "--runtime", str(home / "sim"), "--output-dir", "out", *options]
+    assert cli.main(argv) == cli.main([*argv, "--json"]) == cli.EXIT_OK
+    lines = capsys.readouterr().out.splitlines()
+    assert ("(70.0%) [partial: 10 of 500 episodes], evaluation 4 s" in lines[0]) == marked
+    assert ("(70.0%), evaluation 4 s" in lines[0]) == (not marked)
+    assert len(lines) == (3 if marked else 2)
+    assert ({"selection", "warning"} <= set(json.loads(lines[-1]))) == marked
+    if marked:
+        assert "run again with a smaller --concurrency" in lines[1]
+
+
 def test_eval_passes_the_signal_exit_code_through(home, monkeypatch, capsys):
     _runtime(home / "sim")
 
@@ -616,7 +802,7 @@ def test_eval_parses_like_the_earlier_command(home):
         old = ["--benchmark", "libero", "--suite", "libero_10", "--checkpoint-source", "/models/c",
                "--benchmark-manifest", str(manifest), "--policy-config", policy_config,
                "--output-dir", str(out), *extra]
-        new = cli.plan_eval(_parse("eval", "libero", "libero_10", "--checkpoint", "/models/c",
+        new = _plan(_parse("eval", "libero", "libero_10", "--checkpoint", "/models/c",
                                    "--runtime", str(manifest), "--policy", "p.py",
                                    "--output-dir", str(out), *extra), NOW).argv
         _same(runtime_cli.parse_args(new), runtime_cli.parse_args(old))
@@ -666,7 +852,7 @@ def test_relative_paths_are_the_only_rewritten_values(home):
              "--policy-config", policy_config, "--output-dir", "out"]
     old = ["--benchmark", "libero", "--suite", "libero_10", *paths]
     before = vars(runtime_cli.parse_args(old))
-    after = vars(runtime_cli.parse_args(cli.plan_eval(_parse(
+    after = vars(runtime_cli.parse_args(_plan(_parse(
         "eval", "libero", "libero_10", "--runtime", "sim/benchmark-manifest.json",
         "--checkpoint", "ckpt", "--policy", "p.py", "--output-dir", "out"), NOW).argv))
     changed = {name for name in before if before[name] != after[name]}
