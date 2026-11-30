@@ -26,7 +26,7 @@ PHYSX_URL="https://github.com/sapien-sim/physx-precompiled/releases/download/$PH
 KIT_SOURCE="$(cd -- "$SCRIPT_DIR/../../packages/roboscope-kit" && pwd -P)"
 UV_BIN="${UV_BIN:-uv}"
 [[ "$("$UV_BIN" --version | awk '{print $2}')" == 0.11.14 ]] || {
-  echo "uv 0.11.14 is required; set UV_BIN to its executable" >&2; exit 3;
+  echo "uv 0.11.14 is required; set UV_BIN to its executable, or install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2; exit 3;
 }
 export UV_PYTHON_INSTALL_DIR="$INSTALL_DIR/python"
 export UV_NO_PROGRESS=1

@@ -178,9 +178,101 @@ python -m pip install roboscope-kit
 `roboscope --help` confirms the install. pip answers `No matching distribution found for roboscope-kit` when
 it runs on Python 3.10 or older; `python --version` shows the Python in use.
 
-### 2. Write a Policy
+### 2. Run the built-in toy benchmark
 
-`load_model` stands for your own model code:
+```bash
+roboscope build toy ./runtimes/toy
+roboscope check toy
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
+```
+
+```text
+roboscope build toy: built /work/runtimes/toy; registered in /home/me/.config/roboscope-kit/runtimes.json
+roboscope check toy: runtime /work/runtimes/toy passed; report in /work/roboscope-runs/.../self-test.json
+roboscope eval toy/reach: 30/30 episodes succeeded (100.0%), evaluation 0 s, wall 1 s; results in ...
+```
+
+Every benchmark takes these three commands. `build` installs the benchmark's runtime into a directory you
+choose, here `runtimes/toy`, and registers it; `check` tests the runtime without a Policy; `eval` runs a Policy on
+a suite.
+
+`toy` is a point that moves to a target, simulated in NumPy inside the package, so all three run right after
+the install: its build writes a manifest, a reference checkpoint and an example Policy into `runtimes/toy`, and it
+needs no GPU and a few seconds on Linux or macOS. The evaluation starts the Policy in its own process, drives
+four simulator Workers against it and scores the episodes, as every benchmark does. It checks your
+installation and your Policy's interface; `toy` is not a benchmark and its numbers are not results. Its
+tasks, features and action are in the [toy guide](benchmarks/toy/README.md).
+
+### 3. Read and edit the Policy
+
+`runtimes/toy/reach_policy.py` is a complete Policy:
+
+```python
+import json
+from pathlib import Path
+
+import numpy as np
+
+from roboscope_kit import ActionChunk, BenchmarkName, Policy, PolicyCapabilities, run
+
+
+class ReachPolicy(Policy):
+    def load(self, context):
+        # A real Policy loads its model from context.checkpoint_path here.
+        controller = json.loads((Path(context.checkpoint_path) / "controller.json").read_text())
+        self.gain = controller["gain"]
+        return PolicyCapabilities(
+            supported_benchmarks=(BenchmarkName.TOY,),
+            required_features=("state.proprioception", "state.target"),
+        )
+
+    def act(self, observation):
+        position = observation.features["state.proprioception"]
+        target = observation.features["state.target"]
+        action = np.clip(self.gain * (target - position), -1.0, 1.0)
+        return ActionChunk(action.astype(np.float32))
+
+
+if __name__ == "__main__":
+    run(ReachPolicy())
+```
+
+`load` receives the checkpoint path and declares the features the Policy reads; `act` turns one observation
+into an action or a chunk of actions. Edit the file and run `roboscope eval` again to see the result change.
+
+### 4. Evaluate on a benchmark
+
+A benchmark needs Linux x86_64 and a GPU. The shortest first run is robomimic with the Policy this repository
+ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 39 MB in all.
+
+```bash
+git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
+uv pip install uv==0.11.14
+bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
+
+roboscope eval robomimic ph_low_dim --quick-test \
+    --benchmark-manifest ./runtimes/robomimic \
+    --policy examples/robomimic/robomimic_policy.py \
+    --policy-python ./runtimes/robomimic/env/bin/python \
+    --checkpoint-source ./models/robomimic-zoo
+```
+
+```text
+roboscope eval robomimic/ph_low_dim: 1/1 episodes succeeded (100.0%), evaluation 14 s, wall 21 s; results in ...
+```
+
+Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
+`python -m pip install uv==0.11.14`. `--policy-python` starts the Policy with the simulator environment's
+Python, which holds the robomimic and torch the checkpoints need. On a 54 Mb/s connection the build took 15
+minutes and the checkpoints 32 s; the quick test ran on one RTX 3080. Without `--quick-test` the command
+tunes its concurrency and runs all 250 episodes. The
+[robomimic example](examples/robomimic/README.md) has the comparison with upstream.
+
+### 5. Write your own Policy
+
+For a benchmark, the Policy loads your model and reads that benchmark's features. `load_model` stands for your
+own model code:
 
 ```python
 import numpy as np
@@ -206,7 +298,7 @@ if __name__ == "__main__":
     run(UserPolicy())
 ```
 
-### 3. Build the simulator and evaluate
+Build the benchmark's simulator once, then evaluate:
 
 ```bash
 roboscope build libero ./runtimes/libero

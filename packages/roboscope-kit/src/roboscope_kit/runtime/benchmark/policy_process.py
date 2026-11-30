@@ -31,7 +31,7 @@ from roboscope_kit.policy import (
     validate_eval_mode,
 )
 
-from .adapters import ProcessSpec, ReplicaContext
+from .adapters import CPU_DEVICE, ProcessSpec, ReplicaContext
 
 LOGGER = logging.getLogger(__name__)
 
@@ -126,7 +126,7 @@ class PolicyProcessAdapter:
                 "TORCHINDUCTOR_CUDAGRAPHS", "0"
             ),
         }
-        env["CUDA_VISIBLE_DEVICES"] = context.gpu_device
+        env["CUDA_VISIBLE_DEVICES"] = "" if context.gpu_device == CPU_DEVICE else context.gpu_device
         return ProcessSpec(
             command=self.command,
             cwd=self.cwd,

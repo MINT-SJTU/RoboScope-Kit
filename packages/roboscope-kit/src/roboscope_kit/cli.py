@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,10 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.ROBOCASA: 20,
     BenchmarkName.ROBOTWIN: 45,
 }
+
+# Benchmarks that ship complete in the package. ``build`` copies their runtime (the manifest and the files
+# beside it) and registers it; without a build, ``eval`` and ``check`` use the package's own copy.
+BUILTIN_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.TOY})
 
 # Benchmarks whose evaluation reads ``benchmark_config`` from the Policy config, which ``--policy`` lacks.
 POLICY_CONFIG_REQUIRED: frozenset[BenchmarkName] = frozenset({BenchmarkName.METAWORLD})
@@ -143,16 +148,30 @@ def resolve_manifest(benchmark: BenchmarkName, given: Path | None) -> Path:
     if given is not None:
         return manifest_in(given)
     registered = registered_runtimes().get(benchmark.value)
-    if registered is not None:
+    if registered is not None and (benchmark not in BUILTIN_BENCHMARKS or Path(registered).is_dir()):
         return manifest_in(Path(registered))
     home = roboscope_home()
     if home is not None and (home / benchmark.value / MANIFEST_NAME).is_file():
         return home / benchmark.value / MANIFEST_NAME
+    if benchmark in BUILTIN_BENCHMARKS:
+        directory = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
+        if directory is not None:
+            return directory / MANIFEST_NAME
     raise UsageError(
         f"no {benchmark.value} runtime is registered; build one with "
         f"`{PROG} build {benchmark.value} <install-dir>` or give its runtime directory or "
         "benchmark-manifest.json"
     )
+
+
+def manifest_defaults(manifest: Path) -> dict[str, Any]:
+    """The ``defaults`` object of a manifest; empty when the runtime will refuse the file anyway."""
+
+    try:
+        defaults = json.loads(manifest.read_text(encoding="utf-8")).get("defaults")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return {}
+    return defaults if isinstance(defaults, dict) else {}
 
 
 def default_output_dir(benchmark: BenchmarkName, label: str, now: datetime, root: Path) -> Path:
@@ -167,12 +186,15 @@ def default_output_dir(benchmark: BenchmarkName, label: str, now: datetime, root
     return candidate
 
 
-def shipped_benchmark_dir(benchmark: BenchmarkName) -> Path | None:
-    """The benchmark's directory shipped in the wheel, or a source checkout's own ``benchmarks/`` copy."""
+def shipped_benchmark_dir(benchmark: BenchmarkName, marker: str = "build-runtime.sh") -> Path | None:
+    """The benchmark's directory shipped in the wheel, or a source checkout's own ``benchmarks/`` copy.
+
+    ``marker`` is the file the directory must hold: the build script, or the manifest.
+    """
 
     package = Path(__file__).resolve().parent
     for root in (package / "_benchmarks", package.parents[3] / "benchmarks"):
-        if (root / benchmark.value / "build-runtime.sh").is_file():
+        if (root / benchmark.value / marker).is_file():
             return root / benchmark.value
     return None
 
@@ -188,7 +210,7 @@ def build_script(benchmark: BenchmarkName) -> Path:
 
 
 def shipped_suites(benchmark: BenchmarkName) -> tuple[str, ...]:
-    directory = shipped_benchmark_dir(benchmark)
+    directory = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
     if directory is None:
         return ()
     try:
@@ -347,13 +369,22 @@ class Invocation:
 
     argv: list[str]
     output_dir: Path
+    manifest: Path | None = None
 
 
 def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
+    if args.checkpoint_source is None and benchmark not in BUILTIN_BENCHMARKS:
+        raise UsageError("give the checkpoint with --checkpoint-source PATH")
     policy = policy_from_args(args, benchmark)
     manifest = resolve_manifest(benchmark, args.benchmark_manifest)
+    if args.checkpoint_source is None:
+        # A built-in benchmark's manifest names the checkpoint that ships beside it.
+        shipped = manifest_defaults(manifest).get("default_checkpoint")
+        if not shipped:
+            raise UsageError("give the checkpoint with --checkpoint-source PATH")
+        args = argparse.Namespace(**{**vars(args), "checkpoint_source": manifest.parent / str(shipped)})
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
@@ -361,7 +392,7 @@ def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocati
             now or datetime.now(), Path.cwd() / "roboscope-runs",
         )
     )
-    return Invocation(eval_runtime_argv(args, benchmark, manifest, output_dir, policy), output_dir)
+    return Invocation(eval_runtime_argv(args, benchmark, manifest, output_dir, policy), output_dir, manifest)
 
 
 def eval_summary(benchmark: str, suite: str, output_dir: Path, exit_code: int, wall_s: float) -> dict:
@@ -406,8 +437,12 @@ def format_eval_summary(summary: dict) -> str:
             f"{PROG} eval {target}: {summary['successes']}/{summary['episodes']} episodes succeeded"
             f"{rate_text}{timing}, wall {summary['wall_s']:.0f} s; results in {summary['output_dir']}"
         )
+    # The last line of a recorded error is the exception itself, after any Worker traceback.
+    lines = [line.strip() for line in str(summary.get("error") or "").splitlines() if line.strip()]
+    # ``package.module.SomeError: text`` reads better as ``SomeError: text``.
+    cause = f" ({re.sub(r'^(?:[A-Za-z_][A-Za-z0-9_]*[.])+', '', lines[-1])})" if lines else ""
     return (
-        f"{PROG} eval {target}: failed with exit code {summary['exit_code']}; see "
+        f"{PROG} eval {target}: failed with exit code {summary['exit_code']}{cause}; the traceback is in "
         f"{summary['output_dir']}/errors.jsonl. A run cannot be resumed: run the command again with a new "
         "--output-dir (the default creates one) to start over"
     )
@@ -425,8 +460,19 @@ def run_runtime(invocation: Invocation) -> int:
     except KeyboardInterrupt:
         return 128 + 2
     except Exception:
-        traceback.print_exc()
+        # The runtime records the error with its traceback before it raises; the summary line names the
+        # cause, so the terminal shows the traceback only when no record holds it.
+        if not _traceback_recorded(invocation.output_dir):
+            traceback.print_exc()
         return EXIT_FAILED
+
+
+def _traceback_recorded(output_dir: Path) -> bool:
+    try:
+        lines = (output_dir / "errors.jsonl").read_text(encoding="utf-8").splitlines()
+        return bool(lines) and bool(json.loads(lines[-1]).get("traceback"))
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return False
 
 
 def require_nvidia_driver() -> None:
@@ -438,7 +484,8 @@ def require_nvidia_driver() -> None:
 
 def command_eval(args: argparse.Namespace) -> int:
     invocation = plan_eval(args)
-    require_nvidia_driver()
+    if manifest_defaults(invocation.manifest).get("requires_gpu", True):
+        require_nvidia_driver()
     started = time.monotonic()
     exit_code = run_runtime(invocation)
     summary = eval_summary(
@@ -503,17 +550,23 @@ def plan_check(args: argparse.Namespace, now: datetime | None = None) -> Invocat
         "--benchmark", benchmark.value, "--self-test",
         "--benchmark-manifest", str(manifest), "--output-dir", str(output_dir),
     ]
-    return Invocation(argv, output_dir)
+    return Invocation(argv, output_dir, manifest)
 
 
 def command_check(args: argparse.Namespace) -> int:
     invocation = plan_check(args)
+    # The runtime is often found through the registry, so say which one was checked.
+    runtime = invocation.manifest.parent
     exit_code = run_runtime(invocation)
     if exit_code == EXIT_OK:
-        print(f"{PROG} check {args.benchmark}: passed; report in {invocation.output_dir / 'self-test.json'}")
+        print(
+            f"{PROG} check {args.benchmark}: runtime {runtime} passed; report in "
+            f"{invocation.output_dir / 'self-test.json'}"
+        )
     else:
         print(
-            f"{PROG} check {args.benchmark}: failed with exit code {exit_code}; see {invocation.output_dir}",
+            f"{PROG} check {args.benchmark}: runtime {runtime} failed with exit code {exit_code}; the "
+            f"traceback is in {invocation.output_dir / 'errors.jsonl'}",
             file=sys.stderr,
         )
     return exit_code
@@ -560,8 +613,42 @@ def check_disk(install_dir: Path, required_gb: int) -> None:
         )
 
 
+def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
+    """Install a built-in benchmark's runtime: copy what the package ships and register the directory.
+
+    The simulator is in the package, so the runtime is the manifest and the files beside it: the reference
+    checkpoint and an example Policy to run and edit. ``eval`` and ``check`` also run without this step, from
+    the package's own copy.
+    """
+
+    # A built-in runtime is a few files, so it has a default home: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``.
+    home = roboscope_home() or Path.home() / ".roboscope"
+    install_dir = _absolute(given) if given is not None else home / benchmark.value
+    source = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
+    if source is None:
+        raise UsageError(
+            f"this roboscope-kit installation carries no {benchmark.value} benchmark; reinstall it"
+        )
+    print(f"{PROG} build {benchmark.value}: copying {source} to {install_dir}", file=sys.stderr)
+    # A rebuild keeps an example Policy that is already there: the user may have edited it.
+    kept = {policy.name for policy in install_dir.glob("*_policy.py")}
+    shutil.copytree(
+        source, install_dir, dirs_exist_ok=True,
+        ignore=lambda directory, names: kept & set(names) if Path(directory) == source else (),
+    )
+    registry = register_runtime(benchmark, install_dir)
+    print(f"{PROG} build {benchmark.value}: built {install_dir}; registered in {registry}")
+    for policy in sorted(install_dir.glob("*_policy.py")):
+        suites = " ".join(shipped_suites(benchmark))
+        command = f"{PROG} eval {benchmark.value} {suites} --policy {policy}"
+        print(f"{PROG} build {benchmark.value}: try `{command}`")
+    return EXIT_OK
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
+    if benchmark in BUILTIN_BENCHMARKS:
+        return build_builtin(benchmark, args.install_dir)
     if benchmark not in BUILDABLE_BENCHMARKS:
         given = str(install_dir_for(benchmark, args.install_dir)) if args.install_dir else "<install-dir>"
         raise UsageError(unsupported_build_message(benchmark, given))
@@ -621,8 +708,9 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--policy-python", type=Path, metavar="PYTHON", help="interpreter for --policy")
     evaluate.add_argument("--policy-cwd", type=Path, metavar="DIR", help="working directory for --policy")
     evaluate.add_argument(
-        "--checkpoint-source", type=Path, required=True, metavar="PATH",
-        help="local checkpoint file or directory, passed to Policy.load()",
+        "--checkpoint-source", type=Path, metavar="PATH",
+        help="local checkpoint file or directory, passed to Policy.load(); required, except that toy "
+        "defaults to the reference controller it ships",
     )
     evaluate.add_argument(
         "--benchmark-manifest", type=Path, metavar="PATH",
@@ -696,12 +784,13 @@ def build_parser() -> argparse.ArgumentParser:
         "build", help="build a benchmark's pinned simulator runtime",
         description="Build a benchmark's pinned simulator runtime with the build script shipped in this "
         "package, then register where it is installed. Supported: "
-        + ", ".join(item.value for item in BUILDABLE_BENCHMARKS) + ".",
+        + ", ".join(item.value for item in (*BUILDABLE_BENCHMARKS, *sorted(BUILTIN_BENCHMARKS))) + ".",
     )
     _benchmark_argument(build, "benchmark to build")
     build.add_argument(
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
-        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>; one of the two is required)",
+        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>; one of the two is required, "
+        "except that toy defaults to ~/.roboscope/toy)",
     )
     build.set_defaults(handler=command_build)
 

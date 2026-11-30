@@ -67,6 +67,42 @@ The runtime starts this script once per inference replica. It passes the staged 
 benchmark contract to `Policy.load()`, then calls `act()` through a local socket. Your process never starts
 a simulator or chooses how many evaluators run.
 
+To run the whole path before you build a simulator, use the built-in `toy` benchmark: a 2-D reaching task
+simulated in NumPy that ships in the package and needs no GPU:
+
+```bash
+roboscope build toy ./runtimes/toy
+roboscope check toy
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
+```
+
+Its build writes a manifest, a reference checkpoint and an example Policy,
+[`reach_policy.py`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/reach_policy.py),
+into `runtimes/toy`. It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
+benchmark and its numbers are not results. See the
+[toy guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/README.md).
+
+A benchmark needs Linux x86_64 and a GPU. The shortest first run is robomimic with the Policy the repository
+ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 39 MB in all.
+
+```bash
+git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
+uv pip install uv==0.11.14
+bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
+
+roboscope eval robomimic ph_low_dim --quick-test \
+    --benchmark-manifest ./runtimes/robomimic \
+    --policy examples/robomimic/robomimic_policy.py \
+    --policy-python ./runtimes/robomimic/env/bin/python \
+    --checkpoint-source ./models/robomimic-zoo
+```
+
+Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
+`python -m pip install uv==0.11.14`. `--policy-python` starts the Policy with the simulator environment's
+Python, which holds the robomimic and torch the checkpoints need. The
+[robomimic example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/robomimic/README.md) has the comparison with upstream.
+
 LIBERO, LIBERO-Plus and LIBERO-Pro accept `float32` and `float64` actions and preserve their
 precision through the simulator step. Existing `float32` Policies work unchanged. To return
 `float64`, use roboscope-kit 0.8.0b91 or later in both the CLI and Policy environments; see the
@@ -125,7 +161,7 @@ roboscope eval libero libero_10 \
 ```
 
 `--checkpoint-source` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
-before starting the evaluation. The runtime validates the Policy process contract before every run.
+before starting the evaluation. `toy` defaults to the reference controller it ships. The runtime validates the Policy process contract before every run.
 `--benchmark-manifest` takes a manifest or the runtime directory holding it; without it, the runtime
 `roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
@@ -257,7 +293,8 @@ Item is still running; the official score still uses only each item's final resu
 
 Output-directory rejections are printed to stderr without changing existing logs. For an available
 output directory, runtime errors are appended to `<output-dir>/errors.jsonl`: recoverable Worker failures as well as
-checkpoint, Policy Server, simulator, and configuration errors. When a RoboTwin simulator crashes with a
+checkpoint, Policy Server, simulator, and configuration errors. The error that ends a run is recorded with
+its traceback, and `roboscope eval` prints one line that names the cause. When a RoboTwin simulator crashes with a
 normal error exit, the episodes it finished are kept and the rest of that window count as failures, so the
 evaluation continues. Out-of-memory and signal exits restart the Worker and replay its Work Item, with one
 retry per run. Each component also keeps its own detailed log.

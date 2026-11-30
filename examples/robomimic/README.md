@@ -46,18 +46,17 @@ it to `env.step`.
    python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
    ```
 
-3. Copy `roboscope-policy.json` and replace the paths. The command runs the runtime's own Python with the
-   kit source on `PYTHONPATH`, so the Policy uses exactly the robomimic and torch of the native comparison
-   and nothing is installed into the runtime.
-
-4. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed:
+3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy-python`
+   starts the Policy with the runtime's own Python, so it uses exactly the robomimic and torch of the native
+   comparison, and nothing is installed into the runtime:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval robomimic ph_low_dim \
        --quick-test \
        --checkpoint-source ./models/robomimic-zoo \
        --benchmark-manifest ./runtimes/robomimic/benchmark-manifest.json \
-       --policy-config /path/to/roboscope-policy.json \
+       --policy examples/robomimic/robomimic_policy.py \
+       --policy-python ./runtimes/robomimic/env/bin/python \
        --output-dir ./runs/robomimic-quick
    ```
 
@@ -67,7 +66,7 @@ it to `env.step`.
    This is a measured configuration, not a universal default. See the
    [throughput notes](../../benchmarks/robomimic/THROUGHPUT.md).
 
-5. Compare with upstream:
+4. Compare with upstream:
 
    ```bash
    python examples/robomimic/compare_native.py --runtime ./runtimes/robomimic \
