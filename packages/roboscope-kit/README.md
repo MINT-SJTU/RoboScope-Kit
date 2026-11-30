@@ -9,11 +9,29 @@ class; the benchmark runtime starts your Policy, drives the simulators, tunes th
 and scores the results. The design and measurements are in the
 [technical report](https://arxiv.org/abs/2611.03850).
 
+RoboScope Kit needs Python 3.11 or newer. Create an environment with that Python and install the package
+into it.
+
+With [uv](https://docs.astral.sh/uv/):
+
 ```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install roboscope-kit
+```
+
+With conda:
+
+```bash
+conda create -n roboscope python=3.12 -y
+conda activate roboscope
 python -m pip install roboscope-kit
 ```
 
-Python 3.11 or newer is required. The import name is `roboscope_kit`.
+`roboscope --help` confirms the install. pip answers `No matching distribution found for roboscope-kit` when
+it runs on Python 3.10 or older; `python --version` shows the Python in use.
+
+The import name is `roboscope_kit`.
 
 > Versions up to `0.7.0b77` were published as `roboscope-inference-sdk` and imported as
 > `roboscope_inference_sdk`. From `0.8.0b1` on, use `roboscope-kit` and `roboscope_kit`; no alias is
@@ -49,6 +67,41 @@ The runtime starts this script once per inference replica. It passes the staged 
 benchmark contract to `Policy.load()`, then calls `act()` through a local socket. Your process never starts
 a simulator or chooses how many evaluators run.
 
+To run the whole path before you build a simulator, use the built-in `toy` benchmark: a 2-D reaching task
+simulated in NumPy that ships in the package and needs no GPU:
+
+```bash
+roboscope build toy ./runtimes/toy
+roboscope check toy
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
+```
+
+Its build writes a manifest, a reference checkpoint and an example Policy,
+[`reach_policy.py`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/reach_policy.py),
+into `runtimes/toy`. It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
+benchmark and its numbers are not results. See the
+[toy guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/README.md).
+
+A benchmark needs Linux x86_64 and a GPU. The shortest first run is robomimic with the Policy the repository
+ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 39 MB in all.
+
+```bash
+git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
+uv pip install uv==0.11.14
+bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
+
+roboscope eval robomimic ph_low_dim --quick-test \
+    --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --checkpoint ./models/robomimic-zoo
+```
+
+Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
+`python -m pip install uv==0.11.14`. `--policy` starts the Policy with the simulator environment's
+Python, which holds the robomimic and torch the checkpoints need. The
+[robomimic example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/robomimic/README.md) has the comparison with upstream.
+
 LIBERO, LIBERO-Plus and LIBERO-Pro accept `float32` and `float64` actions and preserve their
 precision through the simulator step. Existing `float32` Policies work unchanged. To return
 `float64`, use roboscope-kit 0.8.0b91 or later in both the CLI and Policy environments; see the
@@ -56,30 +109,27 @@ precision through the simulator step. Existing `float32` Policies work unchanged
 
 ## How evaluation works
 
-An evaluation takes two files:
+An evaluation takes:
 
-- the **Policy process contract** (`--policy-config`), which tells the runtime how to start your Policy:
+- the **Policy** (`--policy`), the command that starts it, as you would type it in a terminal:
 
-  ```json
-  {
-    "schema_version": 2,
-    "command": ["/opt/my-policy/bin/python", "/opt/my-policy/user_policy.py"],
-    "cwd": "/opt/my-policy"
-  }
-  ```
+  | Policy | `--policy` |
+  | --- | --- |
+  | A script, with the Python that runs `roboscope` | `user_policy.py` |
+  | Another Python | `"/opt/my-policy/bin/python user_policy.py"` |
+  | Arguments | `"user_policy.py --precision bf16"` |
+  | Environment variables | `"MY_SETTING=1 /opt/my-policy/bin/python user_policy.py"` |
 
-  For a Policy script that needs no environment variables, extra arguments or `benchmark_config`,
-  `--policy user_policy.py` writes this contract for you and passes it as `--policy-config`: it runs the
-  script with the Python that runs `roboscope` (or `--policy-python`) in the script's directory (or
-  `--policy-cwd`). The file is `$XDG_CACHE_HOME/roboscope-kit/policy-configs/<sha256>.json`, named by its
-  content. When that Python cannot import `roboscope_kit`, the command puts this installation's copy on its
-  `PYTHONPATH`.
-  MetaWorld reads its cameras from `benchmark_config`, so it needs `--policy-config`.
+  The Policy starts in the directory you run `roboscope` in. `roboscope` splits the command like a shell but
+  starts it without one, so pipes, `;` and `source` do not work in it. When the Policy's Python cannot import
+  `roboscope_kit`, this installation's copy is put on its `PYTHONPATH`. A `benchmark-config.json` beside the
+  Policy script declares what a benchmark needs to know about the model; only MetaWorld reads one, for cameras
+  other than its default.
 
-- the **benchmark manifest** (`--benchmark-manifest`, a `benchmark-manifest.json`), which lists the
-  benchmark's suites and protocol, points `runtime` at the benchmark's Python environment, simulator source,
-  and assets, and sets the evaluation defaults. Relative runtime paths resolve against the manifest's
-  directory.
+- the benchmark's **runtime** (`--runtime`), the directory its simulator was built into. The
+  `benchmark-manifest.json` there lists the benchmark's suites and protocol, points `runtime` at the benchmark's
+  Python environment, simulator source, and assets, and sets the evaluation defaults. Relative runtime paths
+  resolve against the manifest's directory. `--runtime` also takes a manifest file itself.
 
 The simulators are not dependencies of this package. Each benchmark directory under
 [`benchmarks/`](https://github.com/MINT-SJTU/RoboScope-Kit/tree/main/benchmarks) has a `build-runtime.sh` that builds the pinned simulator
@@ -87,31 +137,35 @@ environment into a directory you choose and copies the benchmark manifest there.
 scripts, and `roboscope build` runs them:
 
 ```bash
-roboscope build libero /sim/libero
+roboscope build libero
 ```
 
-The install directory is required, or set `ROBOSCOPE_HOME` to build into `$ROBOSCOPE_HOME/<benchmark>`.
-Runtimes take several GB to tens of GB and cannot be moved once built, so choose a disk with room; the
-command refuses a first build when the disk has less free space than the benchmark needs. After the build
-it records the install directory in `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json`, where `roboscope eval`
+The runtime is built into `~/.roboscope/benchmarks/<benchmark>`. Runtimes take several GB to tens of GB, so the command
+refuses a first build, before it downloads anything, when the disk has less free space than the benchmark
+needs. To build elsewhere, give the directory (`roboscope build libero <dir>`) or set `ROBOSCOPE_HOME` to
+build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`. A failed build continues from its finished steps when
+the same command runs again. A runtime records its own path, so to move one to another disk, move the
+directory and leave a symbolic link at the old path. After the build
+it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
 and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa
-GR-1 Tabletop and RoboTwin; the other benchmarks build from a clone of this repository with
+GR-1 Tabletop, RoboInF and RoboTwin; the other benchmarks build from a clone of this repository with
 `bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
 
-Run the evaluation with `roboscope eval BENCHMARK SUITE`:
+Run the evaluation with `roboscope eval BENCHMARK [SUITE ...]`:
 
 ```bash
 roboscope eval libero libero_10 \
-    --checkpoint-source /models/my-checkpoint \
-    --policy-config /path/to/roboscope-policy.json
+    --checkpoint ./models/my-checkpoint \
+    --policy user_policy.py
 ```
 
-`--checkpoint-source` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
-before starting the evaluation. The runtime validates the Policy process contract before every run.
-`--benchmark-manifest` takes a manifest or the runtime directory holding it; without it, the runtime
-`roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
+`--checkpoint` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
+before starting the evaluation. `toy` defaults to the reference controller it ships. The Policy command is checked
+before every run. Without `--runtime`, the runtime `roboscope build` registered is used, then
+`$ROBOSCOPE_HOME/benchmarks/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
-scored evaluation. `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
+scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
+`roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
 under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`. The command ends with
 one summary line (successes, evaluation time, output directory), or one JSON line with `--json`; it exits
@@ -120,6 +174,43 @@ one summary line (successes, evaluation time, output directory), or one JSON lin
 A directory containing only `errors.jsonl` can be retried; new errors are appended to preserve earlier
 failures. Pure preflight checks run before any evaluation artifacts are written. Once a run has produced
 other artifacts, choose a new directory: restarting the CLI does not resume it.
+
+### Suites, tasks and episodes
+
+```bash
+roboscope eval libero --policy ... --checkpoint ...                        # the four LIBERO suites
+roboscope eval libero libero_goal libero_10 --policy ... --checkpoint ...  # these two
+roboscope eval robotwin demo_clean --episodes 10 ...                       # 50 tasks x 10 episodes
+roboscope eval robotwin demo_clean --tasks click_bell,open_laptop ...      # 2 tasks x 100 episodes
+```
+
+Suites run one after another, each as its own evaluation with its own Policy load and concurrency search.
+Without a suite, every suite of the benchmark runs, except that LIBERO leaves out `libero_90`, RoboCasa365
+runs `target50` (the tasks of its other three suites), and CALVIN, ManiSkill and SimplerEnv need a suite. With
+several suites, each writes to `<output-dir>/<suite>`, the default `--output-dir` is
+`./roboscope-runs/<benchmark>-<time>`, and it must be new or empty. Every suite, task and episode count is
+checked before the first suite starts. A suite that fails does not stop the next one; the command then exits 1
+and names it. A signal stops all of them. The last line, or the one JSON line, holds the totals.
+
+`--tasks` takes task names in any order; LIBERO benchmarks take task ids, ManiSkill profile ids, and CALVIN
+takes none. `--episodes N` runs the first `N` episodes of each task of the full evaluation, with the same
+seeds, initial states and instructions, and refuses more than the full evaluation has:
+
+| Benchmark | `--episodes N` |
+| --- | --- |
+| CALVIN | the first `N` sequences |
+| SimplerEnv | at most `N` episodes of every variant |
+| ManiSkill, RoboCasa365 | `N` is a multiple of 10 and of 5 |
+| LIBERO-Plus | 1 only, the full evaluation |
+| All others | `N` episodes of every selected task |
+
+In the LIBERO benchmarks and RLBench an episode also depends on the episodes its simulator ran before, and
+RoboCasa GR-1 Tabletop does not seed its resets, so there a reduced run may not reproduce the full
+evaluation's episodes.
+
+`selection` in `result.json` records `partial`, `episodes` and `full_episodes`, and for a partial run its
+tasks and episodes per task. It describes the requested workload, before sharding. The summary marks a run
+reduced by `--tasks` or `--episodes` as partial, or, for a shard of it, names the shard and that workload. `--quick-test --tasks A,B` tests the first of them.
 
 The CLI reserves the directory with an exclusively created `.run.lock` and removes it on normal exit,
 handled failure, or interruption. Ctrl-C, SIGTERM and SIGHUP (unless already ignored, as under `nohup`)
@@ -188,11 +279,12 @@ Renderer memory per Worker can leave room for another replica on each GPU but no
 ### Reusing what an evaluation learned
 
 After an evaluation, the runtime stores the searched `K`/`g` and the mean episode time of each task in a run
-cache (`$XDG_CACHE_HOME/roboscope-kit/run-cache/`, or `ROBOSCOPE_RUN_CACHE_DIR`). The entry is keyed by the
+cache (`~/.roboscope/cache/run-cache/`, `$ROBOSCOPE_HOME/cache/run-cache/`, or `ROBOSCOPE_RUN_CACHE_DIR`). The entry is keyed by the
 kit version and benchmark manifest, the benchmark, suite and episode count, the checkpoint files and Policy
 config, the GPU models, the CPU quota, the host memory limit, CUDA MPS and the evaluation mode (`--eval-mode`). The next evaluation with the same key skips the search
-and records `"autotune": {"mode": "cached", ...}`. Every evaluation hands out work items of the longest tasks
-first when the cache, or this evaluation's probes, have measured them; tasks without a measurement go
+and records `"autotune": {"mode": "cached", ...}`. A run reduced by `--tasks` or `--episodes` first uses the
+`K`/`g` of this host's full evaluation, and records `cached-full-evaluation` and where they came from. Every
+evaluation hands out work items of the longest tasks first when the cache, or this evaluation's probes, have measured them; tasks without a measurement go
 first, so no long task starts last. `--run-cache refresh` searches again and replaces the entry, and
 `--run-cache off` neither reads nor writes it. An evaluation that ran out of GPU memory or lost a Worker
 stores nothing and drops the cached `K`/`g`, so the next evaluation searches again. `result.json` records the
@@ -239,7 +331,8 @@ Item is still running; the official score still uses only each item's final resu
 
 Output-directory rejections are printed to stderr without changing existing logs. For an available
 output directory, runtime errors are appended to `<output-dir>/errors.jsonl`: recoverable Worker failures as well as
-checkpoint, Policy Server, simulator, and configuration errors. When a RoboTwin simulator crashes with a
+checkpoint, Policy Server, simulator, and configuration errors. The error that ends a run is recorded with
+its traceback, and `roboscope eval` prints one line that names the cause. When a RoboTwin simulator crashes with a
 normal error exit, the episodes it finished are kept and the rest of that window count as failures, so the
 evaluation continues. Out-of-memory and signal exits restart the Worker and replay its Work Item, with one
 retry per run. Each component also keeps its own detailed log.
@@ -360,7 +453,7 @@ dependencies of the PyPI package; the benchmark manifest points the runtime at t
 | LIBERO-Pro | SDK-native adapter reusing the LIBERO worker, with the perturbed BDDL instruction and the base suite's horizon | Pinned LIBERO-Pro environment (CPython 3.11), simulator source and assets, and the released perturbed BDDL and initial-state files |
 | RoboTwin | SDK-native adapter and worker calling the pinned RoboTwin launcher | RoboTwin environment and source, deploy policy, checkpoint assets, and validated seed cache |
 | RoboDojo | SDK-native adapter and worker calling the pinned RoboDojo simulator | Isaac Sim environment, RoboDojo source and evaluation assets |
-| RoboInF | SDK-native adapter and worker running the released RoboInF case loop, scored by the public physics replay judge | Pinned SAPIEN environment with CuRobo, the RoboInF judge and bundled RoboTwin source, the separately licensed RoboTwin assets, and the released case tables |
+| RoboInF | SDK-native adapter and worker running the released RoboInF case loop, with live physics scoring and a Kit-managed GR00T example | Pinned SAPIEN environment with CuRobo, the RoboInF judge and bundled RoboTwin source, the separately licensed RoboTwin assets, and the released case tables |
 | RoboCasa GR-1 Tabletop | SDK-native adapter and persistent RoboCasa worker | Pinned RoboCasa GR-1 Tabletop environment, simulator and task source, and dataset assets |
 | RoboCasa365 | SDK-native adapter preserving native five-slot task groups and consecutive-frame history | Pinned RoboCasa 1.0.1, robosuite, MuJoCo, all six asset archives, and a compatible 12-dimensional policy |
 | CALVIN | SDK-native adapter and persistent CALVIN worker | Pinned CALVIN environment, benchmark and config source, dataset, and evaluation-sequence list |
@@ -402,7 +495,7 @@ The exact contracts are in the protocol documents:
   environment build, suites, observation and action layouts, step observation updates, and experimental
   runtime switches.
 - [RoboInF](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/roboinf/README.md):
-  all eight tasks in `test` and `test_random` with joint14 actions, the replay judge's TR and JR, the
+  all eight tasks in `test` and `test_random` with joint14 actions, live TR and JR scoring, the
   validated GR00T comparison, and the headless rendering setup.
 - [RoboTwin fixed inputs](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robotwin/SEED_PROTOCOL.md):
   the manifest freezes RoboTwin's 50 × 100 inputs per suite under `robotwin2-native-step-lim-v2`.
@@ -483,9 +576,9 @@ single-instance run. Run one instance per shard:
 
 ```bash
 roboscope eval robotwin demo_clean \
-    --checkpoint-source ... \
-    --benchmark-manifest ... --policy-config ... \
-    --shard-index I --shard-count N --output-dir /runs/shard-I
+    --checkpoint ... \
+    --runtime ... --policy ... \
+    --shard-index I --shard-count N --output-dir ./runs/shard-I
 ```
 
 Each shard needs its own output directory. Retrying a shard that already produced artifacts requires a
@@ -503,13 +596,13 @@ record IDs are unique, and that each item has the right number of records:
 
 ```bash
 roboscope merge robotwin demo_clean \
-    --shard-dir /runs/shard-0 ... --shard-dir /runs/shard-N-1 \
-    --output-dir /runs/merged
+    --shard-dir ./runs/shard-0 ... --shard-dir ./runs/shard-N-1 \
+    --output-dir ./runs/merged
 ```
 
-`--benchmark-manifest` is found as for `roboscope eval`, and `--output-dir` defaults to a new
+The runtime is found as for `roboscope eval`, and `--output-dir` defaults to a new
 `./roboscope-runs/<benchmark>-<suite>-merged-<time>`. The merge also reserves its output directory and refuses existing artifacts, including `result.json`.
-Use a new directory for each completed merge.
+Use a new directory for each completed merge. Give the merge the `--tasks` and `--episodes` the shards had.
 
 This merge rebuilds the workload from the benchmark manifest, so it needs the same manifest and benchmark
 runtime assets (including RoboTwin's seed cache). For MetaWorld, the merge reads the camera configuration

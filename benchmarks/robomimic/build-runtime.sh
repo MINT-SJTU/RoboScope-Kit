@@ -10,7 +10,7 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval robomimic ph_low_dim --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval robomimic ph_low_dim --runtime <install-dir> ...
 #
 # The environment pairs robomimic v0.4.0 with the robosuite v1.4.1 branch on the DeepMind
 # MuJoCo 2.3.7 bindings. The robomimic v0.1 model zoo was trained on the mujoco-py based
@@ -70,7 +70,7 @@ command -v uv >/dev/null 2>&1 || {
 }
 UV_BIN="$(command -v uv)"
 if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the robomimic runtime" >&2
+  echo "uv 0.11.14 is required to build the robomimic runtime, found $("${UV_BIN}" --version); install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2
   exit 3
 fi
 

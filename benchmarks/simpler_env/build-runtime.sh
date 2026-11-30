@@ -12,7 +12,7 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval simpler_env google_robot_visual_matching --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval simpler_env google_robot_visual_matching --runtime <install-dir> ...
 #
 # Host prerequisites: git, uv 0.11.14, and an NVIDIA GPU with a working Vulkan driver
 # (SAPIEN 2.2 renders through Vulkan; the build renders one reset per check). When any Vulkan
@@ -76,7 +76,7 @@ command -v uv >/dev/null 2>&1 || {
 }
 UV_BIN="$(command -v uv)"
 if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the SimplerEnv runtime" >&2
+  echo "uv 0.11.14 is required to build the SimplerEnv runtime, found $("${UV_BIN}" --version); install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2
   exit 3
 fi
 

@@ -14,7 +14,7 @@ from pathlib import Path
 CHECKPOINT_URL = "https://github.com/peract/peract/releases/download/v1.0.0/peract_600k.zip"
 CHECKPOINT_ZIP_SHA256 = "bf068b7b4cc81425824d631b528da050df9de582e9b4ea0b1df7fbc3868765cd"
 CHECKPOINT_ZIP_BYTES = 123_791_087
-# Inside the zip, and inside --checkpoint-source after extraction.
+# Inside the zip, and inside --checkpoint after extraction.
 CHECKPOINT_SEED_DIR = Path("ckpts/multi/PERACT_BC/seed0")
 CHECKPOINT_WEIGHT = 600000
 

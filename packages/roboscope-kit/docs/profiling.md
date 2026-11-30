@@ -25,8 +25,8 @@ profiling has found so far. After every profiling run, add its findings to the b
 
 ```bash
 roboscope eval robodojo arx_x5 \
-  --checkpoint-source <ckpt> --benchmark-manifest <install-dir>/benchmark-manifest.json \
-  --policy-config <policy.json> --output-dir <out> \
+  --checkpoint <ckpt> --runtime <install-dir> \
+  --policy <policy.py> --output-dir <out> \
   --quick-test --profile
 ```
 
@@ -91,6 +91,7 @@ these timers do not establish verified Nsight hardware coverage.
 | RoboCasa365 | Yes; first native group after environment resets | Nsight not verified; worker wall timers recorded separately |
 | CALVIN | Yes | Not yet |
 | RoboTwin | No; its launcher writes the same ranges through Kit's helper, loaded from `ROBOSCOPE_PROFILING_MODULE` | Not yet |
+| RoboInF | Yes, during rollout; the live checker records every physics step | A100 process wall profiles for the previous replay-based worker; Nsight GPU capture not verified |
 
 ## How it works
 
@@ -115,6 +116,11 @@ configuration, and Kit version:
   framing; zero-simulator 4-replica CUDA MPS replay (`2026-11-30`) serves `45.71 ± 0.14 act/s` (`16`
   clients) and `46.36 ± 0.24 act/s` (`4` clients) on `libero_goal_object`. See the
   [LIBERO-Pro throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).
+- [RoboInF](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/roboinf/THROUGHPUT.md):
+  on one A100, the same 16 cases took 3596.54 s with replay, 2006.58 s with live scoring
+  and 477.43 s with four resident simulators sharing one GR00T model (medians of three;
+  2026-11-30, measured candidates `9e8a60f`/`6b624c3`/`fd0d35e`). Batch size two did not
+  improve throughput beyond the observed spread.
 - [robomimic](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/README.md#profiling):
   repeated model compilation and Policy waits motivate the compiled-model cache and fixed-K/G comparison (2026-11-08).
   The [throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/THROUGHPUT.md) record matched repeats, per-step cache agreement and native throughput (2026-11-09).

@@ -134,7 +134,7 @@ those same success-scored tasks. Mean returns remain per task, since reward scal
 Every expected profile, episode index and seed must appear exactly once. Aggregation rejects
 unknown or duplicate work items, missing or incorrectly identified records, wrong horizons and
 inconsistent scores. `formal` requires complete coverage of the named suite at its configured
-episode counts. `--quick-test` and reduced `--episodes` runs are incomplete supporting evidence.
+episode counts. `--quick-test` and runs reduced by `--episodes` or `--tasks` (profile ids) are incomplete supporting evidence.
 Record-tree shard merging follows the same coverage validation. JSON-only `shard_reduce` has
 a dedicated ManiSkill reducer keyed by profile ID. Each profile retains `return_sum` and
 `return_count`; merging computes its sample-weighted mean and never averages returns across

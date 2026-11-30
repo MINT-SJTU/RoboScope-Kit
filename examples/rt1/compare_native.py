@@ -5,9 +5,9 @@
 
 Usage (with the SimplerEnv runtime's Python and the kit source on ``PYTHONPATH``)::
 
-    PYTHONPATH=packages/roboscope-kit/src /sim/simpler-env/env/bin/python examples/rt1/compare_native.py \\
-        --suite google_robot_visual_matching --kit-run /runs/kit-vm --native-run /runs/native-vm \\
-        --output /runs/compare-vm.json
+    PYTHONPATH=packages/roboscope-kit/src ./runtimes/simpler-env/env/bin/python examples/rt1/compare_native.py \\
+        --suite google_robot_visual_matching --kit-run ./runs/kit-vm --native-run ./runs/native-vm \\
+        --output ./runs/compare-vm.json
 
 1. **Protocol.** Every RT-1-X invocation that the official scripts made (``plan.jsonl``) is
    parsed with upstream ``get_args`` and matched to exactly one frozen Kit variant with the

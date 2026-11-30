@@ -14,6 +14,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import RobomimicBenchmarkAdapter, RobomimicRuntimeConfig
 from .tasks import EPISODES_PER_TASK, QUICK_TEST_TASK, SUITES, TASK_NAMES
@@ -27,8 +28,17 @@ class RobomimicBenchmarkFactory:
             raise ValueError(f"robomimic does not support suite {suite!r}; supported suites: {supported}")
 
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> RobomimicBenchmarkAdapter:
-        tasks = (QUICK_TEST_TASK,) if request.quick_test else TASK_NAMES
-        return self._create(request, manifest, tasks, self._episodes(request, manifest))
+        selection = self.selection(request, manifest)
+        return self._create(request, manifest, selection.tasks, selection.episodes)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        return select(
+            request,
+            dict.fromkeys(TASK_NAMES, EPISODES_PER_TASK),
+            default=manifest.defaults.get("episodes", EPISODES_PER_TASK),
+            quick_task=QUICK_TEST_TASK,
+        )
 
     def create_probe(
         self,
@@ -95,17 +105,6 @@ class RobomimicBenchmarkFactory:
                 cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),
             )
         )
-
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", EPISODES_PER_TASK))
-        if not 1 <= value <= EPISODES_PER_TASK:
-            raise ValueError(
-                f"robomimic episodes per task must be in [1, {EPISODES_PER_TASK}]; received {value}"
-            )
-        return value
 
 
 __all__ = ["RobomimicBenchmarkFactory"]

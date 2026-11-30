@@ -121,18 +121,17 @@ paths. This PPO example consumes `state.proprioception`; separate visual Policie
 RGB references. The retained visual candidates and remaining model/asset gates are
 listed in the [validation status](../../benchmarks/maniskill/VALIDATION.md).
 
-Fill [roboscope-policy.json](roboscope-policy.json) with absolute executable, script and working
-directory paths from your installation. The contract contains portable placeholders. Use the runtime's
-manifest so asset and PhysX locations resolve against that build directory.
+Use the runtime's manifest so asset and PhysX locations resolve against that build directory. The Policy
+runs with the runtime's Python, which also runs `roboscope` below.
 
 Quick Test runs the first complete ten-lane vector group of the first selected profile.
 It uses the same initial-state grouping as the corresponding full run:
 
 ```bash
 /path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
-  --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
-  --checkpoint-source /path/to/maniskill-models \
-  --policy-config /path/to/roboscope-policy.json \
+  --runtime /path/to/runtime \
+  --checkpoint /path/to/maniskill-models \
+  --policy examples/maniskill/ppo_policy.py \
   --quick-test --output-dir /path/to/new-quick-run
 ```
 
@@ -140,9 +139,9 @@ For a representative multi-task run, fix K/G and request ten episodes per task:
 
 ```bash
 /path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
-  --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
-  --checkpoint-source /path/to/maniskill-models \
-  --policy-config /path/to/roboscope-policy.json \
+  --runtime /path/to/runtime \
+  --checkpoint /path/to/maniskill-models \
+  --policy examples/maniskill/ppo_policy.py \
   --episodes 10 --concurrency 1 --replicas 1 \
   --output-dir /path/to/new-three-task-run
 ```

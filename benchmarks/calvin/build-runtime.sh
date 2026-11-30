@@ -11,7 +11,7 @@ set -Eeuo pipefail
 #     eval_sequences.json           the official 1,000 challenge sequences, pinned by SHA-256
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval calvin <suite> --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval calvin <suite> --runtime <install-dir> ...
 #
 # Sources. Every file matches upstream byte for byte:
 #   calvin        mees/calvin at fa03f01, the main tip

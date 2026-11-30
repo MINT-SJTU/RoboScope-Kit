@@ -142,19 +142,19 @@ StarVLA snapshot (`examples/starvla/prepare_snapshot.py libero_pro /models/starv
 ```bash
 # Default diagonal Autotune (selects K=16, g=4 under --cuda-mps on a 48 GiB RTX 4090)
 roboscope eval libero_pro libero_goal_object \
-  --checkpoint-source /models/starvla-libero-pro \
-  --benchmark-manifest /sim/libero-pro/benchmark-manifest.json \
-  --policy-config /configs/starvla-policy.json \
+  --checkpoint ./models/starvla-libero-pro \
+  --runtime /sim/libero-pro \
+  --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
   --cuda-mps --run-cache off \
-  --output-dir /runs/libero-pro-autotune/libero_goal_object
+  --output-dir ./runs/libero-pro-autotune/libero_goal_object
 
 # Matched fixed K=16, g=4 reproduction under CUDA MPS
 roboscope eval libero_pro libero_goal_object \
-  --checkpoint-source /models/starvla-libero-pro \
-  --benchmark-manifest /sim/libero-pro/benchmark-manifest.json \
-  --policy-config /configs/starvla-policy.json \
+  --checkpoint ./models/starvla-libero-pro \
+  --runtime /sim/libero-pro \
+  --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
   --concurrency 16 --replicas 4 --cuda-mps --run-cache off \
-  --output-dir /runs/libero-pro-k16g4/libero_goal_object
+  --output-dir ./runs/libero-pro-k16g4/libero_goal_object
 ```
 
 ## Raw evidence

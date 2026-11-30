@@ -51,7 +51,7 @@ variant names, their arguments, and the episode counts are frozen in
 invocation the official scripts make against them (section 8).
 
 A formal run evaluates every episode of one suite. `--quick-test` runs the first episode of the suite's first
-variant; `--episodes N` takes at most `N` episodes from every variant, and any run short of the full matrix is
+variant; `--episodes N` takes at most `N` episodes from every variant, `--tasks` selects tasks, and any run short of the full matrix is
 reported with `formal: false`. `official_result.formal` is true only when the result holds a record for every
 episode of the full matrix: one `--shard-index` shard of a full run reports `formal: false` and `partial: true`,
 and only the merge of the complete shard set (`roboscope merge`) is formal. `benchmark.formal_selection` records
@@ -115,19 +115,19 @@ shard results renders nothing and needs no ICD setting.
 
 ```bash
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json   # or /etc/vulkan/icd.d/; see above
-benchmarks/simpler_env/build-runtime.sh /sim/simpler-env
+benchmarks/simpler_env/build-runtime.sh ./runtimes/simpler-env
 roboscope eval simpler_env google_robot_visual_matching \
-    --checkpoint-source /models/my-checkpoint \
-    --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/simpler-vm
+    --checkpoint ./models/my-checkpoint \
+    --runtime ./runtimes/simpler-env \
+    --policy my_policy.py \
+    --output-dir ./runs/simpler-vm
 ```
 
 Use a new or empty output directory for each evaluation or self-test.
 
 ## 2. User policy lifecycle
 
-The runtime starts one process per Policy replica with the command from `--policy-config` and calls:
+The runtime starts one process per Policy replica with the command from `--policy` and calls:
 
 1. `Policy.load(SessionContext)` once per replica with the resolved `BenchmarkSpec` of the suite;
 2. `Policy.reset(EpisodeContext)` after the episode's environment is built and reset, before its first action;

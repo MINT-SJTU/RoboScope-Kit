@@ -15,6 +15,7 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import (
     ROBOCASA_TABLETOP_SUITE,
@@ -22,6 +23,8 @@ from .adapter import (
     RoboCasaBenchmarkAdapter,
     RoboCasaRuntimeConfig,
 )
+
+EPISODES_PER_TASK = 50
 
 
 class RoboCasaBenchmarkFactory:
@@ -37,8 +40,18 @@ class RoboCasaBenchmarkFactory:
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> RoboCasaBenchmarkAdapter:
-        tasks = ROBOCASA_TABLETOP_TASKS[:1] if request.quick_test else ROBOCASA_TABLETOP_TASKS
-        return self._create(request, manifest, tasks, self._episodes(request, manifest))
+        selection = self.selection(request, manifest)
+        tasks = tuple(task for task in ROBOCASA_TABLETOP_TASKS if task[0] in selection.counts)
+        return self._create(request, manifest, tasks, selection.episodes)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        return select(
+            request,
+            {name: EPISODES_PER_TASK for name, _ in ROBOCASA_TABLETOP_TASKS},
+            default=manifest.defaults.get("episodes", EPISODES_PER_TASK),
+            inexact="resets are not seeded",
+        )
 
     def create_probe(
         self,
@@ -108,16 +121,6 @@ class RoboCasaBenchmarkFactory:
                 render_backend=str(manifest.defaults.get("render_backend", "egl")),
             )
         )
-
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", 50))
-        if value < 1:
-            raise ValueError("RoboCasa episodes must be positive")
-        return value
-
 
 
 __all__ = ["RoboCasaBenchmarkFactory"]

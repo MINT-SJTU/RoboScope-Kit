@@ -53,6 +53,7 @@ _ADDITIVE_TABLES: dict[str, tuple[str, bool]] = {
     "robodojo": ("task", False),
     "robomimic": ("task", False),
     "simpler_env": ("task", False),
+    "toy": ("task", False),
 }
 _SHARD_RATE_KEYS = ("elapsed_s", "steps_per_s", "episodes_per_s", "total_steps")
 
@@ -90,6 +91,7 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
             "build": shard_meta["build"],
         },
         "benchmark": ordered[0]["benchmark"],
+        **({"selection": ordered[0]["selection"]} if "selection" in ordered[0] else {}),
         **({"policy_io": ordered[0]["policy_io"]} if ordered[0].get("policy_io") is not None else {}),
         "result": standard,
         "official_result": official,

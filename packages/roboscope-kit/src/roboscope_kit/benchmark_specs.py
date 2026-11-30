@@ -28,6 +28,7 @@ class BenchmarkName(str, Enum):  # noqa: UP042 -- benchmark environments include
     ROBOMIMIC = "robomimic"
     MANISKILL = "maniskill"
     SIMPLER_ENV = "simpler_env"
+    TOY = "toy"
 
 
 class BenchmarkDefinition(ABC):
@@ -608,6 +609,48 @@ class RLBenchBenchmarkDefinition(BenchmarkDefinition):
         )
 
 
+class ToyBenchmarkDefinition(BenchmarkDefinition):
+    """The built-in toy ``reach`` suite: a point in the unit square moves to a target.
+
+    It checks an installation and a Policy's interface; it is not a benchmark with reportable results.
+    """
+
+    name = BenchmarkName.TOY
+    protocol_version = "toy-v1"
+    supported_action_representations = ("toy.delta-xy-v1",)
+    default_action_representation = "toy.delta-xy-v1"
+
+    def features(self, _suite: str) -> tuple[FeatureSpec, ...]:
+        return (
+            _feature(
+                "images.primary",
+                FeatureKind.IMAGE,
+                "Top-down RGB image: white background, red target, blue point.",
+                shape=(64, 64, 3),
+            ),
+            _feature(
+                "state.proprioception",
+                FeatureKind.STATE,
+                "Point position (x, y) in the unit square.",
+                shape=(2,),
+            ),
+            _feature(
+                "state.target",
+                FeatureKind.STATE,
+                "Target position (x, y) in the unit square.",
+                shape=(2,),
+            ),
+            _feature("language.instruction", FeatureKind.LANGUAGE, "Task instruction."),
+        )
+
+    def action(self, _suite: str) -> ActionSpec:
+        return ActionSpec(
+            "action.robot",
+            "Displacement (x, y) for one step, clipped to [-1, 1]; one unit moves the point 0.05.",
+            2,
+        )
+
+
 _DEFINITIONS: dict[BenchmarkName, BenchmarkDefinition] = {
     definition.name: definition
     for definition in (
@@ -627,6 +670,7 @@ _DEFINITIONS: dict[BenchmarkName, BenchmarkDefinition] = {
         RLBenchBenchmarkDefinition(),
         RobomimicBenchmarkDefinition(),
         SimplerEnvBenchmarkDefinition(),
+        ToyBenchmarkDefinition(),
     )
 }
 

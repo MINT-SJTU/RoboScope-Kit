@@ -13,6 +13,7 @@ from typing import Any
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import (
     EPISODE_HORIZON,
@@ -39,8 +40,17 @@ class MetaworldBenchmarkFactory:
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> MetaworldBenchmarkAdapter:
-        tasks = (QUICK_TEST_TASK,) if request.quick_test else MT50_TASKS
-        return self._create(request, manifest, tasks, self._episodes(request, manifest))
+        selection = self.selection(request, manifest)
+        return self._create(request, manifest, selection.tasks, selection.episodes)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        return select(
+            request,
+            dict.fromkeys(MT50_TASKS, MT50_GOALS_PER_TASK),
+            default=manifest.defaults.get("episodes", MT50_GOALS_PER_TASK),
+            quick_task=QUICK_TEST_TASK,
+        )
 
     def create_probe(
         self,
@@ -100,18 +110,6 @@ class MetaworldBenchmarkFactory:
                 render_backend=str(manifest.defaults.get("render_backend", "egl")),
             )
         )
-
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", MT50_GOALS_PER_TASK))
-        if not 1 <= value <= MT50_GOALS_PER_TASK:
-            raise ValueError(
-                f"MetaWorld episodes per task must be in [1, {MT50_GOALS_PER_TASK}]; received {value}"
-            )
-        return value
-
 
 
 __all__ = ["MT50_SUITES", "MetaworldBenchmarkFactory"]
