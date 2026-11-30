@@ -5,12 +5,12 @@ few lines of NumPy inside the package. It runs wherever `roboscope-kit` is insta
 with no GPU, in the three commands every benchmark takes:
 
 ```bash
-roboscope build toy sim/toy
+roboscope build toy ./runtimes/toy
 roboscope check toy
-roboscope eval toy reach --policy sim/toy/reach_policy.py
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
 ```
 
-`build` copies this directory into `sim/toy` and registers it: the manifest, the reference checkpoint, the
+`build` copies this directory into `runtimes/toy` and registers it: the manifest, the reference checkpoint, the
 example Policy `reach_policy.py` and this guide. A rebuild keeps a `reach_policy.py` that is already there. `eval` and `check` also run
 without a build, from the package's own copy.
 

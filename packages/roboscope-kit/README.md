@@ -71,14 +71,14 @@ To run the whole path before you build a simulator, use the built-in `toy` bench
 simulated in NumPy that ships in the package and needs no GPU:
 
 ```bash
-roboscope build toy sim/toy
+roboscope build toy ./runtimes/toy
 roboscope check toy
-roboscope eval toy reach --policy sim/toy/reach_policy.py
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
 ```
 
 Its build writes a manifest, a reference checkpoint and an example Policy,
 [`reach_policy.py`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/reach_policy.py),
-into `sim/toy`. It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
+into `runtimes/toy`. It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
 benchmark and its numbers are not results. See the
 [toy guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/README.md).
 
