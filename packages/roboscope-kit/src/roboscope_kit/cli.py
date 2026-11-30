@@ -789,11 +789,7 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
         raise UsageError(unsupported_build_message(benchmark, given))
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
-<<<<<<< HEAD
     check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
-=======
-    check_disk(install_dir, BUILDABLE_BENCHMARKS[benchmark])
->>>>>>> 6bc3f4970601d9455699f4935d917ad06af25853
     env = {
         **registered_runtime_environment(), **os.environ,
         "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
