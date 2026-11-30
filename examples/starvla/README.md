@@ -84,7 +84,7 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
 | `starvla_base_assets.py` | Fetches the Qwen base-model metadata the framework needs to build, from Hugging Face |
 | `prepare_snapshot.py` | Builds a demo's run snapshot from its `demo.yaml` |
 | `export_starvla_eval_run.py` | Exports your own training run as a self-contained snapshot with relative resource paths |
-
+| `benchmark-config.json` | The MetaWorld camera the checkpoint was trained on; `roboscope eval` reads it by itself |
 
 ## Behavior
 
@@ -95,8 +95,7 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
 - `act` / `act_batch` resizes each camera image to the 224x224 model input the same way the pinned StarVLA
   client of that benchmark does: OpenCV `INTER_AREA` for RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop,
   RoboCasa365, LIBERO-Plus, and MetaWorld; PIL bilinear for LIBERO and LIBERO-Pro; StarVLA's resize-and-pad
-  for CALVIN. On MetaWorld `load` declares the camera the checkpoint was trained on, so the images arrive
-  center-cropped at 224x224. When a benchmark sends temporal history stacks (such as RoboCasa365's 2-step `(2, H, W, 3)`
+  for CALVIN. When a benchmark sends temporal history stacks (such as RoboCasa365's 2-step `(2, H, W, 3)`
   images and `(2, D)` state vectors), the Policy selects the latest frame/state step. It then unnormalizes
   the predicted `(action_horizon, action_dim)` chunk with the training statistics, slices the leading
   `execute_horizon` steps, and applies the configured action transforms.

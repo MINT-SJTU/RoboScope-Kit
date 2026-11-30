@@ -15,10 +15,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   | --- | --- |
   | `"command": ["/usr/bin/env", "A=1", "/env/bin/python", "/p/policy.py", "--x"]` | `"A=1 /env/bin/python /p/policy.py --x"` |
   | `"cwd": "/p"` | run `roboscope eval` in `/p` |
-  | `"benchmark_config": {"metaworld": {"cameras": [...]}}` | `PolicyCapabilities(cameras={"metaworld": [...]})` in the Policy |
+  | `"benchmark_config": {"metaworld": {...}}` | `{"metaworld": {...}}` in `benchmark-config.json` beside the Policy script |
 
-- MetaWorld accepts `--policy`. A Policy declares the cameras it needs in `PolicyCapabilities.cameras` instead of
-  `benchmark_config.metaworld`; the StarVLA Policy declares its own. Needs this version in the Policy environment.
+- MetaWorld accepts `--policy`. Cameras other than its default are read from `benchmark-config.json` beside the
+  Policy script, which holds what `benchmark_config` held.
 - The examples' `roboscope-policy.json` files are removed. The deprecated
   `python -m roboscope_kit.runtime.benchmark` still reads such a file from `--policy-config`.
 

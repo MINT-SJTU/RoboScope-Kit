@@ -26,7 +26,6 @@ from roboscope_kit.policy import (
     Policy,
     PolicyCapabilities,
     SessionContext,
-    apply_policy_cameras,
     negotiate_policy_action_contract,
     validate_action_chunk,
     validate_observation,
@@ -259,12 +258,10 @@ class PolicyServer:
                 eval_mode=context.eval_mode,
                 camera_support=camera_support,
             )
-            # Observations are checked against the Policy's cameras and the negotiated camera sizes.
-            benchmark, camera_support, _ = apply_policy_cameras(
-                context.benchmark, capabilities, camera_support
-            )
+            # Observations are checked against the negotiated camera sizes.
             context = replace(
-                context, benchmark=apply_image_sizes(benchmark, contract.image_sizes, camera_support)
+                context,
+                benchmark=apply_image_sizes(context.benchmark, contract.image_sizes, camera_support),
             )
             if capabilities.step_observation_updates and type(self.policy).observe is Policy.observe:
                 raise TypeError("Policy must implement observe() when it declares step observation updates")

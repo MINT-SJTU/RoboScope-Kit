@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
 from enum import Enum
 from typing import Any
 
@@ -811,21 +810,6 @@ def benchmark_rendered_image_features(
 
         return rendered_camera_features(protocol, benchmark.suite)
     return None
-
-
-def benchmark_spec_with_cameras(
-    benchmark: BenchmarkSpec,
-    cameras: Sequence[dict[str, Any]],
-) -> tuple[BenchmarkSpec, tuple[dict[str, Any], ...]]:
-    """``benchmark`` with the cameras a Policy declares, and those cameras with every field filled in."""
-
-    if benchmark.name != BenchmarkName.METAWORLD.value:
-        raise ValueError(f"{benchmark.name} does not take cameras from the Policy")
-    # Imported here because the MetaWorld runtime imports this module.
-    from roboscope_kit.runtime.benchmarks.metaworld.config import resolve_evaluation_config
-
-    resolved = tuple(resolve_evaluation_config({"cameras": list(cameras)})["cameras"])
-    return MetaworldBenchmarkDefinition().spec(benchmark.suite, resolved), resolved
 
 
 def get_benchmark_spec(name: str | BenchmarkName, suite: str) -> BenchmarkSpec:

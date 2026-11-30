@@ -34,16 +34,6 @@ DTYPES = frozenset({"bfloat16", "float16", "float32"})
 OFFLINE_ENVIRONMENT = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE")
 # Pinned StarVLA training and native evaluation clients both use 224x224 inputs.
 STARVLA_IMAGE_SIZE = (224, 224)
-# The camera the MetaWorld checkpoint was trained on: the default one, center-cropped and resized.
-METAWORLD_CAMERAS = (
-    {
-        "feature": "images.primary",
-        "camera_name": "corner2",
-        "center_crop_ratio": 0.6666666666666667,
-        "output_width": 224,
-        "output_height": 224,
-    },
-)
 ImagePreprocessor = Callable[[np.ndarray], np.ndarray]
 
 
@@ -134,7 +124,6 @@ class StarVLAPolicy(Policy):
             # A new chunk is requested every execute_horizon steps; the
             # observations in between are never sent to the Policy.
             observation_strides={context.benchmark.name: config.execute_horizon},
-            **_cameras(context.benchmark.name),
         )
 
     def _enter_offline_environment(self) -> None:
@@ -424,10 +413,6 @@ def _build_example(
             norm_processor,
         )
     return example
-
-
-def _cameras(benchmark_name: str) -> dict[str, Any]:
-    return {"cameras": {"metaworld": METAWORLD_CAMERAS}} if benchmark_name == "metaworld" else {}
 
 
 def _image_preprocessor(benchmark_name: str) -> ImagePreprocessor:

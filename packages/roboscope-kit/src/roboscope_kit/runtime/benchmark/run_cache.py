@@ -77,11 +77,9 @@ def cache_key(fields: Mapping[str, Any]) -> str:
 
 
 def _contract_key(contract: Mapping[str, Any]) -> str:
-    """Entries differ only by the Policy's cameras and their sizes; canonical runs share the default entry."""
+    """Entries differ only by negotiated camera sizes; canonical runs share the default entry."""
 
     image_sizes = contract.get("image_sizes")
-    if cameras := contract.get("cameras"):
-        return cache_key({"cameras": cameras, "image_sizes": image_sizes or {}})
     return cache_key(image_sizes) if image_sizes else DEFAULT_CONTRACT_KEY
 
 

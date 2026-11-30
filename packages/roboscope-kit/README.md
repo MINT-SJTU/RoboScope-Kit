@@ -69,7 +69,9 @@ An evaluation takes:
 
   The Policy starts in the directory you run `roboscope` in. `roboscope` splits the command like a shell but
   starts it without one, so pipes, `;` and `source` do not work in it. When the Policy's Python cannot import
-  `roboscope_kit`, this installation's copy is put on its `PYTHONPATH`.
+  `roboscope_kit`, this installation's copy is put on its `PYTHONPATH`. A `benchmark-config.json` beside the
+  Policy script declares what a benchmark needs to know about the model; only MetaWorld reads one, for cameras
+  other than its default.
 
 - the **benchmark manifest** (`--benchmark-manifest`, a `benchmark-manifest.json`), which lists the
   benchmark's suites and protocol, points `runtime` at the benchmark's Python environment, simulator source,
@@ -313,22 +315,6 @@ size only. Sizes that differ from the benchmark's own are recorded in
 `policy_io.image_sizes`, and `policy_io.canonical_observations` is then `false`, so such results are not
 mixed with results under the benchmark's protocol. Inside `load()`,
 `context.benchmark` still carries the benchmark's own sizes.
-
-### Cameras
-
-On MetaWorld a Policy may also declare the cameras it was trained on; without a declaration it gets one
-480 x 480 `corner2` image. The simulator renders, rotates, crops and resizes each camera, so only the image
-the model needs is sent:
-
-```python
-PolicyCapabilities(..., cameras={"metaworld": [
-    {"feature": "images.primary", "camera_name": "corner2",
-     "center_crop_ratio": 2 / 3, "output_width": 224, "output_height": 224},
-]})
-```
-
-The [MetaWorld protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/METAWORLD_EVALUATION_PROTOCOL.md#camera-configuration)
-lists the fields. The other benchmarks do not take cameras from the Policy.
 
 Concurrency (`K`) and replica count (`g`) are not capabilities; the runtime chooses them, or you fix them
 with `--concurrency` and `--replicas` (see [Automatic tuning](#automatic-tuning-kg)).

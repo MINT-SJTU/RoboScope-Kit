@@ -150,22 +150,6 @@ def test_image_preprocessor_registers_all_supported_benchmarks(benchmark_name: s
     assert callable(starvla_policy._image_preprocessor(benchmark_name))
 
 
-def test_metaworld_declares_the_camera_its_checkpoint_was_trained_on() -> None:
-    from roboscope_kit.runtime.benchmarks.metaworld.config import resolve_evaluation_config
-
-    declared = starvla_policy._cameras("metaworld")["cameras"]["metaworld"]
-    assert resolve_evaluation_config({"cameras": list(declared)}) == {
-        "cameras": [
-            {
-                "feature": "images.primary", "camera_name": "corner2",
-                "render_width": 480, "render_height": 480, "camera_position": None, "rotation_deg": 180,
-                "center_crop_ratio": 0.6666666666666667, "output_width": 224, "output_height": 224,
-            }
-        ]
-    }
-    assert starvla_policy._cameras("libero") == {}
-
-
 def test_image_preprocessor_rejects_unknown_benchmark() -> None:
     with pytest.raises(ValueError, match="does not support benchmark"):
         starvla_policy._image_preprocessor("unknown_bench")

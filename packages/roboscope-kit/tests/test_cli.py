@@ -138,8 +138,8 @@ def test_missing_manifest_is_a_usage_error(home, capsys):
     assert "benchmark manifest not found" in capsys.readouterr().err
 
 
-def _policy(args, **kwargs) -> dict:
-    return json.loads(cli.policy_from_args(args, **kwargs).read_text())
+def _policy(args, benchmark=BenchmarkName.LIBERO, **kwargs) -> dict:
+    return json.loads(cli.policy_from_args(args, benchmark, **kwargs).read_text())
 
 
 def _policy_args(policy: str, *extra: str, benchmark: str = "libero", suite: str = "libero_10"):
@@ -156,12 +156,12 @@ def _program(path: Path) -> str:
 def test_policy_script_runs_with_this_python_in_the_current_directory(home):
     script = Path(_program(home / "agent" / "my_policy.py"))
     args = _policy_args(str(script))
-    path = cli.policy_from_args(args)
+    path = cli.policy_from_args(args, BenchmarkName.LIBERO)
     text = path.read_text()
     assert json.loads(text) == {"schema_version": 2, "command": [PYTHON, str(script)], "cwd": str(Path.cwd())}
     assert path == home / "cache" / "roboscope-kit" / "policy-configs" / (
         hashlib.sha256(text.encode()).hexdigest() + ".json")
-    assert cli.policy_from_args(args) == path  # same input, same file
+    assert cli.policy_from_args(args, BenchmarkName.LIBERO) == path  # same input, same file
     _runtime(home / "sim")
     invocation = cli.plan_eval(_policy_args(str(script), "--benchmark-manifest", str(home / "sim")), NOW)
     assert _flag(invocation.argv, "--policy-config") == str(path)
@@ -338,9 +338,30 @@ def test_every_example_policy_is_one_terminal_command(home, monkeypatch, name):
     assert config == {"schema_version": 2, "command": [*env, *words], "cwd": f"{home}{cwd}"}
 
 
-def test_metaworld_takes_its_policy_like_every_benchmark(home):
-    config = _policy(_policy_args("p.py", benchmark="metaworld", suite="mt50"))
-    assert set(config) == {"schema_version", "command", "cwd"}
+def test_benchmark_config_is_read_beside_the_policy_script(home):
+    metaworld = _policy_args("p.py", benchmark="metaworld", suite="mt50")
+    assert "benchmark_config" not in _policy(metaworld, BenchmarkName.METAWORLD)
+    cameras = {"cameras": [{"feature": "images.primary", "camera_name": "corner2"}]}
+    Path("benchmark-config.json").write_text(json.dumps({"metaworld": cameras}))
+    assert _policy(metaworld, BenchmarkName.METAWORLD)["benchmark_config"] == {"metaworld": cameras}
+    assert "benchmark_config" not in _policy(_policy_args("p.py"))
+    wrapped = _policy_args("env --unset=A python3 p.py", benchmark="metaworld", suite="mt50")
+    assert _policy(wrapped, BenchmarkName.METAWORLD)["benchmark_config"] == {"metaworld": cameras}
+    for content in ("{", "[]"):
+        Path("benchmark-config.json").write_text(content)
+        with pytest.raises(cli.UsageError, match="benchmark-config.json"):
+            cli.policy_from_args(metaworld, BenchmarkName.METAWORLD)
+
+
+def test_starvla_keeps_the_metaworld_camera_its_checkpoint_was_trained_on():
+    starvla = Path(__file__).resolve().parents[3] / "examples" / "starvla"
+    config = cli.benchmark_config_beside([sys.executable, str(starvla / "starvla_policy.py")],
+                                         BenchmarkName.METAWORLD)
+    assert config == {"metaworld": {"cameras": [{
+        "feature": "images.primary", "camera_name": "corner2", "render_width": 480, "render_height": 480,
+        "camera_position": None, "rotation_deg": 180, "center_crop_ratio": 0.6666666666666667,
+        "output_width": 224, "output_height": 224,
+    }]}}
 
 
 def test_unknown_suite_is_refused_before_the_runtime_lookup(home, capsys):
@@ -555,7 +576,7 @@ def test_eval_parses_like_the_earlier_command(home):
     options = ["--episodes", "5", "--eval-mode", "fast", "--concurrency", "2", "--replicas", "1",
                "--run-cache", "refresh", "--autotune-strategy", "two-phase", "--cuda-mps", "--profile",
                "--shard-index", "1", "--shard-count", "2", "--shard-episodes", "50"]
-    policy_config = str(cli.policy_from_args(_policy_args("p.py")))
+    policy_config = str(cli.policy_from_args(_policy_args("p.py"), BenchmarkName.LIBERO))
     for extra in ([], ["--quick-test"], options):
         old = ["--benchmark", "libero", "--suite", "libero_10", "--checkpoint-source", "/models/c",
                "--benchmark-manifest", str(manifest), "--policy-config", policy_config,
@@ -605,7 +626,7 @@ def test_relative_paths_are_the_only_rewritten_values(home):
     """Absolute arguments pass through; relative ones name the same files as absolute paths."""
 
     _runtime(home / "work" / "sim")
-    policy_config = str(cli.policy_from_args(_policy_args("p.py")))
+    policy_config = str(cli.policy_from_args(_policy_args("p.py"), BenchmarkName.LIBERO))
     paths = ["--benchmark-manifest", "sim/benchmark-manifest.json", "--checkpoint-source", "ckpt",
              "--policy-config", policy_config, "--output-dir", "out"]
     old = ["--benchmark", "libero", "--suite", "libero_10", *paths]

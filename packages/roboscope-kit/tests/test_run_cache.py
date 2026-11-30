@@ -121,19 +121,6 @@ def test_run_cache_keeps_one_entry_per_execution_contract(tmp_path: Path) -> Non
     assert after.task_seconds_for(canonical) == {"a": 20.0}
 
 
-def test_run_cache_tells_the_policys_cameras_apart(tmp_path: Path) -> None:
-    default = {"benchmark": "metaworld", "image_sizes": {}}
-    wrist = {**default, "cameras": [{"camera_name": "gripperPOV"}]}
-    small = {**wrist, "image_sizes": {"images.primary": [128, 128]}}
-    for seconds, contract in enumerate((default, wrist, small), start=1):
-        cache = RunCache("use", {"benchmark": "metaworld"}, root=tmp_path)
-        cache.bind(contract)
-        cache.store(selection=None, task_seconds={"a": float(seconds)})
-    cache = RunCache("use", {"benchmark": "metaworld"}, root=tmp_path)
-    assert cache.has_sized_entries
-    assert [cache.task_seconds_for(contract)["a"] for contract in (default, wrist, small)] == [1.0, 2.0, 3.0]
-
-
 def test_run_cache_reads_entries_written_before_image_size_negotiation(tmp_path: Path) -> None:
     fields = {"benchmark": "libero"}
     legacy = {

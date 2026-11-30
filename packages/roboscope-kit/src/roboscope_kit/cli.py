@@ -237,10 +237,16 @@ def policy_configs_dir() -> Path:
     return Path(base) / "roboscope-kit" / "policy-configs"
 
 
-def policy_config_text(command: Sequence[str], cwd: Path) -> str:
+def policy_config_text(
+    command: Sequence[str], cwd: Path, benchmark_config: dict[str, Any] | None = None,
+) -> str:
     """The canonical JSON the runtime takes the Policy as: equal Policies give equal text."""
 
-    value = {"schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd)}
+    value: dict[str, Any] = {
+        "schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd),
+    }
+    if benchmark_config:
+        value["benchmark_config"] = benchmark_config
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
@@ -295,12 +301,28 @@ def split_policy(text: str) -> tuple[list[str], list[str]]:
     return assignments, [str(_absolute(command[0])), *command[1:]]
 
 
+def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) -> dict[str, Any]:
+    """What ``benchmark-config.json`` beside the Policy script declares for this benchmark."""
+
+    script = next((word for word in command if word.endswith(".py") and _absolute(word).is_file()), None)
+    if script is None or not (path := _absolute(script).parent / "benchmark-config.json").is_file():
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"{path} is not readable JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise UsageError(f"{path} must hold one JSON object per benchmark")
+    return {benchmark.value: value[benchmark.value]} if benchmark.value in value else {}
+
+
 def _is_python(program: str) -> bool:
     return Path(program).name.startswith("python")
 
 
 def policy_from_args(
     args: argparse.Namespace,
+    benchmark: BenchmarkName,
     *,
     imports_kit: Callable[[str, Sequence[str]], bool] = python_imports_kit,
     kit_root: Callable[[], Path] | None = None,
@@ -308,6 +330,7 @@ def policy_from_args(
     """The file the runtime takes the Policy from, written from ``--policy``."""
 
     assignments, command = split_policy(args.policy)
+    benchmark_config = benchmark_config_beside(command, benchmark)
     if _is_python(command[0]) and not imports_kit(command[0], assignments):
         # The Policy's interpreter lacks the kit: put this installation's kit on its path, the way
         # simulator Workers import it.
@@ -322,7 +345,7 @@ def policy_from_args(
         assignments = [f"PYTHONPATH={path}", *others]
     if assignments:
         command = ["/usr/bin/env", *assignments, *command]
-    path = write_policy_config(policy_config_text(command, Path.cwd()))
+    path = write_policy_config(policy_config_text(command, Path.cwd(), benchmark_config))
     try:
         load_policy_runtime_config(path)
     except ValueError as exc:
@@ -380,7 +403,7 @@ class Invocation:
 def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
-    policy = policy_from_args(args)
+    policy = policy_from_args(args, benchmark)
     manifest = resolve_manifest(benchmark, args.benchmark_manifest)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
