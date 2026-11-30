@@ -60,9 +60,9 @@ body:
       render: bash
       placeholder: |
         roboscope eval libero libero_10 \
-            --checkpoint-source ./models/my-checkpoint \
-            --benchmark-manifest ./runtimes/libero/benchmark-manifest.json \
-            --policy-config /path/to/roboscope-policy.json \
+            --checkpoint ./models/my-checkpoint \
+            --runtime ./runtimes/libero \
+            --policy "/path/to/python my_policy.py" \
             --output-dir ./runs/libero_10
     validations:
       required: true
@@ -112,7 +112,7 @@ body:
     id: policy
     attributes:
       label: Policy
-      description: The model or Policy example (for example `examples/starvla`, `examples/xvla`), checkpoint, and your `--policy-config` JSON.
+      description: The model or Policy example (for example `examples/starvla`, `examples/xvla`), checkpoint, and the command you passed to `--policy`.
   - type: checkboxes
     id: checks
     attributes:

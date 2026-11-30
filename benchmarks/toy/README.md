@@ -48,7 +48,7 @@ point 0.05. A Policy may return a chunk of actions when it declares the chunk si
 ## Checkpoint
 
 `checkpoint/controller.json` holds the gain of a proportional controller, `{"gain": 20.0}`.
-`roboscope eval toy` passes the runtime's `checkpoint` directory to `Policy.load()` unless `--checkpoint-source` names another;
+`roboscope eval toy` passes the runtime's `checkpoint` directory to `Policy.load()` unless `--checkpoint` names another;
 [`reach_policy.py`](reach_policy.py) reads it and solves all 30 episodes.
 
 ## Configuration

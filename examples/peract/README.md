@@ -13,7 +13,6 @@ tasks of the PerAct paper with their released test episodes. The benchmark contr
 | `run_native.py` | Runs PerAct's own `eval.py` on the RLBench runtime and logs every episode |
 | `native_hooks.py` | The read-only logging hooks `run_native.py` installs in `eval.py`'s evaluation process |
 | `compare_native.py` | Pairs a Kit run with a native run episode by episode |
-| `roboscope-policy.json` | Policy process contract template |
 
 ## What the Policy keeps from upstream
 
@@ -59,19 +58,19 @@ keep.
    python examples/peract/download_assets.py ./models/peract
    ```
 
-3. Copy `roboscope-policy.json` and replace the paths. The command runs the runtime's own Python with the kit
-   source on `PYTHONPATH`, so the Policy uses exactly the PerAct and torch of the native comparison and nothing
-   is installed into the runtime. `PERACT_ROOT` is the runtime's PerAct checkout; `LD_LIBRARY_PATH` lets
-   PerAct's helpers import PyRep.
-
-4. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed:
+3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy` runs
+   the runtime's own Python and `roboscope` puts the kit on its `PYTHONPATH`, so the Policy uses exactly the
+   PerAct and torch of the native comparison and nothing is installed into the runtime. `PERACT_ROOT` is the
+   runtime's PerAct checkout; `LD_LIBRARY_PATH` lets PerAct's helpers import PyRep:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval rlbench peract_18 \
        --quick-test \
-       --checkpoint-source ./models/peract \
-       --benchmark-manifest ./runtimes/rlbench/benchmark-manifest.json \
-       --policy-config /path/to/roboscope-policy.json \
+       --checkpoint ./models/peract \
+       --runtime ./runtimes/rlbench \
+       --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \
+           LD_LIBRARY_PATH=$PWD/runtimes/rlbench/coppeliasim \
+           ./runtimes/rlbench/env/bin/python examples/peract/peract_policy.py" \
        --output-dir ./runs/peract-quick
    ```
 
@@ -81,7 +80,7 @@ keep.
    RLBench does not support cross-instance sharding until the Policy and checkpoint identity can be verified
    across shards.
 
-5. Run PerAct's own `eval.py` on the same test episodes and compare:
+4. Run PerAct's own `eval.py` on the same test episodes and compare:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 PYTHONPATH=/path/to/RoboScope-Kit/packages/roboscope-kit/src \

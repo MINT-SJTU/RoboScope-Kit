@@ -12,7 +12,6 @@ contract is the
 | `model_zoo.py` | The pinned checkpoint table: task, environment, file name, URL, size, SHA-256 |
 | `download_model_zoo.py` | Downloads the five checkpoints sequentially and verifies their SHA-256 |
 | `compare_native.py` | Runs the pinned upstream `run_trained_agent.py` for every seed of a Kit run and compares episode by episode |
-| `roboscope-policy.json` | Policy process contract template |
 
 ## What the Policy keeps from upstream
 
@@ -46,17 +45,16 @@ it to `env.step`.
    python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
    ```
 
-3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy-python`
-   starts the Policy with the runtime's own Python, so it uses exactly the robomimic and torch of the native
-   comparison, and nothing is installed into the runtime:
+3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy` runs
+   the runtime's own Python and `roboscope` puts the kit on its `PYTHONPATH`, so the Policy uses exactly the
+   robomimic and torch of the native comparison and nothing is installed into the runtime:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval robomimic ph_low_dim \
        --quick-test \
-       --checkpoint-source ./models/robomimic-zoo \
-       --benchmark-manifest ./runtimes/robomimic/benchmark-manifest.json \
-       --policy examples/robomimic/robomimic_policy.py \
-       --policy-python ./runtimes/robomimic/env/bin/python \
+       --checkpoint ./models/robomimic-zoo \
+       --runtime ./runtimes/robomimic \
+       --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
        --output-dir ./runs/robomimic-quick
    ```
 

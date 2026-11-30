@@ -66,12 +66,11 @@ cached and downloaded archives. `install_sources.py` can also run directly with
 any Python 3.11 interpreter before installing GPU dependencies.
 
 This creates `model.ckpt` and a local `clip/` encoder directory. Pass the model
-directory as `--checkpoint-source`. `load()` uses the provided
+directory as `--checkpoint`. `load()` uses the provided
 `SessionContext.checkpoint_path`; it also accepts a checkpoint file with `clip/`
 as its sibling. The MetaWorld StarVLA checkpoint is incompatible and is rejected.
 
-Replace paths in `roboscope-policy.json` with your absolute Python, repository
-and working-directory paths. In an EvoStudio adaptation container,
+In an EvoStudio adaptation container,
 `/workspace/user_policy.py` can symlink to this example's `policy.py`, preserving
 access to its adjacent metadata and downloader module. Set that entrypoint in
 `/workspace/evostudio-policy.json`.
@@ -161,9 +160,9 @@ Run the Kit CLI with the same tracing (all arguments pass to `roboscope` unchang
 PYTHONHASHSEED=42 ROBOCASA365_TRACE_DIR="$PWD/runs/kit/trace" \
 python examples/robocasa365_diffusion/run_kit.py \
   eval robocasa365 target50 --episodes 5 \
-  --benchmark-manifest ./runtimes/robocasa365/benchmark-manifest.json \
-  --policy-config ./robocasa365-policy.json \
-  --checkpoint-source ./models/robocasa365-diffusion \
+  --runtime ./runtimes/robocasa365 \
+  --policy "./runtimes/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/policy.py" \
+  --checkpoint ./models/robocasa365-diffusion \
   --concurrency 4 --replicas 1 --cuda-mps --output-dir ./runs/kit/result
 ```
 

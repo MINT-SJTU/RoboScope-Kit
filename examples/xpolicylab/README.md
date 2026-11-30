@@ -24,7 +24,7 @@ others through `observe()`.
   not supported.
 - **Configuration.** The policy's `deploy.yml` is loaded with the overrides XPolicyLab's server gets for
   RoboDojo (`bench_name=RoboDojo`, `env_cfg_type=arx_x5`, `seed=1`, `action_type`), and
-  `--checkpoint-source` is passed as `checkpoint_path`. `task_name` is not set, because one replica serves
+  `--checkpoint` is passed as `checkpoint_path`. `task_name` is not set, because one replica serves
   every task.
 - **Actions.** `--action-type joint` returns `robodojo.x5-joint-v1`; `--action-type ee` converts each
   `[x, y, z, qw, qx, qy, qz]` pose to `robodojo.x5-ee-compact-quat-v1`. The default is the policy's
@@ -76,15 +76,17 @@ authors. The paths below are placeholders.
    cd -
    ```
 
-4. Copy [`roboscope-policy.json`](roboscope-policy.json), set its paths, and run. `cwd` must be the RoboDojo
-   checkout, which contains XPolicyLab:
+4. Run from the RoboDojo checkout, which contains XPolicyLab: the Policy starts in the current directory.
 
    ```bash
-   ./runtimes/robodojo/env/bin/python -m roboscope_kit eval robodojo arx_x5 \
-       --checkpoint-source ./models/simate-beta-robodojo-eval \
-       --benchmark-manifest ./runtimes/robodojo/benchmark-manifest.json \
-       --policy-config /path/to/roboscope-policy.json \
-       --output-dir ./runs/simate-arx_x5 --quick-test
+   cd "$RT/RoboDojo"
+   "$RT/env/bin/python" -m roboscope_kit eval robodojo arx_x5 \
+       --checkpoint "$OLDPWD/models/simate-beta-robodojo-eval" \
+       --runtime "$RT" \
+       --policy "$RT/miniforge/envs/simate-beta-eval/bin/python \
+           /path/to/RoboScope-Kit/examples/xpolicylab/xpolicylab_policy.py --policy Simate_beta" \
+       --output-dir "$OLDPWD/runs/simate-arx_x5" --quick-test
+   cd -
    ```
 
    `--quick-test` runs one episode of the suite's first task, `align_blocks`. It shows that the Policy and
@@ -94,7 +96,7 @@ authors. The paths below are placeholders.
    Loading the Policy shares the manifest's `ready_timeout_s`. If a first load from slow storage ends in
    `TimeoutError`, raise that value in `benchmark-manifest.json`, or run again once the checkpoint is cached.
 
-Another XPolicyLab policy runs the same way with `--policy <name>` in `roboscope-policy.json`, its own
+Another XPolicyLab policy runs the same way with `--policy <name>` in that command, its own
 environment and checkpoint, and, unless it has `reset_evaluation`, `--concurrency K --replicas K`.
 
 ## Evaluation protocol

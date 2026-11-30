@@ -109,9 +109,9 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval robomimic ph_low_dim \
-    --checkpoint-source ./models/robomimic-zoo \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
+    --checkpoint ./models/robomimic-zoo \
+    --runtime <install-dir> \
+    --policy my_policy.py \
     --output-dir ./runs/robomimic-ph-low-dim
 ```
 
@@ -121,7 +121,7 @@ Use a new or empty output directory for each evaluation or self-test. A director
 ## 3. User policy lifecycle
 
 The user entrypoint implements `Policy` and calls `run(policy)`. The runtime starts one process per Policy
-replica with the command from `--policy-config` and calls `load(SessionContext)` once per replica,
+replica with the command from `--policy` and calls `load(SessionContext)` once per replica,
 `reset(EpisodeContext)` before every episode, `act(Observation)` whenever the worker needs a new action
 chunk, `end_episode(episode_id)` when the episode ends or the worker stops, and `unload()` at the end. One
 replica serves many workers concurrently, so a Policy with recurrent or sampling state keys it by
@@ -387,12 +387,14 @@ python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
 roboscope check robomimic ./runtimes/robomimic/benchmark-manifest.json \
     --output-dir ./runs/robomimic-self-test
 roboscope eval robomimic ph_low_dim --quick-test \
-    --checkpoint-source ./models/robomimic-zoo --benchmark-manifest ./runtimes/robomimic/benchmark-manifest.json \
-    --policy-config roboscope-policy.json --output-dir ./runs/robomimic-quick
+    --checkpoint ./models/robomimic-zoo --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --output-dir ./runs/robomimic-quick
 roboscope eval robomimic ph_low_dim \
     --concurrency 16 --replicas 1 \
-    --checkpoint-source ./models/robomimic-zoo --benchmark-manifest ./runtimes/robomimic/benchmark-manifest.json \
-    --policy-config roboscope-policy.json --output-dir ./runs/robomimic-full
+    --checkpoint ./models/robomimic-zoo --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --output-dir ./runs/robomimic-full
 python examples/robomimic/compare_native.py --runtime ./runtimes/robomimic --checkpoint-dir ./models/robomimic-zoo \
     --kit-run ./runs/robomimic-full --output ./runs/robomimic-native --jobs 6 --batch-rollouts 50
 ```

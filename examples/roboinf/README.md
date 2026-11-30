@@ -27,13 +27,12 @@ For a **historical checkpoint** use its trusted `benchmarking` checkout,
 original method manifest, model-specific imports and model environment. Set
 the Kit checkpoint source to the method's `config.checkpoint`. This keeps the fine-tuned preprocessing
 and stateful inference path, rather than silently substituting a stock model.
-Example Kit policy JSON (replace paths with absolute paths):
+Run `roboscope eval` in the experiment directory with this `--policy` (`$POLICY` in the benchmark guide):
 
-```json
-{"schema_version":2,"cwd":"/path/to/experiment",
- "command":["/usr/bin/env","PYTHONPATH=/path/to/runtime/RoboInF:/path/to/experiment:/path/to/benchmarking-parent",
- "/path/to/model-env/bin/python","/path/to/Kit/examples/roboinf/policy.py",
- "gr00t","--method","/path/to/experiment/method.json"]}
+```bash
+cd /path/to/experiment
+POLICY="PYTHONPATH=/path/to/runtime/RoboInF:/path/to/experiment:/path/to/benchmarking-parent \
+  /path/to/model-env/bin/python /path/to/Kit/examples/roboinf/policy.py gr00t --method /path/to/experiment/method.json"
 ```
 
 For a **public upstream server**, start the correct checkpoint separately,
@@ -53,6 +52,6 @@ send one observation per forward. See the [batch-size comparison](../../benchmar
 Start other stateful endpoints with `--concurrency 1 --replicas 1` and a fixed
 concurrency, not autotuning. Do not share a stateful server across Kit replicas.
 Use suite `test` or `test_random` with the benchmark manifest,
-policy configuration and live scoring. The
+policy command and live scoring. The
 [benchmark guide](../../benchmarks/roboinf/README.md) distinguishes the
 160 real rollouts from the public judge's replay of 861 historical predictions.

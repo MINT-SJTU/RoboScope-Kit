@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -60,14 +62,23 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
 # beside it) and registers it; without a build, ``eval`` and ``check`` use the package's own copy.
 BUILTIN_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.TOY})
 
-# Benchmarks whose evaluation reads ``benchmark_config`` from the Policy config, which ``--policy`` lacks.
-POLICY_CONFIG_REQUIRED: frozenset[BenchmarkName] = frozenset({BenchmarkName.METAWORLD})
+# Benchmarks that read settings from a ``benchmark-config.json`` beside the Policy script.
+CONFIGURED_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.METAWORLD})
+
+# Options of earlier versions and what replaces them, for the error that refuses them.
+REMOVED_OPTIONS = {
+    "--policy-config": "put its command in --policy",
+    "--policy-python": 'name it in --policy "/path/to/python policy.py"',
+    "--policy-cwd": "run roboscope in that directory",
+    "--checkpoint-source": "it is now --checkpoint",
+    "--benchmark-manifest": "it is now --runtime",
+}
 
 
 def _absolute(path: str | Path) -> Path:
     """An absolute, normalized path; symlinks are kept, so a virtual environment's Python stays itself."""
 
-    return Path(os.path.abspath(Path(path).expanduser()))
+    return Path(os.path.abspath(os.path.expanduser(path)))
 
 
 class UsageError(Exception):
@@ -135,7 +146,7 @@ def register_runtime(benchmark: BenchmarkName, install_dir: Path) -> Path:
 
 
 def manifest_in(location: Path) -> Path:
-    """The manifest a ``--benchmark-manifest`` value or runtime directory names."""
+    """The manifest a ``--runtime`` value names: the file itself, or the one in that directory."""
 
     path = _absolute(location)
     if path.is_dir():
@@ -241,15 +252,19 @@ def validate_suite(benchmark: BenchmarkName, suite: str) -> None:
 # Policy
 
 
-def python_imports_kit(python: str) -> bool:
-    if _absolute(python) == _absolute(sys.executable):
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def python_imports_kit(python: str, assignments: Sequence[str] = ()) -> bool:
+    if _absolute(python) == _absolute(sys.executable) and not assignments:
         return True
+    env = {**os.environ, **dict(item.split("=", 1) for item in assignments)}
     try:
         result = subprocess.run(
-            [python, "-c", "import roboscope_kit"], capture_output=True, timeout=120, check=False,
+            [python, "-c", "import roboscope_kit"], capture_output=True, timeout=120, check=False, env=env,
         )
     except OSError as exc:
-        raise UsageError(f"cannot run --policy-python {python}: {exc}") from exc
+        raise UsageError(f"cannot run the Policy's Python {python}: {exc}") from exc
     return result.returncode == 0
 
 
@@ -258,15 +273,21 @@ def policy_configs_dir() -> Path:
     return Path(base) / "roboscope-kit" / "policy-configs"
 
 
-def policy_config_text(command: Sequence[str], cwd: Path) -> str:
-    """The canonical JSON of a Policy process contract: equal contracts give equal text."""
+def policy_config_text(
+    command: Sequence[str], cwd: Path, benchmark_config: dict[str, Any] | None = None,
+) -> str:
+    """The canonical JSON the runtime takes the Policy as: equal Policies give equal text."""
 
-    value = {"schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd)}
+    value: dict[str, Any] = {
+        "schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd),
+    }
+    if benchmark_config:
+        value["benchmark_config"] = benchmark_config
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
 def write_policy_config(text: str) -> Path:
-    """Store a generated contract outside every output directory, named by its SHA-256."""
+    """Store the runtime's Policy file outside every output directory, named by its SHA-256."""
 
     directory = policy_configs_dir()
     path = directory / f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}.json"
@@ -278,51 +299,146 @@ def write_policy_config(text: str) -> Path:
     return path
 
 
+def split_policy(text: str) -> tuple[list[str], list[str]]:
+    """``--policy`` as environment assignments and the command they precede.
+
+    ``text`` is a Policy script or the command that starts the Policy, as typed in a terminal: optional
+    ``NAME=VALUE`` assignments, then a program and its arguments. A ``.py`` script in the program's place runs
+    with the Python that runs ``roboscope``.
+    """
+
+    if os.path.isfile(os.path.expanduser(text)):
+        assignments, command = [], [text]
+    else:
+        try:
+            words = shlex.split(text)
+        except ValueError as exc:
+            raise UsageError(f"--policy is not a command: {exc}") from exc
+        if words and Path(words[0]).name == "env" and not "".join(words[1:2]).startswith("-"):
+            words = words[1:]
+        count = 0
+        while count < len(words) and _ASSIGNMENT.match(words[count]):
+            count += 1
+        assignments, command = words[:count], words[count:]
+    if not command:
+        raise UsageError("--policy names no Policy; give a script or the command that starts it")
+    program = os.path.expanduser(command[0])
+    if Path(program).suffix.lower() == ".json":
+        raise UsageError(f"--policy takes a Policy script or the command that starts it, not {program}")
+    if Path(program).suffix == ".py":
+        command = [sys.executable, program, *command[1:]]
+    elif (found := shutil.which(program)) is None:
+        raise UsageError(f"--policy: {program} was not found or is not executable")
+    else:
+        command = [found, *command[1:]]
+    index = _script_index(command)
+    if index is not None and command[index].endswith(".py"):
+        script = _absolute(command[index])
+        if not script.is_file():
+            where = "" if command[index].startswith(("/", "~")) else f" in {Path.cwd()}"
+            raise UsageError(f"--policy: {command[index]} was not found{where}")
+        command[index] = str(script)
+    return assignments, [str(_absolute(command[0])), *command[1:]]
+
+
+def _is_python(program: str) -> bool:
+    return Path(program).name.startswith("python")
+
+
+def _script_index(command: Sequence[str]) -> int | None:
+    """Where a Python command names its script; None for a module (``-m``), code (``-c``) or no Python."""
+
+    index = 1
+    while _is_python(command[0]) and index < len(command):
+        word = command[index]
+        if word == "--":
+            return index + 1 if index + 1 < len(command) else None
+        if not word.startswith("-"):
+            return index
+        if word == "-":
+            return None
+        index += 1
+        if word.startswith("--"):
+            index += word == "--check-hash-based-pycs"
+            continue
+        # A letter that takes a value ends the group: its value is the rest of the word, or the next word.
+        letter = re.search("[cmWX]", word)
+        if letter and letter.group() in "cm":
+            return None
+        if letter and letter.end() == len(word):
+            index += 1
+    return None
+
+
+def policy_script(command: Sequence[str]) -> Path | None:
+    """The Policy script a command names: a Python's script, else the program's first ``.py`` file."""
+
+    if _is_python(command[0]):
+        index = _script_index(command)
+        words = [] if index is None else [command[index]]
+    else:
+        words = list(takewhile(lambda word: word not in ("-m", "-c"), command))
+    return next((_absolute(word) for word in words if word.endswith(".py") and os.path.isfile(word)), None)
+
+
+def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) -> dict[str, Any]:
+    """What ``benchmark-config.json`` beside the Policy script declares for this benchmark."""
+
+    script = policy_script(command)
+    folders = [] if script is None else [script.parent, script.resolve().parent]
+    path = next((found for folder in folders if (found := folder / "benchmark-config.json").is_file()), None)
+    if path is None:
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"{path} is not readable JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise UsageError(f"{path} must hold one JSON object per benchmark")
+    readers = sorted(item.value for item in CONFIGURED_BENCHMARKS)
+    if unread := sorted(set(value) - set(readers)):
+        raise UsageError(
+            f"{path} names {', '.join(unread)}, but only {', '.join(readers)} reads settings from it"
+        )
+    config = value.get(benchmark.value)
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        raise UsageError(f"{path}: {benchmark.value} must be a JSON object")
+    print(f"roboscope eval: {benchmark.value} settings from {path}", file=sys.stderr)
+    return {benchmark.value: config}
+
+
 def policy_from_args(
     args: argparse.Namespace,
     benchmark: BenchmarkName,
     *,
-    imports_kit: Callable[[str], bool] = python_imports_kit,
+    imports_kit: Callable[[str, Sequence[str]], bool] = python_imports_kit,
     kit_root: Callable[[], Path] | None = None,
 ) -> Path:
-    """The Policy contract file: ``--policy-config`` itself, or the one ``--policy`` describes."""
+    """The file the runtime takes the Policy from, written from ``--policy``."""
 
-    if args.policy is None:
-        if args.policy_python is not None or args.policy_cwd is not None:
-            raise UsageError("--policy-python and --policy-cwd require --policy")
-        if args.policy_config is None:
-            raise UsageError("give the Policy with --policy FILE or --policy-config JSON")
-        return _absolute(args.policy_config)
-    if benchmark in POLICY_CONFIG_REQUIRED:
-        raise UsageError(
-            f"{benchmark.value} reads benchmark_config from the Policy config, which --policy cannot "
-            "provide; use --policy-config"
-        )
-    if Path(args.policy).suffix.lower() == ".json":
-        raise UsageError(f"--policy takes a Policy script; pass {args.policy} with --policy-config")
-    policy_file = _absolute(args.policy)
-    if not policy_file.is_file():
-        raise UsageError(f"--policy file not found: {policy_file}")
-    python = str(_absolute(args.policy_python or sys.executable))
-    cwd = _absolute(args.policy_cwd) if args.policy_cwd else policy_file.parent
-    command = [python, str(policy_file)]
-    if not imports_kit(python):
+    assignments, command = split_policy(args.policy)
+    benchmark_config = benchmark_config_beside(command, benchmark)
+    if _is_python(command[0]) and not imports_kit(command[0], assignments):
         # The Policy's interpreter lacks the kit: put this installation's kit on its path, the way
         # simulator Workers import it.
         if kit_root is None:
             from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
             kit_root = kit_import_root
-        path = str(kit_root())
-        inherited = os.environ.get("PYTHONPATH")
-        if inherited:
-            path = f"{path}{os.pathsep}{inherited}"
-        command = ["/usr/bin/env", f"PYTHONPATH={path}", *command]
-    path = write_policy_config(policy_config_text(command, cwd))
+        given = [item.split("=", 1)[1] for item in assignments if item.startswith("PYTHONPATH=")]
+        inherited = given[-1] if given else os.environ.get("PYTHONPATH", "")
+        path = os.pathsep.join(item for item in (str(kit_root()), inherited) if item)
+        others = [item for item in assignments if not item.startswith("PYTHONPATH=")]
+        assignments = [f"PYTHONPATH={path}", *others]
+    if assignments:
+        command = ["/usr/bin/env", *assignments, *command]
+    path = write_policy_config(policy_config_text(command, Path.cwd(), benchmark_config))
     try:
         load_policy_runtime_config(path)
     except ValueError as exc:
-        raise UsageError(str(exc)) from exc
+        raise UsageError(f"--policy: {exc}") from exc
     return path
 
 
@@ -341,8 +457,8 @@ def eval_runtime_argv(
         "--benchmark-manifest", str(manifest),
         "--output-dir", str(output_dir),
     ]
-    if args.checkpoint_source is not None:
-        argv += ["--checkpoint-source", str(_absolute(args.checkpoint_source))]
+    if args.checkpoint is not None:
+        argv += ["--checkpoint-source", str(_absolute(args.checkpoint))]
     argv += ["--policy-config", str(policy_config)]
     for flag, value in (
         ("--episodes", args.episodes),
@@ -377,16 +493,16 @@ class Invocation:
 def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
-    if args.checkpoint_source is None and benchmark not in BUILTIN_BENCHMARKS:
-        raise UsageError("give the checkpoint with --checkpoint-source PATH")
+    if args.checkpoint is None and benchmark not in BUILTIN_BENCHMARKS:
+        raise UsageError("give the checkpoint with --checkpoint PATH")
     policy = policy_from_args(args, benchmark)
-    manifest = resolve_manifest(benchmark, args.benchmark_manifest)
-    if args.checkpoint_source is None:
+    manifest = resolve_manifest(benchmark, args.runtime)
+    if args.checkpoint is None:
         # A built-in benchmark's manifest names the checkpoint that ships beside it.
         shipped = manifest_defaults(manifest).get("default_checkpoint")
         if not shipped:
-            raise UsageError("give the checkpoint with --checkpoint-source PATH")
-        args = argparse.Namespace(**{**vars(args), "checkpoint_source": manifest.parent / str(shipped)})
+            raise UsageError("give the checkpoint with --checkpoint PATH")
+        args = argparse.Namespace(**{**vars(args), "checkpoint": manifest.parent / str(shipped)})
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
@@ -509,7 +625,7 @@ def plan_merge(args: argparse.Namespace, now: datetime | None = None) -> Invocat
 
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
-    manifest = resolve_manifest(benchmark, args.benchmark_manifest)
+    manifest = resolve_manifest(benchmark, args.runtime)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
@@ -719,26 +835,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _benchmark_argument(evaluate, "benchmark to evaluate")
     evaluate.add_argument("suite", metavar="SUITE", help="benchmark suite to evaluate")
-    policy = evaluate.add_mutually_exclusive_group()
-    policy.add_argument(
-        "--policy-config", type=Path, metavar="JSON",
-        help="Policy process contract (roboscope-policy.json)",
-    )
-    policy.add_argument(
-        "--policy", type=Path, metavar="FILE",
-        help="Policy script to start with --policy-python (default: this Python) in --policy-cwd "
-        "(default: the script's directory); not for metaworld",
-    )
-    evaluate.add_argument("--policy-python", type=Path, metavar="PYTHON", help="interpreter for --policy")
-    evaluate.add_argument("--policy-cwd", type=Path, metavar="DIR", help="working directory for --policy")
     evaluate.add_argument(
-        "--checkpoint-source", type=Path, metavar="PATH",
+        "--policy", required=True, metavar="COMMAND",
+        help="Policy script, run with this Python; or the quoted command that starts the Policy, as typed in "
+        "a terminal: 'NAME=VALUE /path/to/python policy.py --option'. It starts in the current directory",
+    )
+    evaluate.add_argument(
+        "--checkpoint", type=Path, metavar="PATH",
         help="local checkpoint file or directory, passed to Policy.load(); required, except that toy "
         "defaults to the reference controller it ships",
     )
     evaluate.add_argument(
-        "--benchmark-manifest", type=Path, metavar="PATH",
-        help="benchmark-manifest.json or the runtime directory holding it "
+        "--runtime", type=Path, metavar="DIR",
+        help="the benchmark's runtime directory, or its benchmark-manifest.json "
         "(default: the runtime `roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
     )
     evaluate.add_argument(
@@ -830,8 +939,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="output directory of one shard run; repeat for every shard",
     )
     merge.add_argument(
-        "--benchmark-manifest", type=Path, metavar="PATH",
-        help="benchmark-manifest.json the shards used, or its runtime directory (default: the runtime "
+        "--runtime", type=Path, metavar="DIR",
+        help="runtime directory the shards used, or its benchmark-manifest.json (default: the runtime "
         "`roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
     )
     merge.add_argument(
@@ -853,9 +962,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(arguments)
     except _ParseError as exc:
+        hints = [
+            f"{option} was removed: {replacement}" for option, replacement in REMOVED_OPTIONS.items()
+            if command in ("eval", "merge")
+            and any(item == option or item.startswith(f"{option}=") for item in arguments)
+        ]
+        message = "; ".join([str(exc), *hints])
         exc.parser.print_usage(sys.stderr)
-        print(f"{exc.parser.prog}: error: {exc}", file=sys.stderr)
-        return _usage_failure(command, str(exc), as_json)
+        print(f"{exc.parser.prog}: error: {message}", file=sys.stderr)
+        return _usage_failure(command, message, as_json)
     try:
         return args.handler(args)
     except UsageError as exc:

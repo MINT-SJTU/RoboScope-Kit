@@ -5,7 +5,7 @@
 
 Serves the five robomimic v0.1 proficient-human (PH) low-dimensional BC-RNN checkpoints
 of the model zoo as one RoboScope Kit Policy for the ``robomimic`` benchmark's
-``ph_low_dim`` suite. ``--checkpoint-source`` is a directory holding the five ``.pth``
+``ph_low_dim`` suite. ``--checkpoint`` is a directory holding the five ``.pth``
 files that ``download_model_zoo.py`` fetches; each is verified against its pinned
 SHA-256 and loaded with robomimic's own ``FileUtils.policy_from_checkpoint``.
 
@@ -23,7 +23,7 @@ Everything model-specific stays here, as the upstream ``run_trained_agent.py`` d
   regardless of how episodes interleave on the replica.
 
 Run it with the robomimic runtime's own Python, which already has the pinned robomimic
-and torch, and put the kit source on ``PYTHONPATH`` (see ``roboscope-policy.json``).
+and torch; ``roboscope eval`` puts the kit on its ``PYTHONPATH``.
 """
 
 from __future__ import annotations
@@ -93,7 +93,7 @@ class RobomimicModelZooPolicy(Policy):
 
         root = Path(context.checkpoint_path)
         if not root.is_dir():
-            raise ValueError(f"--checkpoint-source must be the model-zoo directory; got {root}")
+            raise ValueError(f"--checkpoint must be the model-zoo directory; got {root}")
         # The upstream script's device choice.
         self.device = TorchUtils.get_torch_device(try_to_use_cuda=True)
         for checkpoint in CHECKPOINTS:
