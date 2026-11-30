@@ -363,12 +363,20 @@ def _script_index(command: Sequence[str]) -> int | None:
         word = command[index]
         if word == "--":
             return index + 1 if index + 1 < len(command) else None
-        if re.fullmatch(r"-|-[A-Za-z]*[cm]", word):
-            return None
         if not word.startswith("-"):
             return index
-        # -W and -X take the next word, also at the end of a group such as -uX.
-        index += 2 if re.fullmatch(r"-[A-Za-z]*[WX]", word) else 1
+        if word == "-":
+            return None
+        index += 1
+        if word.startswith("--"):
+            index += word == "--check-hash-based-pycs"
+            continue
+        # A letter that takes a value ends the group: its value is the rest of the word, or the next word.
+        letter = re.search("[cmWX]", word)
+        if letter and letter.group() in "cm":
+            return None
+        if letter and letter.end() == len(word):
+            index += 1
     return None
 
 
@@ -1157,7 +1165,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except _ParseError as exc:
         hints = [
             f"{option} was removed: {replacement}" for option, replacement in REMOVED_OPTIONS.items()
-            if any(item == option or item.startswith(f"{option}=") for item in arguments)
+            if command in ("eval", "merge")
+            and any(item == option or item.startswith(f"{option}=") for item in arguments)
         ]
         message = "; ".join([str(exc), *hints])
         exc.parser.print_usage(sys.stderr)

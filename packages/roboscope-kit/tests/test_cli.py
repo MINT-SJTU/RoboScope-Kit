@@ -191,6 +191,13 @@ def test_policy_is_read_like_a_terminal_command(home, monkeypatch):
         (f"env A=1 {python} p.py", ["/usr/bin/env", "A=1", python, script]),
         (f"/usr/bin/env {python} p.py", [python, script]),
         (f"{python} -uc 'import p' p.py", [python, "-uc", "import p", "p.py"]),
+        (f"{python} -c'import p' none.py", [python, "-cimport p", "none.py"]),
+        (f"{python} -magent.serve none.py", [python, "-magent.serve", "none.py"]),
+        (f"{python} - none.py", [python, "-", "none.py"]),
+        (f"{python} -Xtracemalloc -Wonce -uW ignore p.py",
+         [python, "-Xtracemalloc", "-Wonce", "-uW", "ignore", script]),
+        (f"{python} --check-hash-based-pycs default p.py",
+         [python, "--check-hash-based-pycs", "default", script]),
         (f"{python} -m agent.serve", [python, "-m", "agent.serve"]),
         ("serve --config c.json", [server, "--config", "c.json"]),
     ):
@@ -288,8 +295,9 @@ def test_an_option_of_an_earlier_version_is_refused_with_what_replaces_it(home, 
             assert hint in capsys.readouterr().err
     assert cli.main(["eval", "libero", "libero_10", option, "x", "--json"]) == cli.EXIT_USAGE
     assert hint in json.loads(capsys.readouterr().out)["error"]
-    assert cli.main(["eval", "libero", "libero_10", "--nonsense"]) == cli.EXIT_USAGE
-    assert "was removed" not in capsys.readouterr().err
+    for words in (["eval", "libero", "libero_10", "--nonsense"], ["check", "libero", option, "x"]):
+        assert cli.main(words) == cli.EXIT_USAGE
+        assert "was removed" not in capsys.readouterr().err
 
 
 # The process each example's roboscope-policy.json described before --policy took a command: (command, cwd).
@@ -408,6 +416,8 @@ def test_benchmark_config_is_read_beside_the_policy_script(home, capsys):
     assert _metaworld("bash -c 'exec python p.py'") is None
     assert _metaworld(f"{PYTHON} -c 'print(1)' p.py") is None
     assert _metaworld(f"{PYTHON} -uc 'print(1)' p.py") is None
+    assert _metaworld(f"{PYTHON} -mpackage --config p.py") is None
+    assert _metaworld(f"{PYTHON} -Xtracemalloc p.py") == {"metaworld": CAMERAS}
     beside.write_text('{"metaworld": null}')
     assert _metaworld("p.py") is None
 
