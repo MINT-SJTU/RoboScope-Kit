@@ -300,7 +300,7 @@ if __name__ == "__main__":
 Build the benchmark's simulator once, then evaluate:
 
 ```bash
-roboscope build libero ./runtimes/libero
+roboscope build libero
 
 roboscope eval libero libero_10 --policy user_policy.py --checkpoint ./models/my-checkpoint
 ```

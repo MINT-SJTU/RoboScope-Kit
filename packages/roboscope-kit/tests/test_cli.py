@@ -36,6 +36,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.shutil, "which",
                         lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else which(name))
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     monkeypatch.delenv("KIT_PYTHON", raising=False)
     work = tmp_path / "work"
     work.mkdir()
@@ -867,15 +868,30 @@ def test_build_refuses_benchmarks_whose_script_needs_a_checkout(home, capsys):
     assert f"bash RoboScope-Kit/benchmarks/robodojo/build-runtime.sh {home / 'rd'}" in error
 
 
-def test_build_needs_a_directory_or_roboscope_home(home, capsys):
-    assert cli.main(["build", "libero"]) == cli.EXIT_USAGE
-    assert "ROBOSCOPE_HOME" in capsys.readouterr().err
+def test_build_defaults_to_the_roboscope_directory_in_the_home(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    calls = []
+    run = lambda command, env, check: calls.append(command) or SimpleNamespace(returncode=0)  # noqa: E731
+    assert cli.command_build(_parse("build", "libero"), run=run) == cli.EXIT_OK
+    default = home / "user" / ".roboscope" / "libero"
+    assert calls[0][2] == str(default)
+    _runtime(default)
+    cli.registry_path().unlink()
+    args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt")
+    manifest = _flag(cli.plan_eval(args, NOW).argv, "--benchmark-manifest")
+    assert manifest == str(default / "benchmark-manifest.json")
 
 
 def test_build_refuses_a_disk_without_room(home, monkeypatch, capsys):
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=2 * 10**9))
     assert cli.main(["build", "robotwin", str(home / "rt")]) == cli.EXIT_USAGE
-    assert "needs about 45 GB" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "needs about 45 GB" in error and "Nothing was downloaded" in error
+    assert "roboscope build robotwin <dir>" in error and "ROBOSCOPE_HOME" in error
+    assert "ln -s" not in error  # Nothing is there to move yet.
+    (home / "rt").mkdir()
+    assert cli.main(["build", "robotwin", str(home / "rt")]) == cli.EXIT_USAGE
+    assert f"ln -s <dir-on-larger-disk> {home / 'rt'}" in capsys.readouterr().err
 
 
 def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
@@ -896,6 +912,55 @@ def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
     assert cli.registered_runtimes() == {"libero": str(home / "rh" / "libero")}
     failed = cli.command_build(args, run=lambda *a, **k: SimpleNamespace(returncode=4))
     assert failed == cli.EXIT_FAILED
+
+
+def test_build_roboinf_runs_its_script_without_user_supplied_assets(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("ROBOINF_ASSETS", raising=False)
+    calls = []
+
+    def run(command, env, check):
+        calls.append(command)
+        return SimpleNamespace(returncode=0)
+
+    assert cli.command_build(_parse("build", "roboinf", str(home / "ri")), run=run) == cli.EXIT_OK
+    assert Path(calls[0][1]).parent.name == "roboinf" and calls[0][2] == str(home / "ri")
+    assert cli.registered_runtimes() == {"roboinf": str(home / "ri")}
+    script = cli.build_script(BenchmarkName.ROBOINF).read_text(encoding="utf-8")
+    robotwin = cli.build_script(BenchmarkName.ROBOTWIN).read_text(encoding="utf-8")
+    archives = ("background_texture", "embodiments", "objects")
+    pinned = [line for line in script.splitlines() if line.split(" ")[0] in archives]
+    assert len(pinned) == 3  # The same archives and digests as the RoboTwin runtime.
+    for line in pinned:
+        archive, _size, sha256 = line.split()
+        assert f"{archive}) expected_sha256={sha256} ;;" in robotwin
+    revision = "3dc3b798668feb99ac61cc9086d84cbcc3d79186"
+    assert revision in script and f'ASSETS_REVISION="{revision}"' in robotwin
+
+
+def test_build_tells_the_script_where_registered_runtimes_are(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    cli.register_runtime(BenchmarkName.ROBOTWIN, _runtime(home / "robotwin-runtime"))
+    cli.register_runtime(BenchmarkName.LIBERO, home / "removed")
+    seen = {}
+
+    def run(command, env, check):
+        seen.update(env)
+        return SimpleNamespace(returncode=0)
+
+    assert cli.command_build(_parse("build", "roboinf", str(home / "ri")), run=run) == cli.EXIT_OK
+    assert seen["ROBOSCOPE_RUNTIME_ROBOTWIN"] == str(home / "robotwin-runtime")
+    assert "ROBOSCOPE_RUNTIME_LIBERO" not in seen
+    script = cli.build_script(BenchmarkName.ROBOINF).read_text(encoding="utf-8")
+    assert "$ROBOSCOPE_RUNTIME_ROBOTWIN/RoboTwin/assets" in script
+
+
+def test_build_scripts_read_only_the_shipped_benchmarks_tree():
+    """A shipped script may reach a sibling benchmark's files, which the wheel carries too."""
+
+    script = cli.build_script(BenchmarkName.ROBOINF)
+    assert "$src/../robotwin/roboscope_robotwin_launcher.py" in script.read_text(encoding="utf-8")
+    assert (script.parent.parent / "robotwin" / "roboscope_robotwin_launcher.py").is_file()
 
 
 def test_every_buildable_benchmark_has_a_script():
@@ -1042,8 +1107,7 @@ def test_build_scripts_check_their_own_benchmark():
         if "-m roboscope_kit check" in text:
             assert f"-m roboscope_kit check {benchmark.value} " in text
             found.add(benchmark)
-    # RoboInF's build script ends without a self-test; its README runs the check separately.
-    assert found == built - {BenchmarkName.ROBOINF}
+    assert found == built
 
 
 @pytest.mark.parametrize("argv", [

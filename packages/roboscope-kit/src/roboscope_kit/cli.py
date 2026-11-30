@@ -45,8 +45,8 @@ EXIT_USAGE = 2
 MANIFEST_NAME = "benchmark-manifest.json"
 REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 
-# Benchmarks whose build script reads only its own directory, so the copy shipped in the wheel can run it.
-# The values are the free space, in GB, a first build needs: rough upper bounds from the asset sizes the
+# Benchmarks whose build script reads only the shipped ``benchmarks/`` tree, so the copy in the wheel can run
+# it. The values are the free space, in GB, a first build needs: rough upper bounds from the asset sizes the
 # scripts state plus their environments.
 BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.CALVIN: 10,
@@ -54,6 +54,7 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
     BenchmarkName.ROBOCASA: 20,
+    BenchmarkName.ROBOINF: 45,
     BenchmarkName.ROBOTWIN: 45,
 }
 
@@ -116,9 +117,11 @@ class _ParseError(Exception):
 # Locations
 
 
-def roboscope_home() -> Path | None:
+def roboscope_home() -> Path:
+    """Where runtimes are built by default: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``."""
+
     value = os.environ.get("ROBOSCOPE_HOME", "").strip()
-    return _absolute(value) if value else None
+    return _absolute(value) if value else Path.home() / ".roboscope"
 
 
 def registry_path() -> Path:
@@ -166,24 +169,23 @@ def manifest_in(location: Path) -> Path:
 
 
 def resolve_manifest(benchmark: BenchmarkName, given: Path | None) -> Path:
-    """An explicit manifest or runtime directory, else the registered runtime, else ``$ROBOSCOPE_HOME``."""
+    """An explicit manifest or runtime directory, else the registered runtime, else the default home."""
 
     if given is not None:
         return manifest_in(given)
     registered = registered_runtimes().get(benchmark.value)
     if registered is not None and (benchmark not in BUILTIN_BENCHMARKS or Path(registered).is_dir()):
         return manifest_in(Path(registered))
-    home = roboscope_home()
-    if home is not None and (home / benchmark.value / MANIFEST_NAME).is_file():
-        return home / benchmark.value / MANIFEST_NAME
+    default = roboscope_home() / benchmark.value / MANIFEST_NAME
+    if default.is_file():
+        return default
     if benchmark in BUILTIN_BENCHMARKS:
         directory = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
         if directory is not None:
             return directory / MANIFEST_NAME
     raise UsageError(
-        f"no {benchmark.value} runtime is registered; build one with "
-        f"`{PROG} build {benchmark.value} <install-dir>` or give its runtime directory or "
-        "benchmark-manifest.json"
+        f"no {benchmark.value} runtime is registered; build one with `{PROG} build {benchmark.value}` or "
+        "give its runtime directory or benchmark-manifest.json"
     )
 
 
@@ -912,15 +914,7 @@ def command_check(args: argparse.Namespace) -> int:
 
 
 def install_dir_for(benchmark: BenchmarkName, given: Path | None) -> Path:
-    if given is not None:
-        return _absolute(given)
-    home = roboscope_home()
-    if home is None:
-        raise UsageError(
-            f"give the install directory (`{PROG} build {benchmark.value} <install-dir>`) or set "
-            "ROBOSCOPE_HOME; runtimes take several GB to tens of GB and cannot be moved after the build"
-        )
-    return home / benchmark.value
+    return _absolute(given) if given is not None else roboscope_home() / benchmark.value
 
 
 def unsupported_build_message(benchmark: BenchmarkName, install_dir: str) -> str:
@@ -932,7 +926,18 @@ def unsupported_build_message(benchmark: BenchmarkName, install_dir: str) -> str
     )
 
 
-def check_disk(install_dir: Path, required_gb: int) -> None:
+def relocate_hint(benchmark: BenchmarkName, install_dir: Path) -> str:
+    """How to continue a build on another disk without downloading again what ``install_dir`` holds."""
+
+    return (
+        "To continue on a larger disk, move the directory there and link it back, then run the build again:\n"
+        f"  mv {install_dir} <dir-on-larger-disk>\n"
+        f"  ln -s <dir-on-larger-disk> {install_dir}\n"
+        f"  {PROG} build {benchmark.value} {install_dir}"
+    )
+
+
+def check_disk(benchmark: BenchmarkName, install_dir: Path, required_gb: int) -> None:
     """Refuse a first build where the install directory's file system lacks ``required_gb`` free."""
 
     if (install_dir / MANIFEST_NAME).is_file():
@@ -944,7 +949,9 @@ def check_disk(install_dir: Path, required_gb: int) -> None:
     if free < required_gb * 10**9:
         raise UsageError(
             f"{probe} has {free / 10**9:.1f} GB free; building this runtime needs about {required_gb} GB. "
-            "Choose an install directory on a larger disk"
+            f"Nothing was downloaded. Build on a larger disk with `{PROG} build {benchmark.value} <dir>`, or "
+            "set ROBOSCOPE_HOME to a directory there to build every runtime under it"
+            + (f".\n{relocate_hint(benchmark, install_dir)}" if install_dir.exists() else "")
         )
 
 
@@ -956,9 +963,7 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     the package's own copy.
     """
 
-    # A built-in runtime is a few files, so it has a default home: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``.
-    home = roboscope_home() or Path.home() / ".roboscope"
-    install_dir = _absolute(given) if given is not None else home / benchmark.value
+    install_dir = install_dir_for(benchmark, given)
     source = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
     if source is None:
         raise UsageError(
@@ -980,6 +985,20 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     return EXIT_OK
 
 
+def registered_runtime_environment() -> dict[str, str]:
+    """``ROBOSCOPE_RUNTIME_<BENCHMARK>`` for each registered runtime that is still there.
+
+    A build script reads these to take what another benchmark's runtime already holds, as RoboInF takes the
+    RoboTwin assets, instead of downloading it again.
+    """
+
+    return {
+        f"ROBOSCOPE_RUNTIME_{name.upper()}": directory
+        for name, directory in registered_runtimes().items()
+        if (Path(directory) / MANIFEST_NAME).is_file()
+    }
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
@@ -989,13 +1008,18 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
         raise UsageError(unsupported_build_message(benchmark, given))
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
-    check_disk(install_dir, BUILDABLE_BENCHMARKS[benchmark])
-    env = {**os.environ, "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable))}
+    check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
+    env = {
+        **registered_runtime_environment(), **os.environ,
+        "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
+    }
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
     result = run(["bash", str(script), str(install_dir)], env=env, check=False)
     if result.returncode != 0:
         print(
-            f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}",
+            f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}. Run the same "
+            f"command again to continue: {install_dir} keeps the finished steps and downloads."
+            + (f"\n{relocate_hint(benchmark, install_dir)}" if install_dir.exists() else ""),
             file=sys.stderr,
         )
         return EXIT_FAILED
@@ -1128,8 +1152,8 @@ def build_parser() -> argparse.ArgumentParser:
     _benchmark_argument(build, "benchmark to build")
     build.add_argument(
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
-        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>; one of the two is required, "
-        "except that toy defaults to ~/.roboscope/toy)",
+        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>, with ROBOSCOPE_HOME defaulting "
+        "to ~/.roboscope)",
     )
     build.set_defaults(handler=command_build)
 
