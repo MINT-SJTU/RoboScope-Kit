@@ -622,7 +622,7 @@ def test_a_signal_between_two_suites_stops_the_second(home, monkeypatch, capsys,
         for item, handler in zip((signal.SIGTERM, signal.SIGHUP), handlers, strict=True):
             signal.signal(item, handler)
     assert ran == ["libero_spatial"]
-    assert "libero_goal" in capsys.readouterr().err.split("not run: ")[1]
+    assert capsys.readouterr().err.rstrip().endswith("; not run: libero_goal")
 
 
 def test_every_problem_is_reported_before_any_suite_runs(home, monkeypatch, capsys):

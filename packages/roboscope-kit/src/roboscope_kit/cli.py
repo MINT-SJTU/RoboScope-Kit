@@ -658,11 +658,13 @@ def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
             }, sort_keys=True))
         return EXIT_FAILED
     summaries: list[dict[str, Any]] = []
+    begun: list[str] = []
     exit_code = EXIT_OK
     try:
         # The runtime handles signals only while a suite runs; this also covers the time between suites.
         with runtime_cli.exit_on_termination():
             for suite, invocation in plan.runs.items():
+                begun.append(suite)
                 summary = run_suite(args, suite, invocation)
                 summaries.append(summary)
                 if summary["exit_code"] > 128:
@@ -681,13 +683,13 @@ def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
         "wall_s": round(time.monotonic() - started, 1),
         "suites": summaries,
         "failed": failed,
-        "not_run": list(plan.runs)[len(summaries):],
+        "not_run": list(plan.runs)[len(begun):],
         **total_counts(summaries),
     }
     if args.json:
         print(json.dumps(total, sort_keys=True))
     else:
-        print(format_total(total), file=sys.stderr if total["exit_code"] else sys.stdout)
+        print(format_total(total, len(plan.runs)), file=sys.stderr if total["exit_code"] else sys.stdout)
     return total["exit_code"]
 
 
@@ -705,9 +707,8 @@ def total_counts(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def format_total(total: dict[str, Any]) -> str:
+def format_total(total: dict[str, Any], count: int) -> str:
     done = len(total["suites"]) - len(total["failed"])
-    count = len(total["suites"]) + len(total["not_run"])
     rate = total["success_rate"]
     text = (
         f"{PROG} eval {total['benchmark']}: {done} of {count} suites finished, "
