@@ -379,6 +379,23 @@ def test_build_roboinf_runs_its_script_without_user_supplied_assets(home, monkey
     assert revision in script and f'ASSETS_REVISION="{revision}"' in robotwin
 
 
+def test_build_tells_the_script_where_registered_runtimes_are(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    cli.register_runtime(BenchmarkName.ROBOTWIN, _runtime(home / "robotwin-runtime"))
+    cli.register_runtime(BenchmarkName.LIBERO, home / "removed")
+    seen = {}
+
+    def run(command, env, check):
+        seen.update(env)
+        return SimpleNamespace(returncode=0)
+
+    assert cli.command_build(_parse("build", "roboinf", str(home / "ri")), run=run) == cli.EXIT_OK
+    assert seen["ROBOSCOPE_RUNTIME_ROBOTWIN"] == str(home / "robotwin-runtime")
+    assert "ROBOSCOPE_RUNTIME_LIBERO" not in seen
+    script = cli.build_script(BenchmarkName.ROBOINF).read_text(encoding="utf-8")
+    assert "$ROBOSCOPE_RUNTIME_ROBOTWIN/RoboTwin/assets" in script
+
+
 def test_build_scripts_read_only_the_shipped_benchmarks_tree():
     """A shipped script may reach a sibling benchmark's files, which the wheel carries too."""
 
@@ -530,8 +547,7 @@ def test_build_scripts_check_their_own_benchmark():
         if "-m roboscope_kit check" in text:
             assert f"-m roboscope_kit check {benchmark.value} " in text
             found.add(benchmark)
-    # RoboInF's build script ends without a self-test; its README runs the check separately.
-    assert found == built - {BenchmarkName.ROBOINF}
+    assert found == built
 
 
 @pytest.mark.parametrize("argv", [

@@ -10,6 +10,12 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   pins, and expands their planner configurations. `ROBOINF_ASSETS` is now optional and links an existing assets
   directory instead of downloading. Re-running the build on an existing directory keeps every finished step
   and resumes an interrupted archive download.
+- When a RoboTwin runtime is registered, the RoboInF build takes the assets from it instead of downloading
+  them: `roboscope build` passes each registered runtime to the build script as
+  `ROBOSCOPE_RUNTIME_<BENCHMARK>`, and the script copies the three asset directories with hard links.
+- The RoboInF build checks its tools before it starts (Python 3.10, `git`, `curl`, `unzip`, a CUDA compiler),
+  checks that linked assets have expanded planner configurations, shows download progress on a terminal, and
+  ends with the self-test.
 - Pin `setuptools==80.9.0` in the RoboInF simulator environment. SAPIEN 3.0.0b1 imports `pkg_resources`, which
   the previously pinned 84.0.0 no longer ships, so the built runtime failed its self-test at `import sapien`.
 

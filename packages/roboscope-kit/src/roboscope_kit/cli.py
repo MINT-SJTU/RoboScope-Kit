@@ -646,6 +646,20 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     return EXIT_OK
 
 
+def registered_runtime_environment() -> dict[str, str]:
+    """``ROBOSCOPE_RUNTIME_<BENCHMARK>`` for each registered runtime that is still there.
+
+    A build script reads these to take what another benchmark's runtime already holds, as RoboInF takes the
+    RoboTwin assets, instead of downloading it again.
+    """
+
+    return {
+        f"ROBOSCOPE_RUNTIME_{name.upper()}": directory
+        for name, directory in registered_runtimes().items()
+        if (Path(directory) / MANIFEST_NAME).is_file()
+    }
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
@@ -656,7 +670,10 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
     check_disk(install_dir, BUILDABLE_BENCHMARKS[benchmark])
-    env = {**os.environ, "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable))}
+    env = {
+        **registered_runtime_environment(), **os.environ,
+        "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
+    }
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
     result = run(["bash", str(script), str(install_dir)], env=env, check=False)
     if result.returncode != 0:
