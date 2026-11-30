@@ -8,7 +8,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   registers it, so `roboscope check roboinf` and `roboscope eval roboinf` find it without `--benchmark-manifest`.
 - The RoboInF build script downloads the RoboTwin assets itself, at the revision and digests the RoboTwin runtime
   pins, and expands their planner configurations. `ROBOINF_ASSETS` is now optional and links an existing assets
-  directory instead of downloading.
+  directory instead of downloading. Re-running the build on an existing directory keeps every finished step
+  and resumes an interrupted archive download.
 
 ## 0.9.0b3 - 2026-11-30
 

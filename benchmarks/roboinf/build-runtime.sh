@@ -3,6 +3,8 @@ set -euo pipefail
 # Usage: build-runtime.sh INSTALL_DIR
 # The build downloads the RoboTwin assets (about 15 GB) at the revision pinned below. Set ROBOINF_ASSETS to an
 # existing RoboTwin assets directory with expanded planner configurations to link that directory instead.
+# Re-running on an existing INSTALL_DIR keeps every finished step: the environment, the CuRobo build, the
+# checkouts and each downloaded asset archive. An interrupted archive download resumes.
 root=$(realpath "${1:?usage: build-runtime.sh INSTALL_DIR}")
 src=$(dirname "$(realpath "$0")")
 assets=
@@ -13,19 +15,19 @@ if [[ -n ${ROBOINF_ASSETS:-} ]]; then
   done
 fi
 mkdir -p "$root"
-if [[ -n $(ls -A "$root") ]]; then echo "Installation directory must be empty" >&2; exit 1; fi
 export PYTHONNOUSERSITE=1
 unset PYTHONPATH
 python=${PYTHON310:-python3.10}
 "$python" -c 'import sys; assert sys.version_info[:2] == (3, 10)'
-"$python" -m venv "$root/sim-env"
 py="$root/sim-env/bin/python"
+[[ -x $py ]] || "$python" -m venv "$root/sim-env"
 constraints="$src/constraints-sim.txt"
 "$py" -m pip install -c "$constraints" pip setuptools
 "$py" -m pip install -c "$constraints" --build-constraint "$constraints" -r "$src/requirements-sim.txt"
 
 fetch_commit() {
   local url=$1 commit=$2 dir=$3
+  [[ $(git -C "$dir" rev-parse HEAD 2>/dev/null) != "$commit" ]] || return 0
   git init --quiet "$dir"
   git -C "$dir" fetch --depth 1 "$url" "$commit"
   git -C "$dir" checkout --quiet --detach FETCH_HEAD
@@ -33,23 +35,32 @@ fetch_commit() {
 }
 fetch_commit https://github.com/NVlabs/curobo.git d64c4b005459db10c5dd867d8b30a87d5bda9bdb "$root/curobo"
 # A depth-one SHA fetch does not include the release tag used by setuptools-scm.
-SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO=0.7.8 \
+# The CUDA build takes a long time, so an installed CuRobo is kept.
+"$py" -m pip show --quiet nvidia-curobo 2>/dev/null || SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO=0.7.8 \
   "$py" -m pip install -c "$constraints" --no-build-isolation "$root/curobo"
 "$py" -m pip check
 mkdir -p "$root/data/evaluation"
 fetch_commit https://github.com/SJTU-DeepVisionLab/RoboInF.git d9922020e6b32136b759cfe82d1e0e5536a7a0a6 "$root/RoboInF"
-cp -R "$root/RoboInF/third_party/robotwin" "$root/RoboTwin"
+if [[ ! -d $root/RoboTwin ]]; then
+  rm -rf "$root/RoboTwin.partial"
+  cp -R "$root/RoboInF/third_party/robotwin" "$root/RoboTwin.partial"
+  mv "$root/RoboTwin.partial" "$root/RoboTwin"
+fi
 if [[ -n $assets ]]; then
-  ln -s "$assets" "$root/RoboTwin/assets"
+  ln -sfn "$assets" "$root/RoboTwin/assets"
 else
   # The three archives RoboTwin's own assets/_download.py fetches, at the revision the Kit's RoboTwin runtime pins.
   assets_url="${HF_ENDPOINT:-https://huggingface.co}/datasets/TianxingChen/RoboTwin2.0/resolve/3dc3b798668feb99ac61cc9086d84cbcc3d79186"
-  mkdir "$root/RoboTwin/assets"
+  mkdir -p "$root/RoboTwin/assets"
   while read -r archive sha256; do
-    curl -fLsS --retry 5 --retry-all-errors -C - "$assets_url/$archive.zip" -o "$root/RoboTwin/assets/$archive.zip"
-    echo "$sha256  $root/RoboTwin/assets/$archive.zip" | sha256sum -c -
-    unzip -q "$root/RoboTwin/assets/$archive.zip" -d "$root/RoboTwin/assets"
-    rm -rf "$root/RoboTwin/assets/$archive.zip" "$root/RoboTwin/assets/__MACOSX"
+    zip="$root/RoboTwin/assets/$archive.zip"
+    [[ ! -f $root/RoboTwin/assets/.$archive.extracted ]] || continue
+    echo "$sha256  $zip" | sha256sum -c --status - 2>/dev/null ||
+      curl -fLsS --retry 5 -C - "$assets_url/$archive.zip" -o "$zip"
+    echo "$sha256  $zip" | sha256sum -c -
+    unzip -q -o "$zip" -d "$root/RoboTwin/assets"
+    touch "$root/RoboTwin/assets/.$archive.extracted"
+    rm -rf "$zip" "$root/RoboTwin/assets/__MACOSX"
   done <<'ARCHIVES'
 background_texture 54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070
 embodiments 85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789
