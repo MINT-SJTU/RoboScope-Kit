@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import traceback
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -175,6 +176,7 @@ def _record_error(output_dir: Path, exc: Exception) -> None:
             "component": "runtime",
             "error_type": type(exc).__name__,
             "message": str(exc),
+            "traceback": "".join(traceback.format_exception(exc)),
         },
     )
 

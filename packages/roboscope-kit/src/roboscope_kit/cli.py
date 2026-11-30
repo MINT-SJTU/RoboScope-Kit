@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -438,9 +439,10 @@ def format_eval_summary(summary: dict) -> str:
         )
     # The last line of a recorded error is the exception itself, after any Worker traceback.
     lines = [line.strip() for line in str(summary.get("error") or "").splitlines() if line.strip()]
-    cause = f" ({lines[-1]})" if lines else ""
+    # ``package.module.SomeError: text`` reads better as ``SomeError: text``.
+    cause = f" ({re.sub(r'^(?:[A-Za-z_][A-Za-z0-9_]*[.])+', '', lines[-1])})" if lines else ""
     return (
-        f"{PROG} eval {target}: failed with exit code {summary['exit_code']}{cause}; see "
+        f"{PROG} eval {target}: failed with exit code {summary['exit_code']}{cause}; the traceback is in "
         f"{summary['output_dir']}/errors.jsonl. A run cannot be resumed: run the command again with a new "
         "--output-dir (the default creates one) to start over"
     )
@@ -458,8 +460,19 @@ def run_runtime(invocation: Invocation) -> int:
     except KeyboardInterrupt:
         return 128 + 2
     except Exception:
-        traceback.print_exc()
+        # The runtime records the error with its traceback before it raises; the summary line names the
+        # cause, so the terminal shows the traceback only when no record holds it.
+        if not _traceback_recorded(invocation.output_dir):
+            traceback.print_exc()
         return EXIT_FAILED
+
+
+def _traceback_recorded(output_dir: Path) -> bool:
+    try:
+        lines = (output_dir / "errors.jsonl").read_text(encoding="utf-8").splitlines()
+        return bool(lines) and bool(json.loads(lines[-1]).get("traceback"))
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return False
 
 
 def require_nvidia_driver() -> None:
@@ -552,8 +565,8 @@ def command_check(args: argparse.Namespace) -> int:
         )
     else:
         print(
-            f"{PROG} check {args.benchmark}: runtime {runtime} failed with exit code {exit_code}; see "
-            f"{invocation.output_dir}",
+            f"{PROG} check {args.benchmark}: runtime {runtime} failed with exit code {exit_code}; the "
+            f"traceback is in {invocation.output_dir / 'errors.jsonl'}",
             file=sys.stderr,
         )
     return exit_code

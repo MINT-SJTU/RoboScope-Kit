@@ -300,8 +300,14 @@ def test_an_error_in_act_is_named_in_the_summary(isolated, capsys) -> None:
     )
     code = cli.main(["eval", "toy", "reach", "--policy", str(policy), "--output-dir", str(isolated / "run")])
     assert code == cli.EXIT_FAILED
-    summary = capsys.readouterr().err.splitlines()[-1]
+    # The terminal carries the cause in one line; the traceback is in the error record.
+    stderr = capsys.readouterr().err
+    assert "Traceback (most recent call last)" not in stderr
+    summary = stderr.splitlines()[-1]
     assert "KeyError" in summary and "no such model output" in summary
+    assert "(PolicyRemoteError: " in summary or "(RuntimeError: " in summary or "(policy " in summary
+    records = (isolated / "run" / "errors.jsonl").read_text(encoding="utf-8").splitlines()
+    assert "Traceback (most recent call last)" in json.loads(records[-1])["traceback"]
 
 
 def test_check_passes(isolated) -> None:

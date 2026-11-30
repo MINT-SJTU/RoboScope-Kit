@@ -272,7 +272,8 @@ Item is still running; the official score still uses only each item's final resu
 
 Output-directory rejections are printed to stderr without changing existing logs. For an available
 output directory, runtime errors are appended to `<output-dir>/errors.jsonl`: recoverable Worker failures as well as
-checkpoint, Policy Server, simulator, and configuration errors. When a RoboTwin simulator crashes with a
+checkpoint, Policy Server, simulator, and configuration errors. The error that ends a run is recorded with
+its traceback, and `roboscope eval` prints one line that names the cause. When a RoboTwin simulator crashes with a
 normal error exit, the episodes it finished are kept and the rest of that window count as failures, so the
 evaluation continues. Out-of-memory and signal exits restart the Worker and replay its Work Item, with one
 retry per run. Each component also keeps its own detailed log.
