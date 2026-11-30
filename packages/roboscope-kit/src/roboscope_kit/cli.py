@@ -54,7 +54,8 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.ROBOTWIN: 45,
 }
 
-# Benchmarks that ship complete in the package: their manifest is their runtime, and nothing is built.
+# Benchmarks that ship complete in the package. ``build`` copies their runtime (the manifest and the files
+# beside it) and registers it; without a build, ``eval`` and ``check`` use the package's own copy.
 BUILTIN_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.TOY})
 
 # Benchmarks whose evaluation reads ``benchmark_config`` from the Policy config, which ``--policy`` lacks.
@@ -146,7 +147,7 @@ def resolve_manifest(benchmark: BenchmarkName, given: Path | None) -> Path:
     if given is not None:
         return manifest_in(given)
     registered = registered_runtimes().get(benchmark.value)
-    if registered is not None:
+    if registered is not None and (benchmark not in BUILTIN_BENCHMARKS or Path(registered).is_dir()):
         return manifest_in(Path(registered))
     home = roboscope_home()
     if home is not None and (home / benchmark.value / MANIFEST_NAME).is_file():
@@ -593,11 +594,35 @@ def check_disk(install_dir: Path, required_gb: int) -> None:
         )
 
 
+def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
+    """Install a built-in benchmark's runtime: copy what the package ships and register the directory.
+
+    The simulator is in the package, so the runtime is the manifest and the files beside it. ``eval`` and
+    ``check`` also run without this step, from the package's own copy.
+    """
+
+    if given is None and roboscope_home() is None:
+        raise UsageError(
+            f"give the install directory (`{PROG} build {benchmark.value} <install-dir>`) or set "
+            "ROBOSCOPE_HOME"
+        )
+    install_dir = install_dir_for(benchmark, given)
+    source = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
+    if source is None:
+        raise UsageError(
+            f"this roboscope-kit installation carries no {benchmark.value} benchmark; reinstall it"
+        )
+    print(f"{PROG} build {benchmark.value}: copying {source} to {install_dir}", file=sys.stderr)
+    shutil.copytree(source, install_dir, dirs_exist_ok=True)
+    registry = register_runtime(benchmark, install_dir)
+    print(f"{PROG} build {benchmark.value}: built {install_dir}; registered in {registry}")
+    return EXIT_OK
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
-        print(f"{PROG} build {benchmark.value}: {benchmark.value} ships in the package; nothing to build")
-        return EXIT_OK
+        return build_builtin(benchmark, args.install_dir)
     if benchmark not in BUILDABLE_BENCHMARKS:
         given = str(install_dir_for(benchmark, args.install_dir)) if args.install_dir else "<install-dir>"
         raise UsageError(unsupported_build_message(benchmark, given))
@@ -733,7 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
         "build", help="build a benchmark's pinned simulator runtime",
         description="Build a benchmark's pinned simulator runtime with the build script shipped in this "
         "package, then register where it is installed. Supported: "
-        + ", ".join(item.value for item in BUILDABLE_BENCHMARKS) + ".",
+        + ", ".join(item.value for item in (*BUILDABLE_BENCHMARKS, *sorted(BUILTIN_BENCHMARKS))) + ".",
     )
     _benchmark_argument(build, "benchmark to build")
     build.add_argument(

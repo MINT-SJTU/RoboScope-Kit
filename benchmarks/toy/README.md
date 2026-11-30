@@ -2,11 +2,16 @@
 
 `toy` is the benchmark of the quick start. A point in the unit square moves to a target; the simulator is a
 few lines of NumPy inside the package. It runs wherever `roboscope-kit` is installed, on Linux and macOS,
-with no simulator build and no GPU:
+with no GPU, in the three commands every benchmark takes:
 
 ```bash
+roboscope build toy sim/toy
+roboscope check toy
 roboscope eval toy reach --policy examples/toy/reach_policy.py
 ```
+
+`build` copies this directory (the manifest, the reference checkpoint and this guide) into `sim/toy` and
+registers it. `eval` and `check` also run without a build, from the package's own copy.
 
 The run takes the same path as every benchmark: the runtime starts the Policy in its own process, Workers
 drive the simulator against it, and the episodes are scored into `result.json`. Use it to check an
@@ -41,7 +46,7 @@ point 0.05. A Policy may return a chunk of actions when it declares the chunk si
 ## Checkpoint
 
 `checkpoint/controller.json` holds the gain of a proportional controller, `{"gain": 20.0}`.
-`roboscope eval toy` passes this directory to `Policy.load()` unless `--checkpoint-source` names another;
+`roboscope eval toy` passes the runtime's `checkpoint` directory to `Policy.load()` unless `--checkpoint-source` names another;
 [`examples/toy/reach_policy.py`](../../examples/toy/reach_policy.py) reads it and solves all 30 episodes.
 
 ## Configuration

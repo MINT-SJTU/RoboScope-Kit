@@ -216,18 +216,27 @@ if __name__ == "__main__":
 `load` receives the checkpoint path and declares the features the Policy reads; `act` turns one observation
 into an action or a chunk of actions.
 
-### 3. Run it
+### 3. Build, check and evaluate
+
+Every benchmark takes the same three commands:
 
 ```bash
+roboscope build toy sim/toy
+roboscope check toy
 roboscope eval toy reach --policy reach_policy.py
 ```
 
 ```text
+roboscope build toy: built /work/sim/toy; registered in /home/me/.config/roboscope-kit/runtimes.json
+roboscope check toy: passed; report in /work/roboscope-runs/toy-self-test-.../self-test.json
 roboscope eval toy/reach: 30/30 episodes succeeded (100.0%), evaluation 0 s, wall 1 s; results in ...
 ```
 
-`toy` ships in the package and is simulated in NumPy, so it runs right after the install: no simulator build,
-no GPU, a few seconds on Linux or macOS. The run starts your Policy in its own process, drives four simulator
+`build` installs the benchmark's runtime into the directory and registers it, `check` tests the runtime
+without a Policy, and `eval` runs the Policy on the suite.
+
+`toy` ships in the package and is simulated in NumPy, so all three run right after the install: its build
+copies a manifest and a reference checkpoint, and it needs no GPU and a few seconds on Linux or macOS. The run starts your Policy in its own process, drives four simulator
 Workers against it and scores the episodes, as every benchmark does. It checks your installation and your
 Policy's interface; `toy` is not a benchmark and its numbers are not results. Its tasks, features and action
 are in the [toy guide](benchmarks/toy/README.md).

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -203,9 +204,34 @@ def test_other_benchmarks_still_require_a_checkpoint(isolated, capsys) -> None:
     assert "--checkpoint-source" in capsys.readouterr().err
 
 
-def test_build_has_nothing_to_do(isolated, capsys) -> None:
+def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
+    assert cli.main(["build", "toy"]) == cli.EXIT_USAGE
+    assert "install directory" in capsys.readouterr().err
+    runtime = isolated / "sim" / "toy"
+    assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
+    assert (runtime / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
+    assert (runtime / "checkpoint" / "controller.json").is_file()
+    assert cli.registered_runtimes() == {"toy": str(runtime)}
+    assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK  # A rebuild refreshes the directory.
+
+    args = cli.build_parser().parse_args(["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY)])
+    argv = cli.plan_eval(args).argv
+    assert argv[argv.index("--benchmark-manifest") + 1] == str(runtime / cli.MANIFEST_NAME)
+    assert argv[argv.index("--checkpoint-source") + 1] == str(runtime / "checkpoint")
+    assert cli.main(["check", "toy", "--output-dir", str(isolated / "check")]) == cli.EXIT_OK
+    report = json.loads((isolated / "check" / "self-test.json").read_text(encoding="utf-8"))
+    assert report["episodes_verified"] == len(TASKS) * EPISODES_PER_TASK
+
+    # A registered runtime that was deleted falls back to the package's copy.
+    shutil.rmtree(runtime)
+    shipped = cli.shipped_benchmark_dir(BenchmarkName.TOY, cli.MANIFEST_NAME)
+    assert cli.plan_eval(args).manifest == shipped / cli.MANIFEST_NAME
+
+
+def test_build_uses_roboscope_home(isolated, monkeypatch) -> None:
+    monkeypatch.setenv("ROBOSCOPE_HOME", str(isolated / "home"))
     assert cli.main(["build", "toy"]) == cli.EXIT_OK
-    assert "nothing to build" in capsys.readouterr().out
+    assert (isolated / "home" / "toy" / cli.MANIFEST_NAME).is_file()
 
 
 def test_no_gpu_is_detected_without_the_nvidia_driver(monkeypatch) -> None:

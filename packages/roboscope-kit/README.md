@@ -72,10 +72,12 @@ simulated in NumPy that ships in the package and needs no GPU. With
 [`reach_policy.py`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/toy/reach_policy.py):
 
 ```bash
+roboscope build toy sim/toy
+roboscope check toy
 roboscope eval toy reach --policy reach_policy.py
 ```
 
-It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
+Its build copies a manifest and a reference checkpoint. It checks your installation and your Policy's interface in a few seconds on Linux or macOS; it is not a
 benchmark and its numbers are not results. See the
 [toy guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/toy/README.md).
 
