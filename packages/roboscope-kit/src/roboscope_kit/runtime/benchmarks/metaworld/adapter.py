@@ -8,10 +8,11 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from roboscope_kit.policy import PolicyExecutionContract
 from roboscope_kit.runtime.benchmark import (
     ProcessSpec,
     WorkerContext,
@@ -19,6 +20,7 @@ from roboscope_kit.runtime.benchmark import (
     WorkResult,
 )
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.queue import atomic_json
 
 from .config import resolve_evaluation_config
 from .instructions import (
@@ -187,6 +189,15 @@ class MetaworldBenchmarkAdapter:
 
     def __init__(self, config: MetaworldRuntimeConfig) -> None:
         self.config = config
+
+    def apply_execution_contract(self, contract: PolicyExecutionContract) -> None:
+        """Record the cameras the Policy declared, where the Workers read them."""
+
+        if contract.cameras is None:
+            return
+        evaluation_config = resolve_evaluation_config({"cameras": list(contract.cameras)})
+        atomic_json(self.config.evaluation_config_path, evaluation_config)
+        self.config = replace(self.config, evaluation_config=evaluation_config)
 
     def work_items(self) -> Sequence[WorkItem]:
         return tuple(

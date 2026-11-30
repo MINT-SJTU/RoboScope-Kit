@@ -256,7 +256,12 @@ class ParallelBenchmarkRuntime:
                 "restarted_replicas": list(restarted_replicas),
             },
         )
-        policy_io = self.inference.execution_contract().to_dict()
+        execution_contract = self.inference.execution_contract()
+        apply_contract = getattr(self.benchmark, "apply_execution_contract", None)
+        if apply_contract is not None:
+            apply_contract(execution_contract)
+            benchmark_metadata = self.benchmark.metadata()
+        policy_io = execution_contract.to_dict()
         task_seconds = self.config.task_seconds
         if not task_seconds and self.task_seconds_for is not None:
             task_seconds = self.task_seconds_for(policy_io)

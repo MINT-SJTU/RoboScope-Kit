@@ -94,8 +94,9 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
   chunk boundaries.
 - `act` / `act_batch` resizes each camera image to the 224x224 model input the same way the pinned StarVLA
   client of that benchmark does: OpenCV `INTER_AREA` for RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop,
-  RoboCasa365, and LIBERO-Plus; PIL bilinear for LIBERO, LIBERO-Pro, and, after a center crop of 2/3,
-  MetaWorld; StarVLA's resize-and-pad for CALVIN. When a benchmark sends temporal history stacks (such as RoboCasa365's 2-step `(2, H, W, 3)`
+  RoboCasa365, LIBERO-Plus, and MetaWorld; PIL bilinear for LIBERO and LIBERO-Pro; StarVLA's resize-and-pad
+  for CALVIN. On MetaWorld `load` declares the camera the checkpoint was trained on, so the images arrive
+  center-cropped at 224x224. When a benchmark sends temporal history stacks (such as RoboCasa365's 2-step `(2, H, W, 3)`
   images and `(2, D)` state vectors), the Policy selects the latest frame/state step. It then unnormalizes
   the predicted `(action_horizon, action_dim)` chunk with the training statistics, slices the leading
   `execute_horizon` steps, and applies the configured action transforms.

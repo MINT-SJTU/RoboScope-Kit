@@ -34,8 +34,16 @@ DTYPES = frozenset({"bfloat16", "float16", "float32"})
 OFFLINE_ENVIRONMENT = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE")
 # Pinned StarVLA training and native evaluation clients both use 224x224 inputs.
 STARVLA_IMAGE_SIZE = (224, 224)
-# MetaWorld's default camera, before the center crop.
-METAWORLD_IMAGE_SIZE = (480, 480)
+# The camera the MetaWorld checkpoint was trained on: the default one, center-cropped and resized.
+METAWORLD_CAMERAS = (
+    {
+        "feature": "images.primary",
+        "camera_name": "corner2",
+        "center_crop_ratio": 0.6666666666666667,
+        "output_width": 224,
+        "output_height": 224,
+    },
+)
 ImagePreprocessor = Callable[[np.ndarray], np.ndarray]
 
 
@@ -126,6 +134,7 @@ class StarVLAPolicy(Policy):
             # A new chunk is requested every execute_horizon steps; the
             # observations in between are never sent to the Policy.
             observation_strides={context.benchmark.name: config.execute_horizon},
+            **_cameras(context.benchmark.name),
         )
 
     def _enter_offline_environment(self) -> None:
@@ -417,6 +426,10 @@ def _build_example(
     return example
 
 
+def _cameras(benchmark_name: str) -> dict[str, Any]:
+    return {"cameras": {"metaworld": METAWORLD_CAMERAS}} if benchmark_name == "metaworld" else {}
+
+
 def _image_preprocessor(benchmark_name: str) -> ImagePreprocessor:
     preprocessors = {
         "robotwin": _resize_image_with_opencv,
@@ -427,7 +440,7 @@ def _image_preprocessor(benchmark_name: str) -> ImagePreprocessor:
         "libero": _resize_image_with_pil,
         "libero_pro": _resize_image_with_pil,
         "calvin": _resize_calvin_image,
-        "metaworld": _crop_and_resize_metaworld_image,
+        "metaworld": _resize_image_with_opencv,
     }
     try:
         return preprocessors[benchmark_name]
@@ -476,16 +489,6 @@ def _resize_image_with_pil(image: np.ndarray) -> np.ndarray:
 
     height, width = STARVLA_IMAGE_SIZE
     return np.ascontiguousarray(Image.fromarray(image).resize((width, height), Image.BILINEAR))
-
-
-def _crop_and_resize_metaworld_image(image: np.ndarray) -> np.ndarray:
-    """The central 320x320 of MetaWorld's 480x480 frame, resized: what the checkpoint was trained on."""
-
-    if image.shape[:2] != METAWORLD_IMAGE_SIZE:
-        raise ValueError(
-            f"StarVLA MetaWorld expects the default {METAWORLD_IMAGE_SIZE} camera; received {image.shape[:2]}"
-        )
-    return _resize_image_with_pil(np.ascontiguousarray(image[80:400, 80:400]))
 
 
 def _resize_calvin_image(image: np.ndarray) -> np.ndarray:

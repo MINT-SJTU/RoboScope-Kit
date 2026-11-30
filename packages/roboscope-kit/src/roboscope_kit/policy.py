@@ -159,9 +159,16 @@ class PolicyCapabilities:
     # accepts the benchmark's canonical size. A list applies to every image feature, a dict to the
     # named features. ``None`` accepts the canonical size everywhere.
     image_sizes: SizePreferences | dict[str, SizePreferences] | None = None
+    # The cameras a benchmark renders for this Policy instead of its default ones, per benchmark.
+    cameras: dict[str, tuple[dict[str, Any], ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "image_sizes", normalize_image_sizes(self.image_sizes))
+        object.__setattr__(
+            self,
+            "cameras",
+            {name: tuple(dict(camera) for camera in cameras) for name, cameras in self.cameras.items()},
+        )
         if not self.supported_benchmarks:
             raise ValueError("supported_benchmarks cannot be empty")
         if len(self.supported_benchmarks) != len(set(self.supported_benchmarks)):
@@ -196,6 +203,8 @@ class PolicyCapabilities:
             raise ValueError("step observation update benchmarks must be unique")
         if set(self.step_observation_updates) - set(self.supported_benchmarks):
             raise ValueError("step observation updates contain an unsupported benchmark")
+        if set(self.cameras) - set(self.supported_benchmarks):
+            raise ValueError("cameras contains an unsupported benchmark")
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> PolicyCapabilities:
@@ -220,6 +229,7 @@ class PolicyCapabilities:
             },
             step_observation_updates=tuple(str(item) for item in value.get("step_observation_updates", ())),
             image_sizes=value.get("image_sizes"),
+            cameras={str(name): tuple(cameras) for name, cameras in (value.get("cameras") or {}).items()},
             coalesce_action_requests=value.get("coalesce_action_requests") is True,
         )
 
@@ -240,6 +250,11 @@ class PolicyCapabilities:
                 if self.image_sizes is not None
                 else {}
             ),
+            **(
+                {"cameras": {str(name): list(cameras) for name, cameras in self.cameras.items()}}
+                if self.cameras
+                else {}
+            ),
             "coalesce_action_requests": self.coalesce_action_requests,
         }
 
@@ -256,6 +271,8 @@ class PolicyExecutionContract:
     active_fast_optimizations: tuple[str, ...] = ()
     # Image features rendered at a size other than the benchmark's canonical one, as (height, width).
     image_sizes: dict[str, ImageSize] = field(default_factory=dict)
+    # The cameras the Policy declared, with every field filled in; None for the benchmark's own.
+    cameras: tuple[dict[str, Any], ...] | None = None
 
     @property
     def canonical_observations(self) -> bool:
@@ -273,7 +290,26 @@ class PolicyExecutionContract:
             "active_fast_optimizations": list(self.active_fast_optimizations),
             "image_sizes": {feature: list(size) for feature, size in sorted(self.image_sizes.items())},
             "canonical_observations": self.canonical_observations,
+            **({"cameras": list(self.cameras)} if self.cameras is not None else {}),
         }
+
+
+def apply_policy_cameras(
+    benchmark: BenchmarkSpec,
+    capabilities: PolicyCapabilities,
+    camera_support: dict[str, CameraSupport] | None = None,
+) -> tuple[BenchmarkSpec, dict[str, CameraSupport] | None, tuple[dict[str, Any], ...] | None]:
+    """The spec and camera sizes of the cameras the Policy declares for ``benchmark``, and those cameras."""
+
+    declared = capabilities.cameras.get(benchmark.name)
+    if declared is None:
+        return benchmark, camera_support, None
+    from roboscope_kit.benchmark_specs import benchmark_camera_support, benchmark_spec_with_cameras
+
+    benchmark, cameras = benchmark_spec_with_cameras(benchmark, declared)
+    if camera_support is not None:
+        camera_support = benchmark_camera_support(benchmark)
+    return benchmark, camera_support, cameras
 
 
 def negotiate_policy_action_contract(
@@ -290,6 +326,7 @@ def negotiate_policy_action_contract(
     """
 
     eval_mode = validate_eval_mode(eval_mode)
+    benchmark, camera_support, cameras = apply_policy_cameras(benchmark, capabilities, camera_support)
     action_source = "policy"
     action_representation = capabilities.action_representations.get(benchmark.name)
     if action_representation is None:
@@ -318,6 +355,7 @@ def negotiate_policy_action_contract(
         eval_mode=eval_mode,
         active_fast_optimizations=active_fast_optimizations,
         image_sizes=negotiate_image_sizes(benchmark, capabilities.image_sizes, camera_support),
+        cameras=cameras,
     )
 
 
@@ -334,7 +372,8 @@ def validate_policy_capabilities(
         raise ValueError(
             f"policy does not support suite {benchmark.suite!r} for benchmark {benchmark.name!r}"
         )
-    available = {feature.name for feature in benchmark.features}
+    rendered, _, _ = apply_policy_cameras(benchmark, capabilities)
+    available = {feature.name for feature in rendered.features}
     unknown = sorted(set(capabilities.required_features) - available)
     if unknown:
         raise ValueError(f"policy requires features not provided by {benchmark.name}: {', '.join(unknown)}")

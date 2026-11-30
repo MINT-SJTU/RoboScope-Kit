@@ -68,9 +68,8 @@ The user entrypoint installs `roboscope-kit`, implements `Policy`, and ends with
 
 The worker keeps one persistent policy connection for the whole worker process; it never opens a temporary
 connection per reset. `PolicyCapabilities` must declare MetaWorld, the `mt50` suite, every observation
-feature the model consumes, and the supported action-chunk sizes. The observation specification is built
-from the resolved evaluation configuration, so the features seen by `Policy.load` and by the evaluator
-worker are always identical.
+feature the model consumes, and the supported action-chunk sizes. Inside `load`, the observation specification
+holds the default camera; once the Policy has declared its cameras, every observation is checked against them.
 
 ## 3. Canonical observation
 
@@ -91,11 +90,9 @@ belongs inside the user policy.
 
 ### Camera configuration
 
-`roboscope eval` renders one camera: `images.primary`, the default below. Crop and resize its image in the
-Policy, as the StarVLA Policy does, or ask for another native size with `image_sizes`.
-
-The evaluation configuration has one JSON shape, shared by `benchmark_config.metaworld` (section 8) and the
-resolved `<output-dir>/evaluation-config.json` the runtime writes for the workers:
+A Policy declares the cameras it needs in `PolicyCapabilities.cameras["metaworld"]`, the list below (section 8).
+The evaluation configuration has one JSON shape, the resolved `<output-dir>/evaluation-config.json` the runtime
+writes for the workers:
 
 ```json
 {"cameras": [{"feature": "images.primary", "camera_name": "corner2", "render_width": 480,
@@ -227,8 +224,21 @@ score and must not shrink the denominator.
 
 ## 8. Configuration declaration and precedence
 
-`roboscope eval` uses the default camera. The deprecated `python -m roboscope_kit.runtime.benchmark` reads the
-Policy from a `--policy-config` file with `schema_version: 2`, which can declare other cameras:
+`PolicyCapabilities.cameras["metaworld"]`, returned by `load`, declares the cameras; without it, the default
+camera is used:
+
+```python
+PolicyCapabilities(..., cameras={"metaworld": [
+    {"feature": "images.primary", "camera_name": "corner2",
+     "center_crop_ratio": 2 / 3, "output_width": 224, "output_height": 224},
+]})
+```
+
+Every replica must declare the same cameras. They are recorded in `policy_io.cameras`, with every field filled
+in, and results with different cameras are never merged.
+
+The deprecated `python -m roboscope_kit.runtime.benchmark` can also read them from its `--policy-config` file,
+which has `schema_version: 2`; a Policy's own declaration takes precedence:
 
 ```json
 {
@@ -240,16 +250,16 @@ Policy from a `--policy-config` file with `schema_version: 2`, which can declare
 ```
 
 `benchmark_config` is optional and is read from the contract file without importing the Policy or loading
-a model. The final evaluation configuration is resolved once: the Policy contract's
-`benchmark_config.metaworld` declaration when present, otherwise the default camera. To evaluate the same
+a model. The final evaluation configuration is the Policy's declaration when present, otherwise the
+`benchmark_config.metaworld` declaration, otherwise the default camera. To evaluate the same
 Policy with another camera setup, use a second contract file with a different declaration.
 
 The camera list replaces the default as a whole; it is never merged by index. Every configured camera then
 has its missing fields filled from the default camera and is validated. A contract that omits the
 declaration (or sets it to `null`) uses the default camera; a provided object must contain a non-empty
 `cameras` list.
-The runtime writes the resolved configuration to `<output-dir>/evaluation-config.json` and passes that file
-to every worker; every worker and the Policy `load` session consume that same resolved object, and the
+The runtime writes the resolved configuration to `<output-dir>/evaluation-config.json` once the Policy has
+loaded and passes that file to every worker; every worker consumes that same resolved object, and the
 effective configuration is recorded as `evaluation_config` in the result metadata. A shard merge reads
 each shard's `evaluation-config.json` and requires all of them to match.
 
