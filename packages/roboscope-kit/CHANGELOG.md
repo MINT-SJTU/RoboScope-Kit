@@ -2,6 +2,13 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.9.0b8 - 2026-11-30
+
+- The build scripts that run on uv 0.11.14 (robomimic, RLBench, SimplerEnv, MetaWorld, RoboCasa365 and
+  ManiSkill) name the uv they found and the command that installs the required one, when the versions differ.
+- The quick start walks through a first benchmark run from a clone: build the robomimic runtime, download its
+  model zoo, and evaluate with the example Policy through `--policy` and `--policy-python`.
+
 ## 0.9.0b7 - 2026-11-30
 
 - A failed `roboscope eval` or `roboscope check` prints one line that names the cause. The traceback, which
