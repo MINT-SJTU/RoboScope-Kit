@@ -754,6 +754,39 @@ def test_the_total_names_the_partial_suites(home, monkeypatch, capsys):
     assert "14/20 episodes succeeded (70.0%) [partial: libero_goal]" in total
 
 
+def test_a_shard_of_a_reduced_run_names_the_shard_and_the_whole_selection(home, monkeypatch, capsys):
+    result = {"result": {"episodes": 10, "successes": 10, "success_rate": 1.0},
+              "shard": {"index": 2, "count": 10},
+              "selection": {"partial": True, "episodes": 100, "full_episodes": 500}}
+    _runtime(home / "sim")
+    _fake_runtime(monkeypatch, result)
+    argv = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c", "--output-dir", "out",
+            "--runtime", str(home / "sim"), "--shard-index", "2", "--shard-count", "10"]
+    assert cli.main([*argv, "--episodes", "10"]) == cli.EXIT_OK
+    line = capsys.readouterr().out
+    shown = " [shard index 2 of 10, part of 100 selected episodes, 500 in full]"
+    assert f"10/10 episodes succeeded (100.0%){shown}" in line
+    assert "partial" not in line
+    assert cli.main([*argv, "--episodes", "10", "--json"]) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out)["selection"] == result["selection"]
+    # A shard of a complete evaluation prints what it printed before.
+    complete = {"partial": False, "episodes": 500, "full_episodes": 500}
+    _fake_runtime(monkeypatch, {**result, "selection": complete})
+    assert cli.main(argv) == cli.EXIT_OK
+    line = capsys.readouterr().out
+    assert "(100.0%), wall " in line and "[" not in line
+
+
+def test_the_total_of_sharded_suites_says_so(home, monkeypatch, capsys):
+    shard = {"result": {"episodes": 1, "successes": 1, "success_rate": 1.0},
+             "shard": {"index": 0, "count": 10},
+             "selection": {"partial": True, "episodes": 10, "full_episodes": 500}}
+    _fake_suites(monkeypatch, dict.fromkeys(SUITES, shard))
+    assert cli.main(_eval_suites(home, "--episodes", "1", "--shard-index", "0", "--shard-count", "10")) == 0
+    total = capsys.readouterr().out.splitlines()[-1]
+    assert "2/2 episodes succeeded (100.0%) [shards of partial runs: libero_spatial, libero_goal]" in total
+
+
 def test_every_problem_is_reported_before_any_suite_runs(home, monkeypatch, capsys):
     ran = _fake_suites(monkeypatch, {})
     argv = _eval_suites(home, "--concurrency", "2", "--json")

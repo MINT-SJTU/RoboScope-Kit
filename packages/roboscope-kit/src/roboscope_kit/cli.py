@@ -624,6 +624,8 @@ def eval_summary(
         selection = result.get("selection") or {}
         if reduced and selection.get("partial"):
             summary["selection"] = selection
+            if shard := result.get("shard"):
+                summary["shard"] = {"index": shard["index"], "count": shard["count"]}
             recovery = result.get("recovery") or {}
             if recovery.get("oom_events") or recovery.get("worker_failures"):
                 summary["warning"] = (
@@ -641,10 +643,15 @@ def format_eval_summary(summary: dict) -> str:
         evaluation_s = summary.get("evaluation_s")
         timing = f", evaluation {evaluation_s:.0f} s" if isinstance(evaluation_s, (int, float)) else ""
         selection = summary.get("selection")
-        partial = (
-            f" [partial: {selection['episodes']} of {selection['full_episodes']} episodes]"
-            if selection else ""
-        )
+        shard = summary.get("shard")
+        partial = ""
+        if shard:  # The selection is the whole workload, of which this run evaluated one shard.
+            partial = (
+                f" [shard index {shard['index']} of {shard['count']}, part of {selection['episodes']} "
+                f"selected episodes, {selection['full_episodes']} in full]"
+            )
+        elif selection:
+            partial = f" [partial: {selection['episodes']} of {selection['full_episodes']} episodes]"
         warning = f"\n{PROG} eval {target}: {summary['warning']}" if "warning" in summary else ""
         return (
             f"{PROG} eval {target}: {summary['successes']}/{summary['episodes']} episodes succeeded"
@@ -810,11 +817,12 @@ def total_counts(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def format_total(total: dict[str, Any], count: int) -> str:
     done = len(total["suites"]) - len(total["failed"])
     rate = total["success_rate"]
+    kind = "shards of partial runs" if any("shard" in item for item in total["suites"]) else "partial"
     text = (
         f"{PROG} eval {total['benchmark']}: {done} of {count} suites finished, "
         f"{total['successes']}/{total['episodes']} episodes succeeded"
         + (f" ({rate:.1%})" if rate is not None else "")
-        + (f" [partial: {', '.join(total['partial'])}]" if "partial" in total else "")
+        + (f" [{kind}: {', '.join(total['partial'])}]" if "partial" in total else "")
         + f", wall {total['wall_s']:.0f} s; results in {total['output_dir']}"
     )
     for name, suites in (("failed", total["failed"]), ("not run", total["not_run"])):

@@ -92,21 +92,21 @@ def _items(adapter) -> dict[str, dict]:
 # toy: 9c2fdcd8).
 
 UNCHANGED = {
-    "libero": "1e6ccdd29ed367a0d4d5d7de6107af67c2b667e5ceed9c74149f3feb43d5c4fc",
-    "libero_plus": "f143e7a088f79c1f14c3c2adf382386dcd7c8b67a0dfe016dd44e57fd1eb2301",
-    "libero_pro": "c4d27f6db3863390c8f21f593bd7f0260b71b6356cd8d249479ad090136d09b8",
-    "robocasa": "96a7e5153bb959ab1e01f8ef52b3d1cd4a3bc5dafa04faa57e187bc013e02403",
-    "robocasa365": "3f6baa742902920ed60cb4d18182bb21d89226dca1caff964582f17ff1fb8cca",
+    "libero": "bd8b976d0d70a9b04a284e5d1907debbd89f14441accbfef2c6283d551489d06",
+    "libero_plus": "b3a4c3766f6954ab73db706d94cac887d9f010f11a3748d280a1749a81da1903",
+    "libero_pro": "ccb2a7428aaf087f92a56b73d82a6fc26de9110534761d658aa8cd64d47d299f",
+    "robocasa": "211a5e30d7d843713eec12fa9121ef2adbd126787c0cd07671b9307c545c11c5",
+    "robocasa365": "f9b6f2f535fb13cc0603009dddbfb613264faef9d127ecae73d137e1208d80f4",
     "robotwin": "f238a1c9175b0ce84ac9b7edb927aaed3e8a44dc6266846e97e43a74dfd96133",
-    "roboinf": "00b6ca9668ec6ef481185def92f51077eaf1ef05317aa502b38a357028f21aeb",
-    "calvin": "ab4cc64d05fde46d182b4ee4b86b204ef275c8b071330206f2233fd42d69aad2",
-    "metaworld": "a78f2af5ca46828c7dd9bffc6b90b61fc2507fd66450ed0cf590ff227902c178",
+    "roboinf": "519b362f828bceeb9517b40a2d347d9ca2eb7b156112d7f966df2af423e44eff",
+    "calvin": "deeec8a5cebdb04cd724219f178d5e3a4d3dd688f544fde99eb53237ddebbb74",
+    "metaworld": "da14cea45374ad10c070866d09454975658bb3b33bf9f28a1128f9ae14b19b61",
     "robodojo": "c879104ac14cc5f61b3801f56644736ed30a24d9d51e136a8a4132dd6c1d2e98",
-    "rlbench": "2a345c63636f48ee314d57411937701279eb101866d46312c3981e62b1eba803",
-    "robomimic": "e380d4cea273276f422b082d3e3169ae394ee0a02786ad18a88000da3b7f35f8",
+    "rlbench": "545dca0931f3505e281b706f93b2b42021a8e510d3b5ba2a349e44be1b469162",
+    "robomimic": "0104298793eaccb7359838e0b869628847f1ef8df44e4af2f7c959c3a98cb6e5",
     "maniskill": "0b97f697a04cf2e5961f97307feefa1df520e229a8421c047c2858c9c7d79e10",
-    "simpler_env": "83b442fbf74ff1bcac273f418ddd30f0525a2105f51e06ab5e45876b363826ed",
-    "toy": "055779cbddf34902478d555382196696b972ac8cd07402409d5780184ea967ac",
+    "simpler_env": "5a68f5200fec32be39eee080a067c9f192b85d5f93af3909e7f188c1a1e404e0",
+    "toy": "fc1be5da4bf1d62d2075082be24434a7febff78b3b3df19b31b4c4c0a8d87ff9",
 }
 
 
@@ -133,7 +133,7 @@ def test_default_workload_is_unchanged(runtime, benchmark):
                 process.command, str(process.cwd), process.env,
             ], sort_keys=True, default=str)
             for path, name in ((sys.executable, "PY"), (os.path.abspath(sys.executable), "PY"),
-                               (runtime.tmp, "TMP"), (REPOSITORY, "REPO"), (kit_import_root(), "KIT")):
+                               (runtime.tmp, "TMP"), (kit_import_root(), "KIT"), (REPOSITORY, "REPO")):
                 text = text.replace(str(path), name)
             digest.update(text.encode())
     assert digest.hexdigest() == UNCHANGED[benchmark]

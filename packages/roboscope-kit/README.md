@@ -207,7 +207,7 @@ evaluation's episodes.
 
 `selection` in `result.json` records `partial`, `episodes` and `full_episodes`, and for a partial run its
 tasks and episodes per task. It describes the requested workload, before sharding. The summary marks a run
-reduced by `--tasks` or `--episodes` as partial. `--quick-test --tasks A,B` tests the first of them.
+reduced by `--tasks` or `--episodes` as partial, or, for a shard of it, names the shard and that workload. `--quick-test --tasks A,B` tests the first of them.
 
 The CLI reserves the directory with an exclusively created `.run.lock` and removes it on normal exit,
 handled failure, or interruption. Ctrl-C, SIGTERM and SIGHUP (unless already ignored, as under `nohup`)
