@@ -51,16 +51,8 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
     BenchmarkName.ROBOCASA: 20,
-    BenchmarkName.ROBOINF: 15,
+    BenchmarkName.ROBOINF: 45,
     BenchmarkName.ROBOTWIN: 45,
-}
-
-# Directories a build script takes from the environment because it cannot download them, with what each holds.
-BUILD_INPUT_DIRS: dict[BenchmarkName, dict[str, str]] = {
-    BenchmarkName.ROBOINF: {
-        "ROBOINF_ASSETS": "the separately licensed, expanded RoboTwin assets directory (it holds "
-        "embodiments/ and background_texture/)",
-    },
 }
 
 # Benchmarks whose evaluation reads ``benchmark_config`` from the Policy config, which ``--policy`` lacks.
@@ -569,17 +561,6 @@ def check_disk(install_dir: Path, required_gb: int) -> None:
         )
 
 
-def check_build_inputs(benchmark: BenchmarkName) -> None:
-    """Refuse a build whose script would stop at once for a directory the user has to provide."""
-
-    for variable, holds in BUILD_INPUT_DIRS.get(benchmark, {}).items():
-        value = os.environ.get(variable, "")
-        if not value:
-            raise UsageError(f"`{PROG} build {benchmark.value}` needs {variable} set to {holds}")
-        if not Path(value).is_dir():
-            raise UsageError(f"{variable}={value} is not a directory; set it to {holds}")
-
-
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
     if benchmark not in BUILDABLE_BENCHMARKS:
@@ -587,7 +568,6 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
         raise UsageError(unsupported_build_message(benchmark, given))
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
-    check_build_inputs(benchmark)
     check_disk(install_dir, BUILDABLE_BENCHMARKS[benchmark])
     env = {**os.environ, "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable))}
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)

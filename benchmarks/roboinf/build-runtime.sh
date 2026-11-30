@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${ROBOINF_ASSETS:?provide the licensed and expanded RoboTwin assets directory}"
+# Usage: build-runtime.sh INSTALL_DIR
+# The build downloads the RoboTwin assets (about 15 GB) at the revision pinned below. Set ROBOINF_ASSETS to an
+# existing RoboTwin assets directory with expanded planner configurations to link that directory instead.
 root=$(realpath "${1:?usage: build-runtime.sh INSTALL_DIR}")
 src=$(dirname "$(realpath "$0")")
-assets=$(realpath -e "$ROBOINF_ASSETS")
-test -d "$assets/embodiments" && test -d "$assets/background_texture"
+assets=
+if [[ -n ${ROBOINF_ASSETS:-} ]]; then
+  assets=$(realpath -e "$ROBOINF_ASSETS")
+  for part in background_texture embodiments objects; do
+    test -d "$assets/$part" || { echo "ROBOINF_ASSETS has no $part directory: $assets" >&2; exit 1; }
+  done
+fi
 mkdir -p "$root"
 if [[ -n $(ls -A "$root") ]]; then echo "Installation directory must be empty" >&2; exit 1; fi
 export PYTHONNOUSERSITE=1
@@ -32,7 +39,36 @@ SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO=0.7.8 \
 mkdir -p "$root/data/evaluation"
 fetch_commit https://github.com/SJTU-DeepVisionLab/RoboInF.git d9922020e6b32136b759cfe82d1e0e5536a7a0a6 "$root/RoboInF"
 cp -R "$root/RoboInF/third_party/robotwin" "$root/RoboTwin"
-ln -s "$assets" "$root/RoboTwin/assets"
+if [[ -n $assets ]]; then
+  ln -s "$assets" "$root/RoboTwin/assets"
+else
+  # The three archives RoboTwin's own assets/_download.py fetches, at the revision the Kit's RoboTwin runtime pins.
+  assets_url="${HF_ENDPOINT:-https://huggingface.co}/datasets/TianxingChen/RoboTwin2.0/resolve/3dc3b798668feb99ac61cc9086d84cbcc3d79186"
+  mkdir "$root/RoboTwin/assets"
+  while read -r archive sha256; do
+    curl -fLsS --retry 5 --retry-all-errors -C - "$assets_url/$archive.zip" -o "$root/RoboTwin/assets/$archive.zip"
+    echo "$sha256  $root/RoboTwin/assets/$archive.zip" | sha256sum -c -
+    unzip -q "$root/RoboTwin/assets/$archive.zip" -d "$root/RoboTwin/assets"
+    rm -rf "$root/RoboTwin/assets/$archive.zip" "$root/RoboTwin/assets/__MACOSX"
+  done <<'ARCHIVES'
+background_texture 54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070
+embodiments 85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789
+objects 6aa56b3cf1e1064f7c809308144da36b00815f8b137fef2d7e4de856f8becf27
+ARCHIVES
+  # Expand the planner configurations: each *_tmp.yml names the assets through ${ASSETS_PATH}.
+  "$py" -I - "$root/RoboTwin" <<'PY'
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+templates = tuple((root / "assets/embodiments").rglob("*_tmp.yml"))
+if not templates:
+    raise SystemExit("RoboTwin planner configuration templates are missing")
+for template in templates:
+    text = template.read_text().replace("${ASSETS_PATH}", str(root)).replace("$ASSETS_PATH", str(root))
+    template.with_name(template.name.replace("_tmp.yml", ".yml")).write_text(text)
+PY
+fi
 (cd "$root/RoboTwin" && sha256sum -c "$root/RoboInF/roboinf_benchmark/robotwin.sha256")
 for file in test-cases test-scenes; do
   if [[ -n ${ROBOINF_EVALUATION_DIR:-} ]]; then

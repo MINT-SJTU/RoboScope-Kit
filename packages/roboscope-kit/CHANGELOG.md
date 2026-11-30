@@ -6,8 +6,9 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 - `roboscope build roboinf <install-dir>` builds the RoboInF runtime from the script shipped in the package and
   registers it, so `roboscope check roboinf` and `roboscope eval roboinf` find it without `--benchmark-manifest`.
-  The build takes the separately licensed RoboTwin assets from `ROBOINF_ASSETS`, and the command stops before
-  the build with what to provide when the variable is unset or is not a directory.
+- The RoboInF build script downloads the RoboTwin assets itself, at the revision and digests the RoboTwin runtime
+  pins, and expands their planner configurations. `ROBOINF_ASSETS` is now optional and links an existing assets
+  directory instead of downloading.
 
 ## 0.9.0b3 - 2026-11-30
 

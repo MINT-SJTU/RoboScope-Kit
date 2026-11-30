@@ -355,30 +355,28 @@ def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
     assert failed == cli.EXIT_FAILED
 
 
-def test_build_needs_the_directories_its_script_cannot_download(home, monkeypatch, capsys):
+def test_build_roboinf_runs_its_script_without_user_supplied_assets(home, monkeypatch):
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
     monkeypatch.delenv("ROBOINF_ASSETS", raising=False)
     calls = []
 
     def run(command, env, check):
-        calls.append((command, env["ROBOINF_ASSETS"]))
+        calls.append(command)
         return SimpleNamespace(returncode=0)
 
-    args = _parse("build", "roboinf", str(home / "ri"))
-    with pytest.raises(cli.UsageError, match="needs ROBOINF_ASSETS set to .*RoboTwin assets"):
-        cli.command_build(args, run=run)
-    monkeypatch.setenv("ROBOINF_ASSETS", str(home / "missing"))
-    with pytest.raises(cli.UsageError, match="is not a directory"):
-        cli.command_build(args, run=run)
-    assert not calls
-    assets = home / "assets"
-    assets.mkdir()
-    monkeypatch.setenv("ROBOINF_ASSETS", str(assets))
-    assert cli.command_build(args, run=run) == cli.EXIT_OK
-    command, seen_assets = calls[0]
-    assert Path(command[1]).parent.name == "roboinf" and command[2] == str(home / "ri")
-    assert seen_assets == str(assets)
+    assert cli.command_build(_parse("build", "roboinf", str(home / "ri")), run=run) == cli.EXIT_OK
+    assert Path(calls[0][1]).parent.name == "roboinf" and calls[0][2] == str(home / "ri")
     assert cli.registered_runtimes() == {"roboinf": str(home / "ri")}
+    script = cli.build_script(BenchmarkName.ROBOINF).read_text(encoding="utf-8")
+    robotwin = cli.build_script(BenchmarkName.ROBOTWIN).read_text(encoding="utf-8")
+    archives = ("background_texture", "embodiments", "objects")
+    pinned = [line for line in script.splitlines() if line.split(" ")[0] in archives]
+    assert len(pinned) == 3  # The same archives and digests as the RoboTwin runtime.
+    for line in pinned:
+        archive, sha256 = line.split()
+        assert f"{archive}) expected_sha256={sha256} ;;" in robotwin
+    revision = "3dc3b798668feb99ac61cc9086d84cbcc3d79186"
+    assert revision in script and f'ASSETS_REVISION="{revision}"' in robotwin
 
 
 def test_build_scripts_read_only_the_shipped_benchmarks_tree():

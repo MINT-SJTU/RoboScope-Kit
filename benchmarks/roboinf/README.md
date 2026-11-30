@@ -45,19 +45,23 @@ with the table; actions were not byte-identical across the two machines.
 
 Use Linux x86_64, Python 3.10 (`PYTHON310` can select it), a C++ toolchain, a
 CUDA compiler compatible with PyTorch 2.4.1, and an NVIDIA Vulkan driver.
-Obtain the separately licensed RoboTwin assets, including the expanded planner
-configurations. The builder makes an isolated environment from the
+The builder makes an isolated environment from the
 [direct requirements](requirements-sim.txt) and [version constraints](constraints-sim.txt),
 fetches the pinned CuRobo and RoboInF commits, verifies the bundled RoboTwin
-files, and installs the public joint-action judge. It needs only the public
-case and scene tables, not demonstrations, predictions or judgments.
+files, downloads the separately licensed RoboTwin assets (about 15 GB) at a
+pinned revision, expands their planner configurations, and installs the public
+joint-action judge. It needs only the public case and scene tables, not
+demonstrations, predictions or judgments.
 
 ```sh
-export ROBOINF_ASSETS=/path/to/expanded/RoboTwin/assets
-RT=/absolute/path/to/new/runtime
-roboscope build roboinf "$RT"
-roboscope check roboinf "$RT" --output-dir /path/to/new/check
+roboscope build roboinf /sim/roboinf
+roboscope check roboinf
 ```
+
+The examples below call the install directory `$RT`. To reuse RoboTwin assets
+that are already on the machine, set `ROBOINF_ASSETS` to their directory before
+building; it must hold `background_texture/`, `embodiments/` with expanded
+planner configurations, and `objects/`.
 
 Set `ROBOINF_EVALUATION_DIR` before building to reuse downloaded evaluation
 tables; the same release hashes are verified. On headless NVIDIA hosts where
