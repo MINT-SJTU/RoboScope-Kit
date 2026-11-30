@@ -59,10 +59,10 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval calvin task_ABC_D \
-    --checkpoint-source /models/my-checkpoint \
+    --checkpoint-source ./models/my-checkpoint \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/calvin-task_ABC_D
+    --output-dir ./runs/calvin-task_ABC_D
 ```
 
 `roboscope check` with the same manifest checks that every runtime path exists. Results, progress, and logs
@@ -89,10 +89,10 @@ snapshot's `config.yaml`. Use the same seed for both modes when making a compari
 
 ```bash
 roboscope eval calvin task_D_D \
-    --checkpoint-source /models/starvla-calvin \
+    --checkpoint-source ./models/starvla-calvin \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy-config /path/to/roboscope-policy.json \
-    --eval-mode fast --concurrency 16 --replicas 1 --output-dir /runs/calvin-task_D_D-fast
+    --eval-mode fast --concurrency 16 --replicas 1 --output-dir ./runs/calvin-task_D_D-fast
 ```
 
 The initial action noise is seeded by episode ID and observation step, independent of batch position.

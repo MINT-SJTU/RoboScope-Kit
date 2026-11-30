@@ -95,7 +95,7 @@ command -v uv >/dev/null 2>&1 || {
 }
 UV_BIN="$(command -v uv)"
 if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the RLBench runtime" >&2
+  echo "uv 0.11.14 is required to build the RLBench runtime, found $("${UV_BIN}" --version); install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2
   exit 3
 fi
 XVFB_BIN="${XVFB:-$(command -v Xvfb || true)}"

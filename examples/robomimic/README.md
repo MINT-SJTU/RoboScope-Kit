@@ -36,29 +36,28 @@ it to `env.step`.
 1. Build the simulator runtime; it also holds the pinned robomimic and torch that this Policy uses:
 
    ```bash
-   benchmarks/robomimic/build-runtime.sh /sim/robomimic
+   benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
    ```
 
 2. Download the checkpoints (about 40 MB). The model zoo publishes no license of its own; check the
    robomimic terms before you use them:
 
    ```bash
-   python examples/robomimic/download_model_zoo.py /models/robomimic-zoo
+   python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
    ```
 
-3. Copy `roboscope-policy.json` and replace the paths. The command runs the runtime's own Python with the
-   kit source on `PYTHONPATH`, so the Policy uses exactly the robomimic and torch of the native comparison
-   and nothing is installed into the runtime.
-
-4. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed:
+3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy-python`
+   starts the Policy with the runtime's own Python, so it uses exactly the robomimic and torch of the native
+   comparison, and nothing is installed into the runtime:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval robomimic ph_low_dim \
        --quick-test \
-       --checkpoint-source /models/robomimic-zoo \
-       --benchmark-manifest /sim/robomimic/benchmark-manifest.json \
-       --policy-config /path/to/roboscope-policy.json \
-       --output-dir /runs/robomimic-quick
+       --checkpoint-source ./models/robomimic-zoo \
+       --benchmark-manifest ./runtimes/robomimic/benchmark-manifest.json \
+       --policy examples/robomimic/robomimic_policy.py \
+       --policy-python ./runtimes/robomimic/env/bin/python \
+       --output-dir ./runs/robomimic-quick
    ```
 
    Drop `--quick-test` for the full 5 x 50 evaluation; add `--concurrency K --replicas G` to skip autotuning.
@@ -67,10 +66,10 @@ it to `env.step`.
    This is a measured configuration, not a universal default. See the
    [throughput notes](../../benchmarks/robomimic/THROUGHPUT.md).
 
-5. Compare with upstream:
+4. Compare with upstream:
 
    ```bash
-   python examples/robomimic/compare_native.py --runtime /sim/robomimic \
-       --checkpoint-dir /models/robomimic-zoo --kit-run /runs/robomimic-full \
-       --output /runs/robomimic-native --jobs 6
+   python examples/robomimic/compare_native.py --runtime ./runtimes/robomimic \
+       --checkpoint-dir ./models/robomimic-zoo --kit-run ./runs/robomimic-full \
+       --output ./runs/robomimic-native --jobs 6
    ```

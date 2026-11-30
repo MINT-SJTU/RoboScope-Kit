@@ -50,7 +50,7 @@ below are placeholders.
 
    ```bash
    /path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/prepare_snapshot.py \
-     libero /models/starvla-libero
+     libero ./models/starvla-libero
    ```
 
 4. Edit the Policy process contract: [`libero/roboscope-policy.json`](libero/roboscope-policy.json) for the
@@ -64,10 +64,10 @@ below are placeholders.
 
    ```bash
    roboscope eval libero libero_10 \
-       --checkpoint-source /models/starvla-libero \
+       --checkpoint-source ./models/starvla-libero \
        --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
        --policy-config /path/to/RoboScope-Kit/examples/starvla/libero/roboscope-policy.json \
-       --output-dir /runs/starvla/libero_10
+       --output-dir ./runs/starvla/libero_10
    ```
 
    Add `--quick-test` for a short smoke run, or `--concurrency K --replicas G` to evaluate at a fixed K/g
@@ -275,14 +275,14 @@ checkpoint as downloaded from Hugging Face (the same file):
 
 ```bash
 roboscope eval simpler_env widowx_visual_matching --concurrency 2 --replicas 1 \
-    --checkpoint-source /models/starvla-simpler \
-    --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
+    --checkpoint-source ./models/starvla-simpler \
+    --benchmark-manifest ./runtimes/simpler-env/benchmark-manifest.json \
     --policy-config /path/to/RoboScope-Kit/examples/starvla/simpler_env/roboscope-policy.json \
-    --output-dir /runs/starvla/widowx-kit
+    --output-dir ./runs/starvla/widowx-kit
 STARVLA_ROOT=/path/to/starVLA STARVLA_PYTHON=/path/to/envs/starVLA/bin/python SIM_PYTHONPATH=/path/to/client-deps \
     bash /path/to/RoboScope-Kit/examples/starvla/simpler_env/run_native.sh \
-    /models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt /sim/simpler-env \
-    /runs/starvla/widowx-native
+    ./models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt ./runtimes/simpler-env \
+    ./runs/starvla/widowx-native
 ```
 
 `run_native.sh` lists what StarVLA's evaluator needs: the base model's full weights in the StarVLA checkout, and

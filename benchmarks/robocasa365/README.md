@@ -19,8 +19,8 @@ environments and model weights.
 ```bash
 python -m pip install ./packages/roboscope-kit
 KIT_PYTHON="$(command -v python)" \
-  ROBOSCOPE_ROBOCASA365_ASSETS_DIR=/data/robocasa365-downloads \
-  bash benchmarks/robocasa365/build-runtime.sh /sim/robocasa365
+  ROBOSCOPE_ROBOCASA365_ASSETS_DIR=./data/robocasa365-downloads \
+  bash benchmarks/robocasa365/build-runtime.sh ./runtimes/robocasa365
 ```
 
 `ROBOSCOPE_ROBOCASA365_PYTHON` can select an existing absolute Python 3.11
@@ -61,14 +61,14 @@ scenario metadata digests: with a random hash seed, ArrangeTea's metadata
 serializes in a different order although its simulator state is the same.
 
 ```bash
-roboscope check robocasa365 /sim/robocasa365/benchmark-manifest.json \
-  --output-dir /results/robocasa365-self-test
+roboscope check robocasa365 ./runtimes/robocasa365/benchmark-manifest.json \
+  --output-dir ./runs/robocasa365-self-test
 
 roboscope eval robocasa365 target50 \
-  --benchmark-manifest /sim/robocasa365/benchmark-manifest.json \
-  --policy-config /workspace/robocasa365-policy.json \
-  --checkpoint-source /models/robocasa365-diffusion \
-  --quick-test --output-dir /results/robocasa365-quick-test
+  --benchmark-manifest ./runtimes/robocasa365/benchmark-manifest.json \
+  --policy-config ./robocasa365-policy.json \
+  --checkpoint-source ./models/robocasa365-diffusion \
+  --quick-test --output-dir ./runs/robocasa365-quick-test
 ```
 
 The self-test verifies the frozen registry and resets and renders one

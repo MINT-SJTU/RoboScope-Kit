@@ -46,23 +46,23 @@ from the repository root.
 1. Build the Policy environment and the standard LIBERO simulator into separate directories:
 
    ```bash
-   bash examples/openvla/build-policy-env.sh /sim/openvla-policy
-   KIT_PYTHON=/sim/openvla-policy/env/bin/python \
-     bash benchmarks/libero/build-runtime.sh /sim/libero
+   bash examples/openvla/build-policy-env.sh ./runtimes/openvla-policy
+   KIT_PYTHON=./runtimes/openvla-policy/env/bin/python \
+     bash benchmarks/libero/build-runtime.sh ./runtimes/libero
    ```
 
-   The benchmark CLI and Policy use `/sim/openvla-policy/env`; the benchmark
-   manifest launches simulator Workers in `/sim/libero/env`. The Policy builder
+   The benchmark CLI and Policy use `./runtimes/openvla-policy/env`; the benchmark
+   manifest launches simulator Workers in `./runtimes/libero/env`. The Policy builder
    pins its inference dependencies; the standard LIBERO builder owns simulator pins.
 
 2. Download the checkpoint matching the suite. Use `hf` from a separate tooling
    environment, keeping the pinned inference environment unchanged:
 
    ```bash
-   export HF_HOME=/models/openvla-hf-cache
+   export HF_HOME="$PWD/models/openvla-hf-cache"
    hf download openvla/openvla-7b-finetuned-libero-spatial \
      --revision 962318cec55ac10993ff0f5f43eda9a270b4c873 \
-     --local-dir /models/openvla/spatial
+     --local-dir ./models/openvla/spatial
 
    # Cache the pinned model implementation; base-model weights are not needed.
    hf download openvla/openvla-7b \
@@ -81,11 +81,11 @@ from the repository root.
 
    ```bash
    export OPENVLA_SEED=7
-   /sim/openvla-policy/env/bin/python -m roboscope_kit eval libero libero_spatial \
-     --checkpoint-source /models/openvla/spatial \
-     --benchmark-manifest /sim/libero/benchmark-manifest.json \
+   ./runtimes/openvla-policy/env/bin/python -m roboscope_kit eval libero libero_spatial \
+     --checkpoint-source ./models/openvla/spatial \
+     --benchmark-manifest ./runtimes/libero/benchmark-manifest.json \
      --policy-config /absolute/roboscope-policy.json \
-     --quick-test --output-dir /runs/openvla-spatial-quick
+     --quick-test --output-dir ./runs/openvla-spatial-quick
    ```
 
    Drop `--quick-test` for the default ten-task × 50-state evaluation (500 episodes).
@@ -117,14 +117,14 @@ checkpoint as Kit and a new output directory:
 ```bash
 /path/to/native/env/bin/python examples/openvla/run_native.py \
   --openvla-root /path/to/openvla \
-  --checkpoint /models/openvla/spatial --suite libero_spatial \
+  --checkpoint ./models/openvla/spatial --suite libero_spatial \
   --episodes-per-task 5 --seed 7 --env-seed 7 \
-  --output /runs/openvla-spatial-native
+  --output ./runs/openvla-spatial-native
 
 python examples/openvla/compare_native.py \
-  --kit-run /runs/openvla-spatial-kit \
-  --native /runs/openvla-spatial-native \
-  --output /runs/openvla-spatial-comparison.json
+  --kit-run ./runs/openvla-spatial-kit \
+  --native ./runs/openvla-spatial-native \
+  --output ./runs/openvla-spatial-comparison.json
 ```
 
 Generate the Kit input using the evaluation command above with `--episodes 5`

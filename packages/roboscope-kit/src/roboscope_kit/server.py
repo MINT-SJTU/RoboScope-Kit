@@ -60,6 +60,7 @@ class PolicyServer:
         self.policy = policy
         self.socket_path = Path(socket_path)
         self.state = PolicyState.CREATED
+        self._failure: str | None = None
         self.context: SessionContext | None = None
         self.capabilities: PolicyCapabilities | None = None
         self._request_lock = threading.Lock()
@@ -183,7 +184,7 @@ class PolicyServer:
                 except BaseException as exc:
                     # A worker failure must resolve every waiting connection.
                     if self.state not in {PolicyState.CLOSED, PolicyState.UNLOADING}:
-                        self.state = PolicyState.FAILED
+                        self._mark_failed("act", exc)
                     for request, future in pending:
                         if not future.done():
                             future.set_result(
@@ -226,7 +227,7 @@ class PolicyServer:
                 and not isinstance(exc, ProtocolError)
                 and self.state is not PolicyState.CLOSED
             ):
-                self.state = PolicyState.FAILED
+                self._mark_failed(operation, exc)
             return self._error_response(exc, request_id=request_id, operation=operation)
 
     def _dispatch(self, operation: str, payload: dict[str, Any]) -> Any:
@@ -352,11 +353,22 @@ class PolicyServer:
         finally:
             self.state = PolicyState.CLOSED
 
+    def _mark_failed(self, operation: str, exc: BaseException) -> None:
+        """Enter the failed state and keep the first failure for the requests refused after it."""
+
+        if self.state is not PolicyState.FAILED:
+            self._failure = f"{operation} raised {type(exc).__name__}: {exc}"
+        self.state = PolicyState.FAILED
+
     def _require_state(self, operation: str, *allowed: PolicyState) -> None:
         if self.state not in allowed:
             expected = ", ".join(state.value for state in allowed)
+            cause = ""
+            if self.state is PolicyState.FAILED and self._failure:
+                cause = f". The Policy failed earlier: {self._failure}"
             raise ProtocolError(
                 f"operation {operation!r} is invalid in state {self.state.value!r}; expected {expected}"
+                f"{cause}"
             )
 
     def _loaded_contract(self) -> tuple[SessionContext, PolicyCapabilities]:
