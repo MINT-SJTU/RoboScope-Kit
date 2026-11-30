@@ -92,7 +92,7 @@ else
   meter=-sS
   [[ ! -t 2 ]] || meter=--progress-bar
   mkdir -p "$assets"
-  while read -r archive sha256; do
+  while read -r archive size sha256; do
     [[ ! -f $assets/.$archive.extracted ]] || continue
     if [[ -n $reuse && -d $reuse/$archive ]]; then
       echo "Copying $archive from the RoboTwin runtime: $reuse"
@@ -105,7 +105,7 @@ else
     else
       zip="$assets/$archive.zip"
       echo "$sha256  $zip" | sha256sum -c --status - 2>/dev/null || {
-        echo "Downloading $archive.zip"
+        echo "Downloading $archive.zip ($size GB)"
         curl -fL "$meter" --retry 5 -C - "$assets_url/$archive.zip" -o "$zip"
       }
       echo "$sha256  $zip" | sha256sum -c -
@@ -114,9 +114,9 @@ else
     fi
     touch "$assets/.$archive.extracted"
   done <<'ARCHIVES'
-background_texture 54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070
-embodiments 85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789
-objects 6aa56b3cf1e1064f7c809308144da36b00815f8b137fef2d7e4de856f8becf27
+background_texture 11.0 54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070
+embodiments 0.2 85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789
+objects 3.7 6aa56b3cf1e1064f7c809308144da36b00815f8b137fef2d7e4de856f8becf27
 ARCHIVES
   # Expand the planner configurations for this install: each *_tmp.yml names the assets through ${ASSETS_PATH}.
   # A configuration copied with a hard link is replaced, not rewritten, so the RoboTwin runtime keeps its own.
