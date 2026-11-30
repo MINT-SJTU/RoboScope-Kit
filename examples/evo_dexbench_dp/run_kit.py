@@ -3,8 +3,8 @@
 
 """Run the public Kit CLI on a subset of one Evo-DexBench suite, for native comparisons.
 
-All arguments go to ``python -m roboscope_kit.runtime.benchmark`` unchanged. Set
-``EVO_DEXBENCH_TASKS`` to comma-separated task ids of the chosen ``--suite``
+All arguments go to ``roboscope`` unchanged, starting with ``eval``. Set
+``EVO_DEXBENCH_TASKS`` to comma-separated task ids of the chosen suite
 (for example ``m02_v1``); each keeps its full evaluation_v1 schedule, so the
 result pairs with ``dexbench evaluate --task-id`` on the same task. The run is
 recorded as a subset unless it lists the whole suite in order. ``--quick-test``
@@ -36,7 +36,7 @@ def main() -> int:
         return self._create(request, manifest, tasks, episodes)
 
     EvoDexBenchBenchmarkFactory.create = create
-    from roboscope_kit.runtime.benchmark.cli import main as kit_main
+    from roboscope_kit.cli import main as kit_main
 
     return kit_main()
 

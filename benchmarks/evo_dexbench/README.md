@@ -34,11 +34,10 @@ loading, so Workers raise their soft limit to the hard limit; raise the hard lim
 ## Run
 
 ```bash
-python -m roboscope_kit.runtime.benchmark --benchmark evo_dexbench \
-  --benchmark-manifest /sim/evo-dexbench/benchmark-manifest.json \
-  --self-test --output-dir /results/evo-dexbench-self-test
+roboscope check evo_dexbench /sim/evo-dexbench \
+  --output-dir /results/evo-dexbench-self-test
 
-python -m roboscope_kit.runtime.benchmark --benchmark evo_dexbench --suite single_hand \
+roboscope eval evo_dexbench single_hand \
   --benchmark-manifest /sim/evo-dexbench/benchmark-manifest.json \
   --policy-config /workspace/evo-dexbench-policy.json \
   --checkpoint-source /models/evo-dexbench-dp-t \

@@ -9,7 +9,7 @@ copied here. The RoboDojo integration this builds on is adapted from the work of
 [@QLL-CCDD](https://github.com/QLL-CCDD).
 
 Only the Policy is example code; the simulator side is the Kit's built-in RoboDojo benchmark
-(`--benchmark robodojo`).
+(`roboscope eval robodojo`).
 
 ## How it maps
 
@@ -78,8 +78,7 @@ authors. The paths below are placeholders.
    checkout, which contains XPolicyLab:
 
    ```bash
-   /sim/robodojo/env/bin/python -m roboscope_kit.runtime.benchmark \
-       --benchmark robodojo --suite arx_x5 \
+   /sim/robodojo/env/bin/python -m roboscope_kit eval robodojo arx_x5 \
        --checkpoint-source /models/simate-beta-robodojo-eval \
        --benchmark-manifest /sim/robodojo/benchmark-manifest.json \
        --policy-config /path/to/roboscope-policy.json \
@@ -98,7 +97,7 @@ environment and checkpoint, and, unless it has `reset_evaluation`, `--concurrenc
 
 ## Evaluation protocol
 
-- **Tasks.** `--suite arx_x5` is RoboDojo's 42 base tasks; `arx_x5_randomized` adds 12 randomized variants. Each
+- **Tasks.** Suite `arx_x5` is RoboDojo's 42 base tasks; `arx_x5_randomized` adds 12 randomized variants. Each
   task has 25 or 50 fixed layouts. `--episodes N` evaluates the first N layouts of every task with seed 1, the
   same layouts as upstream `EVAL_NUM=N`.
 - **Episodes.** One episode per layout. It ends when RoboDojo's success check passes or at the task's step limit,

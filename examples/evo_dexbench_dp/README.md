@@ -62,11 +62,11 @@ which registers the `dp_t` and `dp_c` client policies, then serve one checkpoint
   --log /results/native-m02.jsonl
 ```
 
-`run_kit.py` runs the Kit CLI on the same task subset; all arguments pass through unchanged:
+`run_kit.py` runs the Kit CLI on the same task subset; all arguments pass to `roboscope` unchanged:
 
 ```bash
 EVO_DEXBENCH_TASKS=m02_v1 python examples/evo_dexbench_dp/run_kit.py \
-  --benchmark evo_dexbench --suite single_hand --episodes 100 --concurrency 1 --replicas 1 \
+  eval evo_dexbench single_hand --episodes 100 --concurrency 1 --replicas 1 \
   --benchmark-manifest /sim/evo-dexbench/benchmark-manifest.json \
   --policy-config /workspace/evo-dexbench-policy.json \
   --checkpoint-source /models/evo-dexbench-dp-t --output-dir /results/kit-m02
