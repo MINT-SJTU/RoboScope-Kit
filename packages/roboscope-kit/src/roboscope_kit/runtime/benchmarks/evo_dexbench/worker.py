@@ -59,6 +59,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--worker-timeout", type=float, default=300.0)
     parser.add_argument("--poll-interval", type=float, default=0.05)
+    parser.add_argument(
+        "--render-service",
+        type=Path,
+        default=None,
+        help="Unix socket of this GPU's Evo-DexBench central render service; env children run CPU-only",
+    )
     return parser.parse_args()
 
 
@@ -290,6 +296,20 @@ class KitWaveSession:
                 self.actions[index].extend([self._dummy_action] * chunk_len)
                 self.skipped_slot_inferences += 1
 
+    def _capture(self) -> bool:
+        # Render only the frames the next request reads, as the upstream DP session does.
+        return not self.actions or self._remaining() < OBSERVATION_STEPS
+
+    capture_observation_after_action = _capture
+    capture_visual_observation_after_action = _capture
+    capture_lowdim_observation_after_action = _capture
+
+    def requires_control_period_tactile(self) -> bool:
+        return False
+
+    def close(self) -> None:
+        pass
+
 
 class _WaveDoneTrackingEnv:
     """Forward ``CPUParallelEnv`` calls while reporting finished slots to ``KitWaveSession``."""
@@ -312,20 +332,6 @@ class _WaveDoneTrackingEnv:
             np.logical_or(np.asarray(terminated, dtype=np.bool_), np.asarray(truncated, dtype=np.bool_)),
         )
         return observation, reward, terminated, truncated, info
-
-    def _capture(self) -> bool:
-        # Render only the frames the next request reads, as the upstream DP session does.
-        return not self.actions or self._remaining() < OBSERVATION_STEPS
-
-    capture_observation_after_action = _capture
-    capture_visual_observation_after_action = _capture
-    capture_lowdim_observation_after_action = _capture
-
-    def requires_control_period_tactile(self) -> bool:
-        return False
-
-    def close(self) -> None:
-        pass
 
 
 def _plain(value: Any) -> Any:
@@ -493,9 +499,32 @@ def check_runtime() -> None:
         env.close()
 
 
+def _configure_central_rendering(render_service: Path | None) -> bool:
+    """Configure forkserver preload so CPUParallelEnv children attach to the central render service."""
+    address = (
+        str(render_service)
+        if render_service is not None
+        else os.environ.get("EVO_DEXBENCH_RENDER_SERVICE")
+    )
+    if not address:
+        return False
+    import multiprocessing as mp
+
+    os.environ["EVO_DEXBENCH_RENDER_SERVICE"] = address
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    mp.get_context("forkserver").set_forkserver_preload(
+        ["roboscope_kit.runtime.benchmarks.evo_dexbench.central_render_hook"]
+    )
+    from .central_render import install_worker
+
+    install_worker(address)
+    return True
+
+
 def main() -> None:
     args = parse_args()
     raise_open_file_limit()
+    central_enabled = _configure_central_rendering(args.render_service)
     validate_upstream()
     environments = TaskEnvironment(args)
     with PolicyClient(args.policy_socket, timeout_s=600) as client:
@@ -506,6 +535,10 @@ def main() -> None:
             ).run(lambda item: run_wave(args, item, environments, client))
         finally:
             environments.close()
+            if central_enabled:
+                from .central_render import close_worker_client
+
+                close_worker_client()
 
 
 if __name__ == "__main__":

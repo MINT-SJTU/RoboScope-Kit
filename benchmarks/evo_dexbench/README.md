@@ -50,3 +50,20 @@ each of four of the five conditions. For a full suite remove
 `--quick-test` and set `--concurrency K --replicas G`; each Worker runs one wave of four simulator
 environments at a time. The [DP-C / DP-T example](../../examples/evo_dexbench_dp/README.md) serves
 the upstream Diffusion Policy checkpoints and describes the native comparison.
+
+## Central rendering (`render_mode: central`)
+
+In the default `native` mode each `CPUParallelEnv` child process (4 per Worker) owns its own CUDA
+context, Vulkan device and copy of scene meshes/textures (~2.9–3.7 GiB VRAM per env process). To
+lift the VRAM cap on concurrency, enable centralized rendering in `benchmark-manifest.json` under
+`defaults` (`"render_mode": "central"`, `"render_services_per_gpu": 1`) or via
+`EVO_DEXBENCH_RENDER_MODE=central`:
+
+- CPU physics env children run with `CUDA_VISIBLE_DEVICES=""` (0 MiB VRAM) and record SAPIEN visual
+  descriptions, lights and cameras.
+- Shared per-GPU render services (`roboscope_kit.runtime.benchmarks.evo_dexbench.central_render`)
+  hold one Vulkan renderer, deduplicate identical static scenes across env slots and Workers by
+  `scene_digest`, apply differential pose/visibility/light/camera updates, and return bit-identical
+  RGB frames through POSIX shared memory.
+- Because env children and render services do not use Vulkan-CUDA interop, central rendering also
+  composes cleanly with `--cuda-mps` and multi-Worker scaling (`--concurrency K --replicas G`).

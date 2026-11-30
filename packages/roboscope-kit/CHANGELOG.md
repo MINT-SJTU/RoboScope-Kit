@@ -4,7 +4,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## 0.9.0b2 - 2026-11-30
 
-- Add Evo-DexBench (partial: 10 of 30 tasks compared with the native evaluator so far; `evo_dexbench`,
+- Add Evo-DexBench (partial: 19 of 30 tasks compared with the native evaluator so far; `evo_dexbench`,
   suites `single_hand` and `bimanual`): the standard `evaluation_v1`
   protocol of the pinned source (30 tasks, 100 episodes per task over five conditions), run as
   upstream waves of four CPU environments through the upstream evaluator with a Kit Policy session.
@@ -14,6 +14,17 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   default to two concurrent scene builds per Worker (`EVO_DEXBENCH_CONCURRENT_BUILDS`, configurable
   up to 4 on high-RAM hosts), and skip Policy inference for already-finished wave slots
   (`EVO_DEXBENCH_SKIP_DONE_INFERENCE=0` to disable).
+  Optional centralized rendering (`render_mode: central`, `EVO_DEXBENCH_RENDER_MODE=central`,
+  `render_services_per_gpu`, default `1`) moves SAPIEN Vulkan rendering into a shared per-GPU
+  service (`central_render.py` / `render_service.py`) via `forkserver` preload so CPU physics env
+  workers run with `0 MiB` GPU VRAM and ~65% lower RSS, deduplicating identical static scenes across
+  slots and Workers by `scene_digest` with 0-byte pixel parity across 8 tasks/conditions (kitchen,
+  studio rectangular aperture, dynamic desk lamp/ceiling switch, part material overrides, procedural
+  mesh, and bimanual 4-camera texture tasks). On an RTX 4090-48G running 16 episodes of `m04_v1`
+  with DP-T (CUDA graph), `render_mode: central` reduces peak VRAM 5.2× (22.0 GiB to 4.22 GiB at
+  K=1, 4.33 GiB at K=4), lifts throughput 2.08× at K=4/g=1 (101.3 s vs 261.1 s, 96.6 vs 46.4 step/s)
+  and 2.46× at K=4/g=2 under MPS (114.3 step/s, 6.53 GiB VRAM), and supports mixed-task K=4 runs
+  across multiple checkpoint groups (`act_batch` groups requests by checkpoint key).
   The runtime builder pins the source, packages and asset bundle and takes PartNet-Mobility from
   the user's own download or token. Shard results merge per task and per condition, for any
   episode count. Native logs share one directory, so a wave retried on any Worker keeps the failed

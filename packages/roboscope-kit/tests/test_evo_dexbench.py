@@ -245,11 +245,15 @@ def test_concurrent_build_slots_rejects_invalid(
 def test_kit_wave_session_skips_finished_slots_in_policy_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from collections import deque
+
     import numpy as np
 
     fake_policy_api = types.ModuleType("dex_benchmark.policy_api")
     fake_features = types.ModuleType("dex_benchmark.policy_api.policy_features")
-    fake_features.decode_semantic_action = lambda arr, emb: {"right": {"arr": arr.copy()}}  # type: ignore[attr-defined]
+    fake_features.decode_semantic_action = (  # type: ignore[attr-defined]
+        lambda arr, emb: {"right": {"arr": arr.copy()}}
+    )
     monkeypatch.setitem(sys.modules, "dex_benchmark", types.ModuleType("dex_benchmark"))
     monkeypatch.setitem(sys.modules, "dex_benchmark.policy_api", fake_policy_api)
     monkeypatch.setitem(sys.modules, "dex_benchmark.policy_api.policy_features", fake_features)
@@ -324,3 +328,11 @@ def test_kit_wave_session_skips_finished_slots_in_policy_requests(
     assert np.all(out2[2]["right"]["arr"] == 0.0)
     assert np.all(out2[1]["right"]["arr"] == 1.0)
     assert np.all(out2[3]["right"]["arr"] == 2.0)
+    # Observation elision & tactile opt-out must live on KitWaveSession (not the env wrapper)
+    assert session.requires_control_period_tactile() is False
+    assert session.capture_visual_observation_after_action() is True
+    session.actions = [
+        deque([np.zeros(30, dtype=np.float32)] * 5) for _ in range(NATIVE_ENVS)
+    ]
+    assert session.capture_visual_observation_after_action() is False
+    assert session.capture_lowdim_observation_after_action() is False

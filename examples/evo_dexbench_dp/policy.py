@@ -114,21 +114,31 @@ class EvoDexBenchDiffusionPolicy(Policy):
     def act_batch(self, observations: tuple[Observation, ...]) -> tuple[ActionChunk, ...]:
         import torch
 
-        keys = {checkpoint_key(self.tasks[observation.episode_id]) for observation in observations}
-        if len(keys) != 1:
-            raise ValueError("an Evo-DexBench batch must come from one task group checkpoint")
-        policy, metadata = self._model(keys.pop())
-        batch = [model_inputs(observation, metadata) for observation in observations]
-        inputs = {
-            key: torch.from_numpy(np.stack([row[key] for row in batch])).to(self.device, dtype=torch.float32)
-            for key in metadata["observation_keys"]
-        }
-        with torch.inference_mode():
-            actions = policy.predict_action(inputs)["action"].detach().cpu().numpy().astype(np.float32)
-        expected = (len(batch), int(metadata["available_action_steps"]), int(metadata["action_dim"]))
-        if actions.shape != expected:
-            raise ValueError(f"checkpoint returned {actions.shape}, expected {expected}")
-        return tuple(ActionChunk(np.ascontiguousarray(row[: self.execute_steps])) for row in actions)
+        grouped: dict[str, list[tuple[int, Observation]]] = {}
+        for index, observation in enumerate(observations):
+            key = checkpoint_key(self.tasks[observation.episode_id])
+            grouped.setdefault(key, []).append((index, observation))
+
+        chunks: list[ActionChunk | None] = [None] * len(observations)
+        for ckpt_key, items in grouped.items():
+            policy, metadata = self._model(ckpt_key)
+            batch = [model_inputs(observation, metadata) for _, observation in items]
+            inputs = {
+                key: torch.from_numpy(np.stack([row[key] for row in batch])).to(
+                    self.device, dtype=torch.float32
+                )
+                for key in metadata["observation_keys"]
+            }
+            with torch.inference_mode():
+                actions = (
+                    policy.predict_action(inputs)["action"].detach().cpu().numpy().astype(np.float32)
+                )
+            expected = (len(batch), int(metadata["available_action_steps"]), int(metadata["action_dim"]))
+            if actions.shape != expected:
+                raise ValueError(f"checkpoint returned {actions.shape}, expected {expected}")
+            for (orig_index, _), row in zip(items, actions, strict=True):
+                chunks[orig_index] = ActionChunk(np.ascontiguousarray(row[: self.execute_steps]))
+        return tuple(chunk for chunk in chunks if chunk is not None)
 
     def end_episode(self, episode_id: str) -> None:
         self.tasks.pop(episode_id, None)

@@ -29,8 +29,11 @@ from .protocol import (
     episode_id,
     plan_sha256,
 )
+from .render_service import EvoDexBenchRenderServices
 
 DEFAULT_MALLOC_ARENA_MAX = "4"
+DEFAULT_RENDER_MODE = "native"
+DEFAULT_RENDER_SERVICES_PER_GPU = 1
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,8 @@ class EvoDexBenchRuntimeConfig:
     tasks: tuple[str, ...]
     episodes_per_task: int
     cpu_threads: int = 1
+    render_mode: str = DEFAULT_RENDER_MODE
+    render_services_per_gpu: int = DEFAULT_RENDER_SERVICES_PER_GPU
 
     def __post_init__(self) -> None:
         if self.suite not in SUITES:
@@ -56,6 +61,12 @@ class EvoDexBenchRuntimeConfig:
             raise ValueError(f"Evo-DexBench episodes must be a multiple of {NATIVE_ENVS}; no padded waves")
         if self.cpu_threads < 1:
             raise ValueError("Evo-DexBench cpu_threads must be positive")
+        if self.render_mode not in {"native", "central"}:
+            raise ValueError(
+                f"Evo-DexBench render_mode must be native or central; got {self.render_mode!r}"
+            )
+        if self.render_services_per_gpu < 1:
+            raise ValueError("Evo-DexBench render_services_per_gpu must be positive")
 
     @property
     def full_suite(self) -> bool:
@@ -69,6 +80,7 @@ class EvoDexBenchRuntimeConfig:
 class EvoDexBenchBenchmarkAdapter:
     def __init__(self, config: EvoDexBenchRuntimeConfig) -> None:
         self.config = config
+        self.render_services: EvoDexBenchRenderServices | None = None
 
     def work_items(self) -> Sequence[WorkItem]:
         # One item is one upstream wave: NATIVE_ENVS consecutive episodes in the upstream
@@ -86,6 +98,26 @@ class EvoDexBenchBenchmarkAdapter:
 
     def worker_process(self, context: WorkerContext) -> ProcessSpec:
         threads = str(self.config.cpu_threads)
+        render_args: tuple[str, ...] = ()
+        render_env: dict[str, str] = {"CUDA_VISIBLE_DEVICES": context.gpu_device}
+        if self.config.render_mode == "central":
+            if self.render_services is None:
+                self.render_services = EvoDexBenchRenderServices(
+                    python=self.config.python,
+                    benchmark_root=self.config.benchmark_root,
+                    asset_env=asset_environment(self.config.asset_root),
+                    allocator_env=allocator_environment(),
+                    services_per_gpu=self.config.render_services_per_gpu,
+                    log_dir=context.output_dir / "render-services",
+                )
+            socket_path = self.render_services.socket_for(
+                context.gpu_device, context.gpu_slot, context.worker_id
+            )
+            render_args = ("--render-service", str(socket_path))
+            render_env = {
+                "CUDA_VISIBLE_DEVICES": "",
+                "EVO_DEXBENCH_RENDER_SERVICE": str(socket_path),
+            }
         return ProcessSpec(
             command=(
                 str(self.config.python), "-m", "roboscope_kit.runtime.benchmarks.evo_dexbench.worker",
@@ -94,13 +126,14 @@ class EvoDexBenchBenchmarkAdapter:
                 "--queue-dir", str(context.queue_dir),
                 "--worker-state-dir", str(context.state_dir),
                 "--output-dir", str(context.output_dir),
+                *render_args,
             ),
             cwd=self.config.benchmark_root,
             env={
                 "PYTHONPATH": os.pathsep.join(
                     filter(None, (str(kit_import_root()), os.environ.get("PYTHONPATH"))),
                 ),
-                "CUDA_VISIBLE_DEVICES": context.gpu_device,
+                **render_env,
                 **asset_environment(self.config.asset_root),
                 **allocator_environment(),
                 **runtime_tuning_environment(),
@@ -109,6 +142,12 @@ class EvoDexBenchBenchmarkAdapter:
                 "PYTHONDONTWRITEBYTECODE": "1",
             },
         )
+
+    def close(self) -> None:
+        """Stop central render services after Workers exit."""
+        if self.render_services is not None:
+            services, self.render_services = self.render_services, None
+            services.close()
 
     def aggregate(self, results: Sequence[WorkResult]) -> dict[str, Any]:
         per_task: dict[str, list] = {task: [] for task in self.config.tasks}
@@ -150,7 +189,7 @@ class EvoDexBenchBenchmarkAdapter:
         )
 
     def metadata(self) -> dict[str, Any]:
-        return {
+        meta: dict[str, Any] = {
             "adapter": type(self).__name__, "benchmark": "evo_dexbench", "suite": self.config.suite,
             "protocol": PROTOCOL_VERSION, "evo_dexbench_revision": EVO_DEXBENCH_REVISION,
             "full_suite": self.config.full_suite, "standard_protocol": self.config.standard_protocol,
@@ -161,7 +200,11 @@ class EvoDexBenchBenchmarkAdapter:
             "observation_steps": OBSERVATION_STEPS, "action_representation": ACTION_REPRESENTATION,
             "control_freq_hz": CONTROL_FREQ_HZ, "sim_freq_hz": SIM_FREQ_HZ,
             "plan_sha256": plan_sha256(self.config.tasks, self.config.episodes_per_task),
+            "render_mode": self.config.render_mode,
         }
+        if self.config.render_mode == "central":
+            meta["render_services_per_gpu"] = self.config.render_services_per_gpu
+        return meta
 
 
 def allocator_environment() -> dict[str, str]:
