@@ -97,7 +97,7 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 
 | Model | Configuration | Baseline | Kit | Speedup | Details |
 | --- | --- | ---: | ---: | ---: | :---: |
-| [GR00T N1.7](https://huggingface.co/JGuo666/GR00T-N1.7-RoboInF-C2C-30K) | `K4/G1` | 59.9 min (Kit, `K1/G1`) | **8.0 min** | **7.53×** | [📊](docs/results.md#roboinf) |
+| [GR00T N1.7](https://huggingface.co/JGuo666/GR00T-N1.7-RoboInF-C2C-30K) | `K4/G1` | 33.4 min (Kit, `K1/G1`) | **8.0 min** | **4.20×** | [📊](docs/results.md#roboinf) |
 
 ### RoboCasa365
 

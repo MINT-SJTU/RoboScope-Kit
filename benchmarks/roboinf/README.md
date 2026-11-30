@@ -129,6 +129,6 @@ PYTHONPATH="$RT/RoboInF" "$RT/sim-env/bin/python" -m roboinf_benchmark.checker "
 Omit `--evidence` for a receipt only. Replay does not query the policy or overwrite the rollout
 receipt.
 
-On one A100, 16 episodes take 477 s at K4/g1, against 3,597 s with the previous replay-scored worker at
-K1/g1 (7.53×). [THROUGHPUT.md](THROUGHPUT.md) gives the full comparison, the time split and the agreement with
-the replay judge.
+On one A100, 16 episodes take 477 s at K4/g1, against 2,007 s at K1/g1 without the simulator and model sharing
+(4.20×). [THROUGHPUT.md](THROUGHPUT.md) gives the full comparison, the time split and the agreement with the
+replay judge.

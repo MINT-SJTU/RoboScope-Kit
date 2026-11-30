@@ -3,27 +3,26 @@
 ## Paired throughput, November 30, 2026
 
 One A100-SXM4-80GB, driver 570.133.20, 72 logical Intel Xeon CPUs at 2.90 GHz.
-Round 1, eight fixed tasks each in `test` and `test_random`, three consecutive A/B/C/D
-blocks (192 episodes). Each repeat runs the domains serially. Time is the sum of the
+Round 1, eight fixed tasks each in `test` and `test_random`, three repeats of arms B, C and D
+of the records (144 episodes). Each repeat runs the domains serially. Time is the sum of the
 two Kit `phase_timings.evaluation_s` values, excluding model loading and preparation.
 Throughput is 16 episodes divided by that time. Brackets show min and max across
 three repeats. Board memory includes the external model and simulators, sampled every 200 ms.
 
 | Arm | Configuration | Evaluation s, median [range] | Episodes/h, median [range] | Peak MiB, max |
 | --- | --- | ---: | ---: | ---: |
-| A | `main`, replay, K1/g1, batch 1 | 3596.54 [3580.75, 3610.16] | 16.02 [15.95, 16.09] | 12505 |
-| B | live scoring, same order and K1/g1 | 2006.58 [1978.94, 2044.08] | 28.71 [28.18, 29.11] | 12505 |
+| B | baseline: live scoring, release order, K1/g1, batch 1 | 2006.58 [1978.94, 2044.08] | 28.71 [28.18, 29.11] | 12505 |
 | C | live, shared GR00T, K4/g1, longest first, joint simulator optimizations, batch 1 | 477.43 [470.66, 483.23] | 120.65 [119.20, 122.38] | 21640 |
 | D | C with opportunistic fast batching, limit 2 (experimental only) | 476.57 [468.97, 487.86] | 120.86 [118.07, 122.82] | 21898 |
 
-B reduced median evaluation time by 44.2% against A. C reduced it by another 76.2%
-against B: **7.53x A's throughput**, for this sample, not a full-suite extrapolation.
+C reduced median evaluation time by 76.2% against B: **4.20x B's throughput** (4.58 to
+19.27 policy action steps/s), for this sample, not a full-suite extrapolation.
 C keeps one process, engine and renderer per worker, constructs a fresh scene per
 case, skips expert cuRobo warmup and does not render the unread front camera. These
 savings, shared weights and dispatch order were measured **together**, not separately.
 No early success exit: all prescribed actions and 250 passive steps still run.
 
-All **144/144** A/B/C episodes matched the released Kit/native reference predictions
+All **96/96** B/C episodes matched the released Kit/native reference predictions
 byte for byte, action counts, TR and JR (4 TR, 3 JR per 16). The 48 D predictions
 all changed, with no action-count changes. Against C, D changed TR/JR in **1/1,
 2/2 and 2/1** cases in repeats 1, 2 and 3. The actual server call histograms
@@ -43,8 +42,7 @@ padding sensitivity here, not a universal attribution. The measured checkpoint
 configuration was not changed.
 
 [Raw results, commands, evidence and CPU verifier](https://github.com/GuoCalix/RoboScope-Kit/tree/00c2f4c6b09493032f346479e2586a4500b86196/reports/roboinf-review-192).
-A was timed at `9e8a60f`, B at `6b624c3` with the release-order-only patch,
-and C/D at `fd0d35e`. The delivery branch then removed D, removed ablation
+B was timed at `6b624c3` with the release-order-only patch, and C/D at `fd0d35e`. The delivery branch then removed D, removed ablation
 switches and reconciled the new CLI; the table describes the measured commits.
 
 ## Agreement on the merged code, November 30, 2026
@@ -69,29 +67,15 @@ SAPIEN 3.0.0b1, torch 2.4.1. Model: Python 3.12.13, torch 2.8.0+cu128, FlashAtte
 The timed case is round 1 `test_random` Place Bottle: 400 actions and 250 passive physics steps.
 Every timed run wrote the published prediction bytes and the published judgments.
 
-## Scoring in the rollout
-
-| Measurement | Replay judge (s) | Live scoring (s) | Median change |
-| --- | ---: | ---: | ---: |
-| Time to the first bound judgment, arms alternated | 173.23, 172.76, 177.37 | 92.48, 91.72, 93.45 | 173.23 → 92.48 |
-| Complete scored worker, separate sessions | 179.06, 175.84, 176.24 | 95.77, 91.15, 91.74 | 176.24 → 91.74 |
-
-The first row compares Kit `596b5ba` with `57da197`, whose live arm also ran the replay
-judge outside the timer. The second row compares the replay worker at `596b5ba` with the
-live worker published at `acafebc7`, in separate sessions on the same GPU. Both rows time
-one case, so they give single-episode latency, not a suite throughput comparison.
-
 ## Where the time went before this change
 
-| Wall time (s), one profiled run | Policy rollout | Public replay |
-| --- | ---: | ---: |
-| Process body, including imports | 95.25 | 98.07 |
-| Construct the simulator episode, with four CuRobo warmups | 54.41 | 56.30 |
-| 20 camera and state observations | 16.00 | 15.51 |
-| 400 joint actions | 21.31 | 25.70 |
-| 20 policy calls | 3.07 | none |
-
-The replay process is the second simulator that live scoring removes.
+| Wall time, one profiled policy rollout | Seconds |
+| --- | ---: |
+| Process body, including imports | 95.25 |
+| Construct the simulator episode, with four CuRobo warmups | 54.41 |
+| 20 camera and state observations | 16.00 |
+| 400 joint actions | 21.31 |
+| 20 policy calls | 3.07 |
 
 ## Agreement with the replay judge and the published runs
 
