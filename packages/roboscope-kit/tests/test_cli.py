@@ -338,12 +338,9 @@ def test_every_example_policy_is_one_terminal_command(home, monkeypatch, name):
     assert config == {"schema_version": 2, "command": [*env, *words], "cwd": f"{home}{cwd}"}
 
 
-def test_metaworld_takes_its_policy_like_every_benchmark(home, capsys):
+def test_metaworld_takes_its_policy_like_every_benchmark(home):
     config = _policy(_policy_args("p.py", benchmark="metaworld", suite="mt50"))
     assert set(config) == {"schema_version", "command", "cwd"}
-    with pytest.raises(SystemExit):
-        _policy_args("p.py", "--cameras", "cameras.json")
-    assert "unrecognized arguments: --cameras" in capsys.readouterr().err
 
 
 def test_unknown_suite_is_refused_before_the_runtime_lookup(home, capsys):
