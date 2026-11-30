@@ -1,7 +1,8 @@
-"""Bridge one isolated native RoboInF episode to a Kit PolicyClient."""
+"""Bridge the simulator owned by one worker to its Kit PolicyClient."""
 
 import socket
 import subprocess
+from contextlib import contextmanager
 from multiprocessing.connection import Connection
 from uuid import uuid4
 
@@ -11,49 +12,59 @@ import numpy as np
 from roboscope_kit import EpisodeContext, Observation
 
 
-def run_case(client, command, task):
-    handle = uuid4().hex
-    active = False
+@contextmanager
+def simulator(command):
     parent, child = socket.socketpair()
-    try:
-        with child:
-            proc = subprocess.Popen([*command, "--fd", str(child.fileno())], pass_fds=(child.fileno(),))
+    with parent, child:
+        proc = subprocess.Popen([*command, "--serve-fd", str(child.fileno())], pass_fds=(child.fileno(),))
+        child.close()
+        completed = False
         try:
             with Connection(parent.detach()) as channel:
-                instruction = None
-                while True:
-                    message = msgpack.unpackb(channel.recv_bytes(), raw=False)
-                    if message[0] == "reset" and not active:
-                        _, instruction, seed = message
-                        client.reset(EpisodeContext(handle, task, {"seed": seed}))
-                        active = True
-                        channel.send_bytes(b"ok")
-                    elif message[0] == "act" and active:
-                        _, step, timestamp, images, joints, _reserved = message
-                        features = {
-                            f"images.{key}": np.frombuffer(data, dtype=np.uint8).reshape(shape)
-                            for key, (shape, data) in images.items()
-                        }
-                        features.update(
-                            {
-                                "state.joints": np.asarray(joints, dtype=np.float32),
-                                "language.instruction": instruction,
-                            }
-                        )
-                        chunk = client.act(Observation(handle, step, features, timestamp))
-                        channel.send_bytes(msgpack.packb(np.asarray(chunk.actions).tolist()))
-                    elif message[0] == "done" and active:
-                        if proc.wait() != 0:
-                            raise RuntimeError("Simulator exited unsuccessfully")
-                        return message[1]
-                    else:
-                        raise ValueError("Unexpected simulator message")
+                yield channel
+            completed = True
         finally:
-            if proc.poll() is None:
+            try:
+                rc = proc.wait(timeout=12)
+            except subprocess.TimeoutExpired:
                 proc.kill()
-            proc.wait()
+                rc = proc.wait()
+                if completed:
+                    raise
+            if completed and rc:
+                raise RuntimeError(f"Simulator exited with status {rc}")
+
+
+def run_case(client, channel, args, task):
+    handle = uuid4().hex
+    active = False
+    channel.send_bytes(msgpack.packb(args))
+    try:
+        while True:
+            message = msgpack.unpackb(channel.recv_bytes(), raw=False)
+            if message[0] == "reset" and not active:
+                _, instruction, seed = message
+                client.reset(EpisodeContext(handle, task, {"seed": seed}))
+                active = True
+                channel.send_bytes(b"ok")
+            elif message[0] == "act" and active:
+                _, step, timestamp, images, joints, _reserved = message
+                features = {
+                    f"images.{key}": np.frombuffer(data, dtype=np.uint8).reshape(shape)
+                    for key, (shape, data) in images.items()
+                }
+                features.update(
+                    {
+                        "state.joints": np.asarray(joints, dtype=np.float32),
+                        "language.instruction": instruction,
+                    }
+                )
+                chunk = client.act(Observation(handle, step, features, timestamp))
+                channel.send_bytes(msgpack.packb(np.asarray(chunk.actions).tolist()))
+            elif message[0] == "done" and active:
+                return message[1]
+            else:
+                raise ValueError("Unexpected simulator message")
     finally:
-        parent.close()
-        child.close()
         if active:
             client.end_episode(handle)

@@ -8,6 +8,44 @@ from roboscope_kit import PolicyCapabilities, get_benchmark_spec, negotiate_poli
 from roboscope_kit.runtime.benchmarks.roboinf.factory import Adapter, Factory
 
 
+def test_worker_reuses_simulator_but_starts_distinct_policy_episodes(tmp_path):
+    import sys
+    from types import SimpleNamespace
+
+    from roboscope_kit.runtime.benchmarks.roboinf.rollout import run_case, simulator
+
+    fake = tmp_path / "sim.py"
+    fake.write_text(
+        "import sys, msgpack\nfrom multiprocessing.connection import Connection\n"
+        "with Connection(int(sys.argv[-1])) as ch:\n"
+        "    for i in range(2):\n"
+        "        assert msgpack.unpackb(ch.recv_bytes()) == ['--case', str(i)]\n"
+        "        ch.send_bytes(msgpack.packb(['reset', 'a task', 0]))\n"
+        "        assert ch.recv_bytes() == b'ok'\n"
+        "        ch.send_bytes(msgpack.packb(['done', i + 1]))\n"
+    )
+    opened, closed = [], []
+    client = SimpleNamespace(
+        reset=lambda episode: opened.append(episode.episode_id), end_episode=closed.append
+    )
+    with simulator((sys.executable, str(fake))) as channel:
+        for i in range(2):
+            assert run_case(client, channel, ["--case", str(i)], "task") == i + 1
+    assert len(set(opened)) == 2 and opened == closed
+
+
+def test_simulator_exit_status_does_not_mask_policy_errors():
+    import sys
+
+    from roboscope_kit.runtime.benchmarks.roboinf.rollout import simulator
+
+    command = (sys.executable, "-c", "raise SystemExit(1)")
+    with pytest.raises(ValueError, match="Policy failed"), simulator(command):
+        raise ValueError("Policy failed")
+    with pytest.raises(RuntimeError, match="Simulator exited with status 1"), simulator(command):
+        pass
+
+
 @pytest.mark.parametrize("domain", ["test", "test_random"])
 def test_only_scorable_actions_can_be_negotiated(domain):
     manifest = Path(__file__).resolve().parents[3] / "benchmarks/roboinf/benchmark-manifest.json"
@@ -100,3 +138,58 @@ def test_invalid_records(bad):
         new[0]["instruction_success"] = 0
     with pytest.raises(ValueError):
         compare({"0": "a", "1": "b"}, old, new)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("case_id", "other"),
+        ("domain", "test"),
+        ("task_success", 0),
+        ("instruction_success", True),
+        ("action_count", 399),
+        ("passive_steps", 249),
+        ("physics_steps", 250),
+        ("samples", 123),
+        ("prediction_sha256", "other"),
+        ("protocol", "other"),
+        ("task", "place_fan"),
+    ],
+)
+def test_live_receipt_binds_physics_to_one_prediction(field, value):
+    from roboscope_kit.runtime.benchmarks.roboinf.worker import check_receipt
+
+    decision = dict(
+        case_id="a",
+        domain="test_random",
+        task_success=False,
+        instruction_success=False,
+        prediction_sha256="test-hash",
+    )
+    shadow = dict(
+        decision,
+        task="place_bottle",
+        protocol="roboinf.paper_table.origin_archive.v2",
+        action_count=400,
+        passive_steps=250,
+        samples=1001,
+        physics_steps=1000,
+    )
+    args = ("a", "test_random", "test-hash", "place_bottle", 400)
+    check_receipt(shadow, *args)
+    with pytest.raises(ValueError, match="Invalid rollout"):
+        check_receipt({**shadow, field: value}, *args)
+
+
+def test_schedule_selected_cases_by_descending_budget_with_stable_ties():
+    from types import SimpleNamespace
+
+    manifest = SimpleNamespace(benchmark_protocols={"roboinf": {
+        "task_budgets": {"place_bottle": 400, "stack_blocks": 1200, "open_laptop": 700},
+    }})
+    rows = [{"case_id": str(i), "task": t} for i, t in enumerate(
+        ("place_bottle", "open_laptop", "stack_blocks", "open_laptop")
+    )]
+    items = Adapter(manifest, rows, "test").work_items()
+    assert [item.ordinal for item in items] == list(range(4))
+    assert [item.item_id for item in items] == ["2", "1", "3", "0"]

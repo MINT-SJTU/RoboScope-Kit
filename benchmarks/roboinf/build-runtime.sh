@@ -30,7 +30,7 @@ SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NVIDIA_CUROBO=0.7.8 \
   "$py" -m pip install -c "$constraints" --no-build-isolation "$root/curobo"
 "$py" -m pip check
 mkdir -p "$root/data/evaluation"
-fetch_commit https://github.com/SJTU-DeepVisionLab/RoboInF.git ca694f81088a5b7871a1b7d6cc9ca075d3af87cd "$root/RoboInF"
+fetch_commit https://github.com/SJTU-DeepVisionLab/RoboInF.git d9922020e6b32136b759cfe82d1e0e5536a7a0a6 "$root/RoboInF"
 cp -R "$root/RoboInF/third_party/robotwin" "$root/RoboTwin"
 ln -s "$assets" "$root/RoboTwin/assets"
 (cd "$root/RoboTwin" && sha256sum -c "$root/RoboInF/roboinf_benchmark/robotwin.sha256")
@@ -44,5 +44,6 @@ for file in test-cases test-scenes; do
   fi
 done
 PYTHONPATH="$root/RoboInF" "$root/sim-env/bin/python" -m roboinf_benchmark inspect --domain test --data "$root/data"
-install -m644 "$src"/{sim_case.py,benchmark-manifest.json} "$root"
+install -m644 "$src"/{sim_case.py,shadow.py,joint_runtime.py,benchmark-manifest.json} "$root"
+install -m644 "$src/../robotwin/roboscope_robotwin_launcher.py" "$root/robotwin_runtime.py"
 install -m755 "$src/replay-judge.sh" "$root"

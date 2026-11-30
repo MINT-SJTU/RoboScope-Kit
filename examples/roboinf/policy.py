@@ -34,7 +34,7 @@ class RoboInFPolicy(Policy):
             self.native = load_policy(self.model, self.config)
         if self.native.describe().action_spec != JOINT.name:
             self.native.close()
-            raise ValueError(f"The RoboInF replay judge requires {JOINT.name} actions")
+            raise ValueError(f"The RoboInF checker requires {JOINT.name} actions")
         return PolicyCapabilities(
             ("roboinf",),
             (*("images." + key for key in CAMERAS), "state.joints", "language.instruction"),
@@ -96,6 +96,6 @@ if __name__ == "__main__":
     config = json.loads(args.client_config.read_text()) if args.client_config else {}
     run(
         RoboInFPolicy(
-            args.model, config, args.method, horizons[args.model] if args.chunk is None else args.chunk
+            args.model, config, args.method, horizons[args.model] if args.chunk is None else args.chunk,
         )
     )
