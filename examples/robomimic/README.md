@@ -52,7 +52,7 @@ it to `env.step`.
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval robomimic ph_low_dim \
        --quick-test \
-       --checkpoint-source /models/robomimic-zoo \
+       --checkpoint /models/robomimic-zoo \
        --benchmark-manifest /sim/robomimic/benchmark-manifest.json \
        --policy "/sim/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
        --output-dir /runs/robomimic-quick

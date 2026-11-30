@@ -66,7 +66,7 @@ keep.
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval rlbench peract_18 \
        --quick-test \
-       --checkpoint-source /models/peract \
+       --checkpoint /models/peract \
        --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
        --policy "PERACT_ROOT=/sim/rlbench/src/peract COPPELIASIM_ROOT=/sim/rlbench/coppeliasim \
            LD_LIBRARY_PATH=/sim/rlbench/coppeliasim \

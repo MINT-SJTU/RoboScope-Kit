@@ -46,7 +46,7 @@ The example directory and each environment can live anywhere. The Policy reads t
   requirements + `sapien==3.0.0b1` + `mplib==0.2.1`, with `roboscope-kit` installed
 
 The Policy loads weights only from `$XVLA_ROOT/checkpoints/<benchmark>` and ignores `SessionContext.checkpoint_path`;
-pass the same directory to `--checkpoint-source` during evaluation so the result records match the weights actually used.
+pass the same directory to `--checkpoint` during evaluation so the result records match the weights actually used.
 
 Build each benchmark's simulation environment with `benchmarks/<benchmark>/build-runtime.sh <install-dir>`, and pass the
 `benchmark-manifest.json` in the install directory to `--benchmark-manifest`. The RoboTwin Policy also reads RoboTwin's robot configuration,
@@ -66,7 +66,7 @@ Python and starts in the current directory. For example LIBERO-10:
 export XVLA_ROOT=/path/to/RoboScope-Kit/examples/xvla   # defaults to this directory for the Policy
 cd "$XVLA_ROOT/X-VLA"
 roboscope eval libero libero_10 \
-    --checkpoint-source "$XVLA_ROOT/checkpoints/libero" \
+    --checkpoint "$XVLA_ROOT/checkpoints/libero" \
     --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
     --policy "$XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/libero_10
@@ -77,7 +77,7 @@ RoboTwin additionally sets `ROBOTWIN_RUNTIME_ROOT`:
 ```bash
 export ROBOTWIN_RUNTIME_ROOT=/path/to/robotwin-install/RoboTwin
 roboscope eval robotwin demo_clean \
-    --checkpoint-source "$XVLA_ROOT/checkpoints/robotwin" \
+    --checkpoint "$XVLA_ROOT/checkpoints/robotwin" \
     --benchmark-manifest /path/to/robotwin-install/benchmark-manifest.json \
     --policy "$XVLA_ROOT/xvla_demo_policy.py" \
     --output-dir /runs/xvla/demo_clean

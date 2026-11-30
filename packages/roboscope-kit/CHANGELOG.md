@@ -17,6 +17,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   | `"cwd": "/p"` | run `roboscope eval` in `/p` |
   | `"benchmark_config": {"metaworld": {...}}` | `{"metaworld": {...}}` in `benchmark-config.json` beside the Policy script |
 
+- `roboscope eval --checkpoint-source` is now `--checkpoint`. The deprecated module command keeps the old name.
 - MetaWorld accepts `--policy`. Cameras other than its default are read from `benchmark-config.json` beside the
   Policy script, which holds what `benchmark_config` held.
 - The examples' `roboscope-policy.json` files are removed. The deprecated

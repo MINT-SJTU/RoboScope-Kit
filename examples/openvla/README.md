@@ -78,7 +78,7 @@ from the repository root.
    ```bash
    export OPENVLA_SEED=7
    /sim/openvla-policy/env/bin/python -m roboscope_kit eval libero libero_spatial \
-     --checkpoint-source /models/openvla/spatial \
+     --checkpoint /models/openvla/spatial \
      --benchmark-manifest /sim/libero/benchmark-manifest.json \
      --policy examples/openvla/openvla_policy.py \
      --quick-test --output-dir /runs/openvla-spatial-quick

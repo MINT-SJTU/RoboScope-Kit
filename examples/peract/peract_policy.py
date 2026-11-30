@@ -4,7 +4,7 @@
 """PerAct Policy example for RoboScope Kit's ``rlbench`` benchmark, suite ``peract_18``.
 
 Serves the released PerAct 600k multi-task checkpoint with PerAct's own agent code (the pinned
-checkout the RLBench runtime builds, located by ``PERACT_ROOT``). ``--checkpoint-source`` is
+checkout the RLBench runtime builds, located by ``PERACT_ROOT``). ``--checkpoint`` is
 the directory ``download_assets.py`` fills; every file is verified against its pinned SHA-256.
 
 Everything model-specific stays here, as PerAct's ``eval.py`` does it:

@@ -105,7 +105,7 @@ def main() -> int:
         "--checkpoint-dir",
         type=Path,
         required=True,
-        help="directory download_model_zoo.py filled; use the one the Kit run had as --checkpoint-source",
+        help="directory download_model_zoo.py filled; use the one the Kit run had as --checkpoint",
     )
     parser.add_argument("--kit-run", type=Path, required=True, help="Kit --output-dir to compare")
     parser.add_argument(

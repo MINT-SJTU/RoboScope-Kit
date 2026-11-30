@@ -20,7 +20,7 @@ environment's Python.
 ```bash
 /path/to/simulator/env/bin/python -m roboscope_kit eval maniskill bridge_rgb_v1 \
   --benchmark-manifest /path/to/simulator/benchmark-manifest.json \
-  --checkpoint-source /path/to/octo-model \
+  --checkpoint /path/to/octo-model \
   --policy "/path/to/octo-policy-runtime/env/bin/python examples/maniskill/octo_policy.py" \
   --quick-test --output-dir /path/to/results/octo-quick
 ```

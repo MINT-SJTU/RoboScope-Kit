@@ -99,11 +99,11 @@ Run the evaluation with `roboscope eval BENCHMARK SUITE`:
 
 ```bash
 roboscope eval libero libero_10 \
-    --checkpoint-source /models/my-checkpoint \
+    --checkpoint /models/my-checkpoint \
     --policy user_policy.py
 ```
 
-`--checkpoint-source` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
+`--checkpoint` is a local path, made absolute and passed to `Policy.load()`. Prepare the checkpoint
 before starting the evaluation. The Policy command is checked before every run.
 `--benchmark-manifest` takes a manifest or the runtime directory holding it; without it, the runtime
 `roboscope build` registered is used, then `$ROBOSCOPE_HOME/<benchmark>`.
@@ -468,7 +468,7 @@ single-instance run. Run one instance per shard:
 
 ```bash
 roboscope eval robotwin demo_clean \
-    --checkpoint-source ... \
+    --checkpoint ... \
     --benchmark-manifest ... --policy ... \
     --shard-index I --shard-count N --output-dir /runs/shard-I
 ```

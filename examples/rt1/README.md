@@ -64,7 +64,7 @@ too, but reuses the SavedModel and encoder the first instance loaded. The return
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval simpler_env google_robot_visual_matching \
        --quick-test \
-       --checkpoint-source /models/rt1 \
+       --checkpoint /models/rt1 \
        --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
        --policy "ROBOSCOPE_RT1_TF_MEMORY_MB=3072 TF_CPP_MIN_LOG_LEVEL=2 \
            /sim/simpler-env/env/bin/python examples/rt1/rt1_policy.py" \

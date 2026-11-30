@@ -59,7 +59,7 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval calvin task_ABC_D \
-    --checkpoint-source /models/my-checkpoint \
+    --checkpoint /models/my-checkpoint \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy my_policy.py \
     --output-dir /runs/calvin-task_ABC_D
@@ -89,7 +89,7 @@ snapshot's `config.yaml`. Use the same seed for both modes when making a compari
 
 ```bash
 roboscope eval calvin task_D_D \
-    --checkpoint-source /models/starvla-calvin \
+    --checkpoint /models/starvla-calvin \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy my_policy.py \
     --eval-mode fast --concurrency 16 --replicas 1 --output-dir /runs/calvin-task_D_D-fast

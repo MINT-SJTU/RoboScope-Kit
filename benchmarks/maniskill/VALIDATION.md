@@ -223,7 +223,7 @@ the [example README](../../examples/maniskill/README.md):
 ```bash
 <install-dir>/env/bin/python -m roboscope_kit eval maniskill official_ppo_state_v1 \
   --benchmark-manifest <install-dir>/benchmark-manifest.json \
-  --checkpoint-source <official-checkpoints> --policy examples/maniskill/ppo_policy.py \
+  --checkpoint <official-checkpoints> --policy examples/maniskill/ppo_policy.py \
   --output-dir <out> --concurrency 8 --replicas 1
 ```
 

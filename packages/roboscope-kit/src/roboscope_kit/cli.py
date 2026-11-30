@@ -389,8 +389,8 @@ def eval_runtime_argv(
         "--benchmark-manifest", str(manifest),
         "--output-dir", str(output_dir),
     ]
-    if args.checkpoint_source is not None:
-        argv += ["--checkpoint-source", str(_absolute(args.checkpoint_source))]
+    if args.checkpoint is not None:
+        argv += ["--checkpoint-source", str(_absolute(args.checkpoint))]
     argv += ["--policy-config", str(policy_config)]
     for flag, value in (
         ("--episodes", args.episodes),
@@ -686,7 +686,7 @@ def build_parser() -> argparse.ArgumentParser:
         "a terminal: 'NAME=VALUE /path/to/python policy.py --option'. It starts in the current directory",
     )
     evaluate.add_argument(
-        "--checkpoint-source", type=Path, required=True, metavar="PATH",
+        "--checkpoint", type=Path, required=True, metavar="PATH",
         help="local checkpoint file or directory, passed to Policy.load()",
     )
     evaluate.add_argument(

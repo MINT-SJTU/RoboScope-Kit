@@ -187,7 +187,7 @@ if __name__ == "__main__":
 ```bash
 roboscope build libero /sim/libero
 
-roboscope eval libero libero_10 --policy user_policy.py --checkpoint-source /models/my-checkpoint
+roboscope eval libero libero_10 --policy user_policy.py --checkpoint /models/my-checkpoint
 ```
 
 `--policy` is the command that starts your Policy, as you would type it in a terminal. A script alone runs
@@ -195,7 +195,7 @@ with the Python that runs `roboscope`; quote the whole command to choose another
 or environment variables:
 
 ```bash
-roboscope eval libero libero_10 --checkpoint-source /models/my-checkpoint \
+roboscope eval libero libero_10 --checkpoint /models/my-checkpoint \
     --policy "MY_SETTING=1 /opt/my-policy/bin/python user_policy.py --precision bf16"
 ```
 

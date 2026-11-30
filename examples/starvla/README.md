@@ -61,7 +61,7 @@ below are placeholders.
    ```bash
    cd /path/to/starVLA
    roboscope eval libero libero_10 \
-       --checkpoint-source /models/starvla-libero \
+       --checkpoint /models/starvla-libero \
        --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
        --policy /path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py \
        --output-dir /runs/starvla/libero_10
@@ -271,7 +271,7 @@ evaluator on the checkpoint as downloaded from Hugging Face (the same file):
 
 ```bash
 roboscope eval simpler_env widowx_visual_matching --concurrency 2 --replicas 1 \
-    --checkpoint-source /models/starvla-simpler \
+    --checkpoint /models/starvla-simpler \
     --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
     --policy /path/to/RoboScope-Kit/examples/starvla/starvla_simpler_policy.py \
     --output-dir /runs/starvla/widowx-kit

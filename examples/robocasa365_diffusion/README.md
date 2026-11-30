@@ -66,7 +66,7 @@ cached and downloaded archives. `install_sources.py` can also run directly with
 any Python 3.11 interpreter before installing GPU dependencies.
 
 This creates `model.ckpt` and a local `clip/` encoder directory. Pass the model
-directory as `--checkpoint-source`. `load()` uses the provided
+directory as `--checkpoint`. `load()` uses the provided
 `SessionContext.checkpoint_path`; it also accepts a checkpoint file with `clip/`
 as its sibling. The MetaWorld StarVLA checkpoint is incompatible and is rejected.
 
@@ -162,7 +162,7 @@ python examples/robocasa365_diffusion/run_kit.py \
   eval robocasa365 target50 --episodes 5 \
   --benchmark-manifest /sim/robocasa365/benchmark-manifest.json \
   --policy "/sim/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/policy.py" \
-  --checkpoint-source /models/robocasa365-diffusion \
+  --checkpoint /models/robocasa365-diffusion \
   --concurrency 4 --replicas 1 --cuda-mps --output-dir /results/kit/result
 ```
 

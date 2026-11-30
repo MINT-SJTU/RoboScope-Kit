@@ -8,7 +8,7 @@ with the Python environment of the chosen policy::
     xpolicylab_policy.py --policy Simate_beta [--action-type joint|ee]
 
 The policy's ``deploy.yml`` is loaded with the same overrides XPolicyLab's
-server receives for RoboDojo; ``--checkpoint-source`` is passed as
+server receives for RoboDojo; ``--checkpoint`` is passed as
 ``checkpoint_path``.
 
 The episode loop is XPolicyLab's reference ``deploy.py``: ``update_obs`` on

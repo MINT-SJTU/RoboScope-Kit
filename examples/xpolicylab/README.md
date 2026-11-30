@@ -24,7 +24,7 @@ others through `observe()`.
   not supported.
 - **Configuration.** The policy's `deploy.yml` is loaded with the overrides XPolicyLab's server gets for
   RoboDojo (`bench_name=RoboDojo`, `env_cfg_type=arx_x5`, `seed=1`, `action_type`), and
-  `--checkpoint-source` is passed as `checkpoint_path`. `task_name` is not set, because one replica serves
+  `--checkpoint` is passed as `checkpoint_path`. `task_name` is not set, because one replica serves
   every task.
 - **Actions.** `--action-type joint` returns `robodojo.x5-joint-v1`; `--action-type ee` converts each
   `[x, y, z, qw, qx, qy, qz]` pose to `robodojo.x5-ee-compact-quat-v1`. The default is the policy's
@@ -79,7 +79,7 @@ authors. The paths below are placeholders.
    ```bash
    cd /sim/robodojo/RoboDojo
    /sim/robodojo/env/bin/python -m roboscope_kit eval robodojo arx_x5 \
-       --checkpoint-source /models/simate-beta-robodojo-eval \
+       --checkpoint /models/simate-beta-robodojo-eval \
        --benchmark-manifest /sim/robodojo/benchmark-manifest.json \
        --policy "/sim/robodojo/miniforge/envs/simate-beta-eval/bin/python \
            /path/to/RoboScope-Kit/examples/xpolicylab/xpolicylab_policy.py --policy Simate_beta" \

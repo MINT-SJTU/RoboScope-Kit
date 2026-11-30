@@ -117,7 +117,7 @@ shard results renders nothing and needs no ICD setting.
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json   # or /etc/vulkan/icd.d/; see above
 benchmarks/simpler_env/build-runtime.sh /sim/simpler-env
 roboscope eval simpler_env google_robot_visual_matching \
-    --checkpoint-source /models/my-checkpoint \
+    --checkpoint /models/my-checkpoint \
     --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
     --policy my_policy.py \
     --output-dir /runs/simpler-vm

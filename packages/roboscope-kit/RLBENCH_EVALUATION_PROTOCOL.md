@@ -141,7 +141,7 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval rlbench peract_18 \
-    --checkpoint-source /models/peract \
+    --checkpoint /models/peract \
     --benchmark-manifest <install-dir>/benchmark-manifest.json \
     --policy my_policy.py \
     --output-dir /runs/rlbench-peract-18
@@ -461,12 +461,12 @@ python examples/peract/download_assets.py /models/peract
 roboscope check rlbench /sim/rlbench/benchmark-manifest.json \
     --output-dir /runs/rlbench-self-test
 roboscope eval rlbench peract_18 --quick-test \
-    --checkpoint-source /models/peract --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
+    --checkpoint /models/peract --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
     --policy "PERACT_ROOT=/sim/rlbench/src/peract COPPELIASIM_ROOT=/sim/rlbench/coppeliasim \
         LD_LIBRARY_PATH=/sim/rlbench/coppeliasim /sim/rlbench/env/bin/python examples/peract/peract_policy.py" \
     --output-dir /runs/rlbench-quick
 roboscope eval rlbench peract_18 \
-    --concurrency 1 --replicas 1 --checkpoint-source /models/peract \
+    --concurrency 1 --replicas 1 --checkpoint /models/peract \
     --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
     --policy "PERACT_ROOT=/sim/rlbench/src/peract COPPELIASIM_ROOT=/sim/rlbench/coppeliasim \
         LD_LIBRARY_PATH=/sim/rlbench/coppeliasim /sim/rlbench/env/bin/python examples/peract/peract_policy.py" \
