@@ -91,6 +91,14 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 | --- | --- | ---: | ---: | ---: | :---: |
 | [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
 
+### RoboInF
+
+16 episodes (8 tasks × `test` and `test_random`) on one A100 80 GB, matching every released prediction and outcome:
+
+| Model | Configuration | Baseline | Kit | Speedup | Details |
+| --- | --- | ---: | ---: | ---: | :---: |
+| [GR00T N1.7](https://huggingface.co/JGuo666/GR00T-N1.7-RoboInF-C2C-30K) | `K4/G1` | 59.9 min (Kit, `K1/G1`) | **8.0 min** | **7.53×** | [📊](docs/results.md#roboinf) |
+
 ### RoboCasa365
 
 250 episodes (`target50` × 5) on one RTX 4090, passing all native comparison checks:

@@ -51,7 +51,7 @@ def runtime(tmp_path, monkeypatch):
         return {"generation_digest": generation_dir.name}
 
     monkeypatch.setattr(robotwin, "validate_seed_cache_generation", validate)
-    for name, value in (("ROBOSCOPE_ROBOINF_METHOD", "m"), ("ROBOSCOPE_ROBOINF_JUDGE", sys.executable),
+    for name, value in (("ROBOSCOPE_ROBOINF_METHOD", "m"),
                         ("VK_ICD_FILENAMES", "/nvidia_icd.json"), ("PYTHONPATH", "/inherited"),
                         ("LD_LIBRARY_PATH", "/lib")):
         monkeypatch.setenv(name, value)
@@ -88,7 +88,7 @@ def _items(adapter) -> dict[str, dict]:
 
 # ---------------------------------------------------------------------------------------------------------
 # Without --tasks and --episodes: SHA-256 of every suite's work items, metadata and Worker command, for the
-# full run, the quick test and two autotune probes, recorded from commit dc8a917.
+# full run, the quick test and two autotune probes, recorded from commit dc8a917 (RoboInF: c56d8ab).
 
 UNCHANGED = {
     "libero": "1e6ccdd29ed367a0d4d5d7de6107af67c2b667e5ceed9c74149f3feb43d5c4fc",
@@ -97,7 +97,7 @@ UNCHANGED = {
     "robocasa": "96a7e5153bb959ab1e01f8ef52b3d1cd4a3bc5dafa04faa57e187bc013e02403",
     "robocasa365": "3f6baa742902920ed60cb4d18182bb21d89226dca1caff964582f17ff1fb8cca",
     "robotwin": "f238a1c9175b0ce84ac9b7edb927aaed3e8a44dc6266846e97e43a74dfd96133",
-    "roboinf": "3a52fe169fb2de846c12ae01ad40fda71364fa606ffc4d7257ca38d8fa68cbbe",
+    "roboinf": "00b6ca9668ec6ef481185def92f51077eaf1ef05317aa502b38a357028f21aeb",
     "calvin": "ab4cc64d05fde46d182b4ee4b86b204ef275c8b071330206f2233fd42d69aad2",
     "metaworld": "a78f2af5ca46828c7dd9bffc6b90b61fc2507fd66450ed0cf590ff227902c178",
     "robodojo": "c879104ac14cc5f61b3801f56644736ed30a24d9d51e136a8a4132dd6c1d2e98",

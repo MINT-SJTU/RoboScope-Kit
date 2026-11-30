@@ -1,6 +1,6 @@
 # RoboScope Kit Profiling
 
-Updated: 2026-11-18
+Updated: 2026-11-30
 
 This document explains how to use `--profile` to see where an evaluation's time goes, and records what
 profiling has found so far. After every profiling run, add its findings to the benchmark's own documentation and link them from
@@ -90,6 +90,7 @@ these timers do not establish verified Nsight hardware coverage.
 | RoboCasa365 | Yes; first native group after environment resets | Nsight not verified; worker wall timers recorded separately |
 | CALVIN | Yes | Not yet |
 | RoboTwin | No; its launcher writes the same ranges through Kit's helper, loaded from `ROBOSCOPE_PROFILING_MODULE` | Not yet |
+| RoboInF | Yes, during rollout; the live checker records every physics step | A100 process wall profiles for the previous replay-based worker; Nsight GPU capture not verified |
 
 ## How it works
 
@@ -107,6 +108,11 @@ these timers do not establish verified Nsight hardware coverage.
 Each benchmark keeps its profiling findings in its own documentation, newest first, with the date, machine,
 configuration, and Kit version:
 
+- [RoboInF](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/roboinf/THROUGHPUT.md):
+  on one A100, the same 16 cases took 3596.54 s with replay, 2006.58 s with live scoring
+  and 477.43 s with four resident simulators sharing one GR00T model (medians of three;
+  2026-11-30, measured candidates `9e8a60f`/`6b624c3`/`fd0d35e`). Batch size two did not
+  improve throughput beyond the observed spread.
 - [robomimic](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/README.md#profiling):
   repeated model compilation and Policy waits motivate the compiled-model cache and fixed-K/G comparison (2026-11-08).
   The [throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/THROUGHPUT.md) record matched repeats, per-step cache agreement and native throughput (2026-11-09).

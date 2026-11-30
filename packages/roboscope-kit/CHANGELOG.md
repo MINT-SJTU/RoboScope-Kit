@@ -42,6 +42,15 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - The examples' `roboscope-policy.json` files are removed. The deprecated
   `python -m roboscope_kit.runtime.benchmark` still reads such a file from `--policy-config`.
 
+## 0.9.0b3 - 2026-11-30
+
+- Score RoboInF joint-action episodes in the rollout simulator and validate the prediction-bound
+  receipt before queue completion. Evaluation no longer launches an independent replay.
+- Schedule selected cases by descending action budget, reuse the SAPIEN engine and renderer within
+  a worker, skip expert cuRobo warmup and unread front-camera rendering, and share one GR00T
+  model across workers with independent episode random streams. Inference stays at batch size one.
+- Retain standalone replay, with optional export of the reconstructed per-step checker evidence.
+
 ## 0.9.0b2 - 2026-11-30
 
 - Narrow `examples/starvla/robodojo/demo.yaml` `suites` to `[arx_x5]` (matching the released checkpoint's

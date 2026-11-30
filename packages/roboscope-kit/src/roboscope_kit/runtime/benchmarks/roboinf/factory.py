@@ -28,7 +28,10 @@ class Adapter:
         self.suite = suite
 
     def work_items(self):
-        return [WorkItem(i, r["case_id"], r["task"], {}, 1) for i, r in enumerate(self.rows)]
+        budgets = self.manifest.benchmark_protocols["roboinf"]["task_budgets"]
+        # Select cases in release order first. Change only their dispatch order.
+        rows = sorted(self.rows, key=lambda r: -budgets[r["task"]])
+        return [WorkItem(i, r["case_id"], r["task"], {}, 1) for i, r in enumerate(rows)]
 
     def metadata(self):
         return {
@@ -40,12 +43,9 @@ class Adapter:
         }
 
     def worker_process(self, context):
-        judge = os.environ.get("ROBOSCOPE_ROBOINF_JUDGE")
         method = os.environ.get("ROBOSCOPE_ROBOINF_METHOD", "").strip()
         if not method:
             raise ValueError("Set ROBOSCOPE_ROBOINF_METHOD to the policy identifier")
-        if not judge or not os.access(judge, os.X_OK):
-            raise ValueError("Configure an authorized ROBOSCOPE_ROBOINF_JUDGE executable")
         m = self.manifest
         args = {
             "python": m.runtime_path("python"),
@@ -60,7 +60,6 @@ class Adapter:
             "method": method,
             "domain": self.suite,
             "action-spec": context.execution_contract.action_representation.removeprefix("roboinf."),
-            "judge": judge,
         }
         return ProcessSpec(
             command=(
