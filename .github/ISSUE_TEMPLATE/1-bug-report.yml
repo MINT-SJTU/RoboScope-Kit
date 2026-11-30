@@ -60,10 +60,10 @@ body:
       render: bash
       placeholder: |
         roboscope eval libero libero_10 \
-            --checkpoint /models/my-checkpoint \
-            --runtime /sim/libero \
+            --checkpoint ./models/my-checkpoint \
+            --runtime ./runtimes/libero \
             --policy "/path/to/python my_policy.py" \
-            --output-dir /runs/libero_10
+            --output-dir ./runs/libero_10
     validations:
       required: true
   - type: textarea

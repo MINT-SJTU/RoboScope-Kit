@@ -5,7 +5,7 @@
 
 Usage::
 
-    python examples/rt1/download_assets.py /models/rt1 [--archives-dir DIR]
+    python examples/rt1/download_assets.py ./models/rt1 [--archives-dir DIR]
 
 Writes ``<root>/rt_1_x_tf_trained_for_002272480_step/`` and
 ``<root>/universal-sentence-encoder-large-5/``, the directory the Policy takes as

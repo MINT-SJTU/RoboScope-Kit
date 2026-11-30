@@ -50,7 +50,7 @@ below are placeholders.
 
    ```bash
    /path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/prepare_snapshot.py \
-     libero /models/starvla-libero
+     libero ./models/starvla-libero
    ```
 
 4. Evaluate with the benchmark CLI, with the `starVLA` environment active and from the StarVLA checkout: the
@@ -61,10 +61,10 @@ below are placeholders.
    ```bash
    cd /path/to/starVLA
    roboscope eval libero libero_10 \
-       --checkpoint /models/starvla-libero \
+       --checkpoint ./models/starvla-libero \
        --runtime /path/to/libero-install \
        --policy /path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py \
-       --output-dir /runs/starvla/libero_10
+       --output-dir ./runs/starvla/libero_10
    ```
 
    To run `roboscope` from another environment, name the Policy's Python:
@@ -271,14 +271,14 @@ evaluator on the checkpoint as downloaded from Hugging Face (the same file):
 
 ```bash
 roboscope eval simpler_env widowx_visual_matching --concurrency 2 --replicas 1 \
-    --checkpoint /models/starvla-simpler \
-    --runtime /sim/simpler-env \
+    --checkpoint ./models/starvla-simpler \
+    --runtime ./runtimes/simpler-env \
     --policy /path/to/RoboScope-Kit/examples/starvla/starvla_simpler_policy.py \
-    --output-dir /runs/starvla/widowx-kit
+    --output-dir ./runs/starvla/widowx-kit
 STARVLA_ROOT=/path/to/starVLA STARVLA_PYTHON=/path/to/envs/starVLA/bin/python SIM_PYTHONPATH=/path/to/client-deps \
     bash /path/to/RoboScope-Kit/examples/starvla/simpler_env/run_native.sh \
-    /models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt /sim/simpler-env \
-    /runs/starvla/widowx-native
+    ./models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt ./runtimes/simpler-env \
+    ./runs/starvla/widowx-native
 ```
 
 `run_native.sh` lists what StarVLA's evaluator needs: the base model's full weights in the StarVLA checkout, and

@@ -41,10 +41,10 @@ Run an evaluation with the kit installed in any supported Python:
 
 ```bash
 roboscope eval metaworld mt50 \
-    --checkpoint /models/my-checkpoint \
+    --checkpoint ./models/my-checkpoint \
     --runtime <install-dir> \
     --policy my_policy.py \
-    --output-dir /runs/metaworld-mt50
+    --output-dir ./runs/metaworld-mt50
 ```
 
 `roboscope check` with the same manifest checks that the environment imports `metaworld.evaluation`. Results,

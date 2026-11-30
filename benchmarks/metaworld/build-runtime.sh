@@ -55,7 +55,7 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 UV_BIN="$(command -v uv)"
 if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the MetaWorld runtime" >&2
+  echo "uv 0.11.14 is required to build the MetaWorld runtime, found $("${UV_BIN}" --version); install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2
   exit 3
 fi
 FROZEN_DIGEST="$(

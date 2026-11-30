@@ -33,7 +33,7 @@ command -v uv >/dev/null 2>&1 || {
 }
 UV_BIN="$(command -v uv)"
 [[ "$("${UV_BIN}" --version)" == "uv 0.11.14 "* ]] || {
-  echo "uv 0.11.14 is required" >&2
+  echo "uv 0.11.14 is required, found $("${UV_BIN}" --version); install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2
   exit 3
 }
 install -d -m 0755 "$1"

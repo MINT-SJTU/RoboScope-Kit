@@ -43,7 +43,7 @@ keep.
 1. Build the RLBench runtime; it also holds the pinned PerAct source and torch this Policy uses:
 
    ```bash
-   benchmarks/rlbench/build-runtime.sh --accept-licenses /sim/rlbench
+   benchmarks/rlbench/build-runtime.sh --accept-licenses ./runtimes/rlbench
    ```
 
    **Passing `--accept-licenses` means that you accept the licences of CoppeliaSim Edu (free only for
@@ -55,7 +55,7 @@ keep.
 2. Download the checkpoint (124 MB, Apache-2.0 like the PerAct source) and CLIP RN50 (256 MB, MIT):
 
    ```bash
-   python examples/peract/download_assets.py /models/peract
+   python examples/peract/download_assets.py ./models/peract
    ```
 
 3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy` runs
@@ -66,12 +66,12 @@ keep.
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval rlbench peract_18 \
        --quick-test \
-       --checkpoint /models/peract \
-       --runtime /sim/rlbench \
-       --policy "PERACT_ROOT=/sim/rlbench/src/peract COPPELIASIM_ROOT=/sim/rlbench/coppeliasim \
-           LD_LIBRARY_PATH=/sim/rlbench/coppeliasim \
-           /sim/rlbench/env/bin/python examples/peract/peract_policy.py" \
-       --output-dir /runs/peract-quick
+       --checkpoint ./models/peract \
+       --runtime ./runtimes/rlbench \
+       --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \
+           LD_LIBRARY_PATH=$PWD/runtimes/rlbench/coppeliasim \
+           ./runtimes/rlbench/env/bin/python examples/peract/peract_policy.py" \
+       --output-dir ./runs/peract-quick
    ```
 
    For the full 18 x 25 evaluation, replace `--quick-test` with `--concurrency 1 --replicas 1`. The run uses one
@@ -84,10 +84,10 @@ keep.
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 PYTHONPATH=/path/to/RoboScope-Kit/packages/roboscope-kit/src \
-       /sim/rlbench/env/bin/python examples/peract/run_native.py --runtime /sim/rlbench \
-       --checkpoint-source /models/peract --output /runs/peract-native
-   python examples/peract/compare_native.py --kit-run /runs/peract-full \
-       --native /runs/peract-native --output /runs/peract-compare.json
+       ./runtimes/rlbench/env/bin/python examples/peract/run_native.py --runtime ./runtimes/rlbench \
+       --checkpoint-source ./models/peract --output ./runs/peract-native
+   python examples/peract/compare_native.py --kit-run ./runs/peract-full \
+       --native ./runs/peract-native --output ./runs/peract-compare.json
    ```
 
    `run_native.py` runs all 18 tasks in one process, as PerAct's README does; `--task` selects a subset.

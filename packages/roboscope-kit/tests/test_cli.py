@@ -410,7 +410,8 @@ def test_unknown_suite_is_refused_before_the_runtime_lookup(home, capsys):
 @pytest.mark.parametrize("argv, message", [
     (["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c"],
      "no libero runtime is registered"),
-    (["eval", "libero", "libero_10", "--json"], "--checkpoint"),
+    (["eval", "libero", "libero_10", "--json"], "--policy"),
+    (["eval", "libero", "libero_10", "--policy", "p.py", "--json"], "--checkpoint PATH"),
 ])
 def test_startup_errors_are_one_json_line_with_json(home, capsys, argv, message):
     code = cli.main([*argv, "--json"] if "--json" not in argv else argv)
@@ -687,14 +688,15 @@ def test_build_scripts_check_their_own_benchmark():
     """Every build script with a self-test runs it through ``roboscope_kit check <benchmark>``."""
 
     found = set()
-    for benchmark in BenchmarkName:
+    built = set(BenchmarkName) - cli.BUILTIN_BENCHMARKS
+    for benchmark in built:
         text = cli.build_script(benchmark).read_text(encoding="utf-8")
         assert "runtime.benchmark --benchmark" not in text
         if "-m roboscope_kit check" in text:
             assert f"-m roboscope_kit check {benchmark.value} " in text
             found.add(benchmark)
     # RoboInF's build script ends without a self-test; its README runs the check separately.
-    assert found == set(BenchmarkName) - {BenchmarkName.ROBOINF}
+    assert found == built - {BenchmarkName.ROBOINF}
 
 
 @pytest.mark.parametrize("argv", [
