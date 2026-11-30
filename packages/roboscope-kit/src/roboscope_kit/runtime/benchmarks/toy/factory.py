@@ -14,6 +14,7 @@ import numpy as np
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import ToyBenchmarkAdapter, ToyRuntimeConfig
 from .tasks import (
@@ -35,14 +36,17 @@ class ToyBenchmarkFactory:
             raise ValueError(f"toy does not support suite {suite!r}; supported suites: {', '.join(SUITES)}")
 
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> ToyBenchmarkAdapter:
-        if request.quick_test:
-            return self._create(request, (QUICK_TEST_TASK,), 1)
-        episodes = request.episodes or int(manifest.defaults.get("episodes", EPISODES_PER_TASK))
-        if not 1 <= episodes <= EPISODES_PER_TASK:
-            raise ValueError(
-                f"toy episodes per task must be in [1, {EPISODES_PER_TASK}]; received {episodes}"
-            )
-        return self._create(request, TASK_NAMES, episodes)
+        selection = self.selection(request, manifest)
+        return self._create(request, selection.tasks, selection.episodes)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        return select(
+            request,
+            dict.fromkeys(TASK_NAMES, EPISODES_PER_TASK),
+            default=manifest.defaults.get("episodes", EPISODES_PER_TASK),
+            quick_task=QUICK_TEST_TASK,
+        )
 
     def create_probe(
         self,

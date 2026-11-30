@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from datetime import datetime
@@ -538,6 +539,297 @@ def test_eval_json_summary_and_failure_exit_code(home, monkeypatch, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert summary["exit_code"] == 1 and summary["output_dir"] == str(Path.cwd() / "out")
     assert "episodes" not in summary and summary.get("error") is None
+
+
+SUITES = ("libero_spatial", "libero_goal")
+
+
+def _eval_suites(home, *options: str) -> list[str]:
+    _runtime(home / "sim", suites=SUITES)
+    (home / "ckpt").touch()
+    return ["eval", "libero", *SUITES, "--policy", "p.py", "--checkpoint", str(home / "ckpt"),
+            "--runtime", str(home / "sim"), "--output-dir", "out", *options]
+
+
+def _fake_suites(monkeypatch, outcomes):
+    """Replace the runtime's evaluation; ``outcomes`` gives each suite's exit code, result or exception."""
+
+    ran = []
+
+    def main(argv):
+        suite = _flag(argv, "--suite")
+        ran.append(suite)
+        outcome = outcomes.get(suite, {"result": {"episodes": 10, "successes": 7, "success_rate": 0.7}})
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if isinstance(outcome, int):
+            return outcome
+        output = Path(_flag(argv, "--output-dir"))
+        output.mkdir(parents=True)
+        (output / "result.json").write_text(json.dumps(outcome))
+        return 0
+
+    monkeypatch.setattr(runtime_cli, "main", main)
+    return ran
+
+
+@pytest.mark.parametrize("words, suites", [
+    ("libero --policy p.py --checkpoint c libero_10", ["libero_10"]),
+    ("--policy p.py --checkpoint c libero libero_10", ["libero_10"]),
+    ("libero libero_10 --policy p.py --checkpoint c", ["libero_10"]),
+    ("--policy p.py libero --checkpoint c libero_10 --json", ["libero_10"]),
+    ("libero --policy p.py --checkpoint c -- libero_10", ["libero_10"]),
+    ("libero b a --policy p.py --checkpoint c", ["b", "a"]),
+    ("libero b --policy p.py a --checkpoint c d", ["b", "a", "d"]),
+    ("libero --policy p.py b --checkpoint c a", ["b", "a"]),
+    ("libero --policy p.py --checkpoint c", []),
+])
+def test_suites_and_options_mix_in_any_order(words, suites):
+    args = _parse("eval", *words.split())
+    assert (args.benchmark, args.suites, args.policy) == ("libero", suites, "p.py")
+
+
+@pytest.mark.parametrize("words", [
+    "eval libero libero_10 --policy p.py --checkpoint c --bogus x", "check libero runtime extra",
+    "merge libero libero_10 libero_goal --shard-dir s",
+])
+def test_unknown_arguments_are_still_refused(home, capsys, words):
+    assert cli.main(words.split()) == cli.EXIT_USAGE
+    assert "unrecognized arguments: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command, rest", [
+    ("eval", ["libero"]), ("eval", ["libero", "libero_goal", "libero_10"]),
+    ("merge", ["libero", "libero_10", "--shard-dir", "s"]),
+])
+@pytest.mark.parametrize("given", [["--checkpoint-source", "/c"], ["--benchmark-manifest=/m"]])
+@pytest.mark.parametrize("after", [[], ["libero_goal"], ["libero_goal", "libero_10"]])
+@pytest.mark.parametrize("required", [[], ["--policy", "p.py", "--checkpoint", "/c"]])
+def test_a_removed_option_is_explained_wherever_suites_stand(
+    home, capsys, command, rest, given, after, required,
+):
+    """Suites after the option, even where argparse could take its value for one, do not hide the hint."""
+
+    required = required if command == "eval" else []
+    for argv in ([command, *rest, *given, *after, *required], [command, *given, *rest, *after, *required],
+                 [command, *rest, *required, *given, *after, "--json"]):
+        assert cli.main(argv) == cli.EXIT_USAGE, argv
+        captured = capsys.readouterr()
+        option = given[0].partition("=")[0]
+        assert f"{option} was removed: it is now --" in captured.err
+        if "--json" in argv:
+            assert f"{option} was removed" in json.loads(captured.out)["error"]
+
+
+@pytest.mark.parametrize("benchmark, suites", [
+    ("libero", ["libero_spatial", "libero_object", "libero_goal", "libero_10"]),
+    ("robocasa365", ["target50"]), ("robodojo", ["arx_x5", "arx_x5_randomized"]),
+    ("robotwin", ["demo_clean", "demo_randomized"]), ("metaworld", ["mt50"]),
+    ("calvin", None), ("simpler_env", None), ("maniskill", None),
+])
+def test_default_suites(home, capsys, benchmark, suites):
+    runtime = _runtime(home / "sim", benchmark, cli.shipped_suites(BenchmarkName(benchmark)))
+    args = _parse("eval", benchmark, "--policy", "p.py", "--checkpoint", "c", "--runtime", str(runtime))
+    if suites is None:
+        with pytest.raises(cli.UsageError, match=f"{benchmark} has no default suite; give one or more of "):
+            cli.plan_evals(args, NOW)
+        return
+    plan = cli.plan_evals(args, NOW)
+    assert list(plan.runs) == suites
+    notice = f"roboscope eval {benchmark}: no suite given, running {' '.join(suites)}\n"
+    assert capsys.readouterr().err == notice
+    root = Path.cwd() / "roboscope-runs"
+    if len(suites) == 1:  # like naming that suite
+        assert plan.output_dir == root / f"{benchmark}-{suites[0]}-20261127-093005"
+        assert plan.runs[suites[0]].output_dir == plan.output_dir
+    else:
+        assert plan.output_dir == root / f"{benchmark}-20261127-093005"
+        assert all(run.output_dir == plan.output_dir / suite for suite, run in plan.runs.items())
+
+
+def test_unknown_and_repeated_suites_are_all_named(home, capsys):
+    code = cli.main(["eval", "libero", "libero_1", "libero_goal", "x", "libero_goal", "--policy", "p.py",
+                     "--checkpoint", "c", "--runtime", str(home)])
+    assert code == cli.EXIT_USAGE
+    error = capsys.readouterr().err
+    for text in ("no suite 'libero_1'", "no suite 'x'", "suite 'libero_goal' is given more than once"):
+        assert text in error
+
+
+def test_several_suites_print_a_line_each_and_a_total(home, monkeypatch, capsys):
+    ran = _fake_suites(monkeypatch, {})
+    assert cli.main(_eval_suites(home)) == cli.EXIT_OK
+    assert ran == list(SUITES)
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(":")[0] for line in lines] == [
+        "roboscope eval libero/libero_spatial", "roboscope eval libero/libero_goal", "roboscope eval libero"]
+    assert "2 of 2 suites finished, 14/20 episodes succeeded (70.0%)" in lines[2]
+    assert (Path.cwd() / "out" / "libero_goal" / "result.json").is_file()
+
+
+def test_a_failed_suite_does_not_stop_the_next(home, monkeypatch, capsys):
+    ran = _fake_suites(monkeypatch, {"libero_spatial": 1})
+    assert cli.main(_eval_suites(home, "--json")) == cli.EXIT_FAILED
+    assert ran == list(SUITES)
+    (line,) = capsys.readouterr().out.splitlines()
+    total = json.loads(line)
+    assert total["failed"] == ["libero_spatial"] and total["not_run"] == []
+    assert [item["exit_code"] for item in total["suites"]] == [1, 0]
+    assert (total["episodes"], total["successes"], total["exit_code"]) == (10, 7, 1)
+
+
+def test_a_failed_suite_prints_one_line_with_its_cause(home, monkeypatch, capsys):
+    from roboscope_kit.runtime.benchmark.cli import _record_error
+
+    def main(argv):
+        output = Path(_flag(argv, "--output-dir"))
+        output.mkdir(parents=True)
+        error = RuntimeError("worker 0 failed\nTraceback (most recent call last):\nm.KeyError: 'state'")
+        _record_error(output, error)
+        raise error
+
+    monkeypatch.setattr(runtime_cli, "main", main)
+    assert cli.main(_eval_suites(home)) == cli.EXIT_FAILED
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    assert captured.out == "" and len(lines) == 3  # one line per suite and the total
+    for line, suite in zip(lines, SUITES, strict=False):
+        assert line.startswith(f"roboscope eval libero/{suite}: failed with exit code 1 (KeyError: 'state')")
+    assert lines[2].endswith("; failed: libero_spatial, libero_goal")
+
+
+@pytest.mark.parametrize("outcome, code", [(SystemExit(143), 143), (SystemExit(129), 129),
+                                           (KeyboardInterrupt(), 130)])
+def test_a_signal_stops_every_suite(home, monkeypatch, capsys, outcome, code):
+    ran = _fake_suites(monkeypatch, {"libero_spatial": outcome})
+    assert cli.main(_eval_suites(home)) == code
+    assert ran == ["libero_spatial"]
+    assert "failed: libero_spatial; not run: libero_goal" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("number, code", [(signal.SIGTERM, 143), (signal.SIGHUP, 129), (signal.SIGINT, 130)])
+def test_a_signal_between_two_suites_stops_the_second(home, monkeypatch, capsys, number, code):
+    ran = _fake_suites(monkeypatch, {})
+    original = cli.eval_summary
+
+    def between(*args, **kwargs):  # The runtime has returned, so its own signal handling is over.
+        os.kill(os.getpid(), number)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "eval_summary", between)
+    handlers = [signal.signal(item, signal.SIG_DFL) for item in (signal.SIGTERM, signal.SIGHUP)]
+    try:
+        assert cli.main(_eval_suites(home)) == code
+    finally:
+        for item, handler in zip((signal.SIGTERM, signal.SIGHUP), handlers, strict=True):
+            signal.signal(item, handler)
+    assert ran == ["libero_spatial"]
+    assert capsys.readouterr().err.rstrip().endswith("; not run: libero_goal")
+
+
+@pytest.mark.parametrize("several", [False, True])
+def test_a_repeated_signal_does_not_interrupt_the_cleanup(home, monkeypatch, several):
+    events = []
+
+    def main(argv):
+        with runtime_cli.exit_on_termination():
+            try:
+                events.append("run")
+                os.kill(os.getpid(), signal.SIGTERM)
+            finally:
+                os.kill(os.getpid(), signal.SIGTERM)
+                os.kill(os.getpid(), signal.SIGHUP)
+                events.append("cleaned up")
+
+    monkeypatch.setattr(runtime_cli, "main", main)
+    argv = _eval_suites(home)
+    if not several:
+        argv.remove("libero_goal")
+    handlers = [signal.signal(item, signal.SIG_DFL) for item in (signal.SIGTERM, signal.SIGHUP)]
+    try:
+        assert cli.main(argv) == 143
+        assert [signal.getsignal(item) for item in (signal.SIGTERM, signal.SIGHUP)] == [signal.SIG_DFL] * 2
+    finally:
+        for item, handler in zip((signal.SIGTERM, signal.SIGHUP), handlers, strict=True):
+            signal.signal(item, handler)
+    assert events == ["run", "cleaned up"]
+
+
+def test_the_total_names_the_partial_suites(home, monkeypatch, capsys):
+    partial = {"result": {"episodes": 10, "successes": 7, "success_rate": 0.7},
+               "selection": {"partial": True, "episodes": 10, "full_episodes": 500}}
+    _fake_suites(monkeypatch, {"libero_goal": partial})
+    assert cli.main(_eval_suites(home, "--tasks", "0")) == cli.EXIT_OK
+    total = capsys.readouterr().out.splitlines()[-1]
+    assert "14/20 episodes succeeded (70.0%) [partial: libero_goal]" in total
+
+
+def test_a_shard_of_a_reduced_run_names_the_shard_and_the_whole_selection(home, monkeypatch, capsys):
+    result = {"result": {"episodes": 10, "successes": 10, "success_rate": 1.0},
+              "shard": {"index": 2, "count": 10},
+              "selection": {"partial": True, "episodes": 100, "full_episodes": 500}}
+    _runtime(home / "sim")
+    _fake_runtime(monkeypatch, result)
+    argv = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c", "--output-dir", "out",
+            "--runtime", str(home / "sim"), "--shard-index", "2", "--shard-count", "10"]
+    assert cli.main([*argv, "--episodes", "10"]) == cli.EXIT_OK
+    line = capsys.readouterr().out
+    shown = " [shard index 2 of 10, part of 100 selected episodes, 500 in full]"
+    assert f"10/10 episodes succeeded (100.0%){shown}" in line
+    assert "partial" not in line
+    assert cli.main([*argv, "--episodes", "10", "--json"]) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out)["selection"] == result["selection"]
+    # A shard of a complete evaluation prints what it printed before.
+    complete = {"partial": False, "episodes": 500, "full_episodes": 500}
+    _fake_runtime(monkeypatch, {**result, "selection": complete})
+    assert cli.main(argv) == cli.EXIT_OK
+    line = capsys.readouterr().out
+    assert "(100.0%), wall " in line and "[" not in line
+
+
+def test_the_total_of_sharded_suites_says_so(home, monkeypatch, capsys):
+    shard = {"result": {"episodes": 1, "successes": 1, "success_rate": 1.0},
+             "shard": {"index": 0, "count": 10},
+             "selection": {"partial": True, "episodes": 10, "full_episodes": 500}}
+    _fake_suites(monkeypatch, dict.fromkeys(SUITES, shard))
+    assert cli.main(_eval_suites(home, "--episodes", "1", "--shard-index", "0", "--shard-count", "10")) == 0
+    total = capsys.readouterr().out.splitlines()[-1]
+    assert "2/2 episodes succeeded (100.0%) [shards of partial runs: libero_spatial, libero_goal]" in total
+
+
+def test_every_problem_is_reported_before_any_suite_runs(home, monkeypatch, capsys):
+    ran = _fake_suites(monkeypatch, {})
+    argv = _eval_suites(home, "--concurrency", "2", "--json")
+    (Path.cwd() / "out").mkdir()
+    (Path.cwd() / "out" / "file").touch()
+    monkeypatch.setattr(runtime_cli, "detect_gpu_devices", lambda: pytest.fail("the check used the GPU"))
+    assert cli.main(argv) == cli.EXIT_FAILED
+    captured = capsys.readouterr()
+    assert "libero_spatial, libero_goal: --concurrency and --replicas must be given together" in captured.err
+    assert "out must be new or empty" in captured.err
+    assert json.loads(captured.out)["exit_code"] == 1
+    assert ran == [] and [path.name for path in (Path.cwd() / "out").iterdir()] == ["file"]
+
+
+@pytest.mark.parametrize("options, marked", [([], False), (["--quick-test"], False),
+                                             (["--episodes", "5"], True), (["--tasks", "0"], True),
+                                             (["--quick-test", "--tasks", "0"], True)])
+def test_only_a_requested_reduction_changes_the_summary(home, monkeypatch, capsys, options, marked):
+    _runtime(home / "sim")
+    result = {"result": {"episodes": 10, "successes": 7, "success_rate": 0.7},
+              "phase_timings": {"evaluation_s": 4.0}, "recovery": {"oom_events": 1, "worker_failures": []},
+              "selection": {"partial": True, "episodes": 10, "full_episodes": 500}}
+    _fake_runtime(monkeypatch, result)
+    argv = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
+            "--runtime", str(home / "sim"), "--output-dir", "out", *options]
+    assert cli.main(argv) == cli.main([*argv, "--json"]) == cli.EXIT_OK
+    lines = capsys.readouterr().out.splitlines()
+    assert ("(70.0%) [partial: 10 of 500 episodes], evaluation 4 s" in lines[0]) == marked
+    assert ("(70.0%), evaluation 4 s" in lines[0]) == (not marked)
+    assert len(lines) == (3 if marked else 2)
+    assert ({"selection", "warning"} <= set(json.loads(lines[-1]))) == marked
+    if marked:
+        assert "run again with a smaller --concurrency" in lines[1]
 
 
 def test_eval_passes_the_signal_exit_code_through(home, monkeypatch, capsys):

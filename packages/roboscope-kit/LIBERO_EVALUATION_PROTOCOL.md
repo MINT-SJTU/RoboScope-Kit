@@ -84,8 +84,9 @@ libero_10
 libero_90
 ```
 
-`--episodes N` sets the number of episodes evaluated for every task; it defaults to the manifest's
-`episodes`, 50. `--quick-test` runs a short real evaluation (section 9). Simulator commands, sockets,
+`--episodes N` evaluates initial states `0..N-1` of every task; it defaults to the manifest's `episodes`, 50,
+and cannot exceed 50. `--tasks 0,3` evaluates only these task ids. Reduced runs are marked partial, and their
+episodes may differ from the full evaluation's (section 11). `--quick-test` runs a short real evaluation (section 9). Simulator commands, sockets,
 ports, K, and g are runtime internals and are not part of the user contract.
 
 ### Checkpoint source
@@ -190,7 +191,7 @@ action.
 ## 5. Episode protocol
 
 A scored evaluation runs every task of the requested suite in ascending task-id order; a quick test runs
-task `0` only. For every selected task, episodes use indices `0..episodes-1`. The value must not exceed the
+task `0`, or the first of `--tasks`, only. For every selected task, episodes use indices `0..episodes-1`. The value must not exceed the
 50 initial states every official LIBERO task ships.
 
 The environment seed is the manifest's `seed`, `7`. It is applied once when a worker creates a task
@@ -343,7 +344,7 @@ sizes of section 3 have their own LIBERO-Plus range, described there):
 | | LIBERO+ |
 | --- | --- |
 | Suites (tasks) | `libero_spatial` (2,402), `libero_object` (2,518), `libero_goal` (2,591), `libero_10` (2,519); no `libero_90` |
-| Episodes per task | manifest `episodes`, 1 |
+| Episodes per task | manifest `episodes`, 1; `--episodes` cannot exceed 1, because variants with added objects or difficulty levels ship one initial state |
 | Probe workload | `probe_task_count` tasks × `probe_episodes_per_task` episodes, fixed for every `K` |
 
 Build it with
@@ -391,8 +392,8 @@ LIBERO-Pro registry and checks it has 10 tasks, a BDDL file per task, and 50 ini
 manifest layout matches section 1 with `benchmark_root` set to `LIBERO-PRO`. `roboscope check` additionally
 checks that each suite has its 10 BDDL and 10 initial-state files.
 
-Evaluate one suite per run, for example with the StarVLA demo snapshot, in the StarVLA environment and from the
-StarVLA checkout:
+Name the suites to run, or none for all 16, for example with the StarVLA demo snapshot, in the StarVLA
+environment and from the StarVLA checkout:
 
 ```bash
 cd /path/to/starVLA

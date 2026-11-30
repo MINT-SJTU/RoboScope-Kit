@@ -219,7 +219,8 @@ count. For example, all-easy success with everything else failing scores 25% whi
 all-task mean is 56%. The upstream cross-task `mean_success_rate` (the Farama all-task average) is not the
 RoboScope main score and is never used for ranking, qualification, or the displayed main score.
 
-Quick Test and single-task smoke runs do not produce a formal macro score. A formal score requires all 50
+Quick Test and runs reduced by `--tasks` or `--episodes N` (the first `N` goals of each task's seeded order)
+do not produce a formal macro score. A formal score requires all 50
 tasks and all four difficulty buckets; missing, duplicate, or failed workers must not be published as a
 score and must not shrink the denominator.
 

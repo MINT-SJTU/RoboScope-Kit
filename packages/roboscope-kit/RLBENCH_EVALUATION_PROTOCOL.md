@@ -37,7 +37,8 @@ from the available variations (`--all_variations=True`); they need not contain e
 episode replays the recorded variation. A formal `peract_18` evaluation runs
 test episodes 0–24 of every task, 450 episodes in total, as PerAct's README test command does
 (`framework.eval_episodes=25`, `eval_from_eps_number=0`). Quick Test runs `open_drawer` test episode 0
-only. `--episodes N` (1 to 25) runs episodes `0..N-1` of every task; values below 25 are non-formal. The
+only. `--episodes N` (1 to 25) runs episodes `0..N-1` of every task; values below 25 and `--tasks` are
+non-formal. The
 task list, episode count, cameras, action representation, and episode length are frozen in the kit's
 [task table](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/src/roboscope_kit/runtime/benchmarks/rlbench/tasks.py).
 
@@ -365,7 +366,7 @@ and actions/s.
 A record is identified by `<task>-episode-<episode:02d>`. The aggregate rejects records outside the work
 manifest, duplicates, out-of-range action counts, inconsistent terminations, and timeouts before 25 actions.
 A formal result requires all 450 records and verified test-episode digests (`test_episodes_verified: true`);
-Quick Test and runs of fewer than 25 episodes per task are not formal. RLBench sharding and both shard
+Quick Test and runs reduced by `--tasks` or `--episodes` are not formal. RLBench sharding and both shard
 merge paths are disabled: the shared runtime cannot yet verify that independent shards used identical
 Policy code, dependencies and checkpoint contents. Run this profile without sharding until that provenance
 is available. A partial result never establishes a formal score.
@@ -374,7 +375,7 @@ is available. A partial result never establishes a formal score.
 depends on which tasks and episodes the CoppeliaSim process ran before it. PerAct's `eval.py` runs all 18
 tasks in one process in its README order (`EVALUATION_ORDER` in `tasks.py`). A formal run is therefore one
 work item that runs the whole workload in one simulator worker in that order, whatever the concurrency;
-run it with `--concurrency 1 --replicas 1`. Quick Test and runs of fewer than 25 episodes per task split the
+run it with `--concurrency 1 --replicas 1`. Quick Test and runs reduced by `--tasks` or `--episodes` split the
 episodes over the workers, one episode per item, for speed. Their per-task results depend on that schedule
 and are not comparable with PerAct's numbers.
 

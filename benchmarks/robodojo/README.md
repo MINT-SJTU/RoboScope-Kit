@@ -14,8 +14,8 @@ and set `OMNI_KIT_ACCEPT_EULA=YES` yourself before building or running it. The b
 
 The `arx_x5` suite contains the 42 base simulation tasks at the pinned RoboDojo revision.
 `arx_x5_randomized` contains the 12 additional randomized variants. The manifest records each task's
-upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix;
-requests above an upstream task limit are rejected. Work is divided into non-overlapping fixed-layout
+upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix,
+and `--tasks` selects tasks; requests above a selected task's limit are rejected. Work is divided into non-overlapping fixed-layout
 shards. A shard missing a layout or returning incomplete results fails rather than reporting a partial run.
 
 The Policy receives `images.head`, `images.left_wrist`, and `images.right_wrist` as RGB uint8 arrays,

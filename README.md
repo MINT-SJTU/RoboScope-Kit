@@ -314,6 +314,9 @@ roboscope eval libero libero_10 --checkpoint ./models/my-checkpoint \
     --policy "MY_SETTING=1 /opt/my-policy/bin/python user_policy.py --precision bf16"
 ```
 
+Leave the suite out to run the benchmark's suites one after another, or list several. `--tasks A,B` runs only
+these tasks, and `--episodes N` only the first `N` episodes of each task
+([details](packages/roboscope-kit/README.md#suites-tasks-and-episodes)).
 Add `--quick-test` for a short real evaluation with one Worker and one Server. Results, progress, and logs are
 written under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`.
 Use a new or empty output directory for each run, including `roboscope check`. Only a directory containing

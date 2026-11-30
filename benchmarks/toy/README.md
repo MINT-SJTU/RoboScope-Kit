@@ -30,7 +30,8 @@ it has no upstream, and its numbers are not results.
 
 Each task has 10 episodes, seeds 0 to 9; the layout of an episode depends only on its task and seed. An
 episode succeeds when the point is within 0.02 of the target after a step, and ends there or at the step
-limit. `--episodes N` runs the first `N` seeds of every task, and `--quick-test` runs one episode.
+limit. `--episodes N` runs the first `N` seeds of every task, `--tasks` selects tasks, and `--quick-test` runs
+one episode.
 
 ## Observation and action
 

@@ -15,6 +15,7 @@ from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import ManiSkillBenchmarkAdapter, ManiSkillRuntimeConfig
 from .profile import self_test_profiles, validate_profiles, vector_envs
@@ -33,12 +34,23 @@ class ManiSkillBenchmarkFactory:
         profiles = self._profiles(request, manifest)
         expected_ids = tuple(profile["profile_id"] for profile in profiles)
         width = vector_envs(self._protocol(manifest))
+        counts = self.selection(request, manifest).counts
+        profiles = tuple(profile for profile in profiles if profile["profile_id"] in counts)
         if request.quick_test:
             # One original vector group, preserving states from the full workload.
             profiles = ({**profiles[0], "seeds": profiles[0]["seeds"][:width]},)
         else:
-            profiles = tuple(self._limit(profile, request.episodes, width) for profile in profiles)
+            profiles = tuple(
+                self._limit(profile, counts[profile["profile_id"]], width) for profile in profiles
+            )
         return self._adapter(request, manifest, profiles, expected_ids)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        profiles = self._profiles(request, manifest)
+        full = {profile["profile_id"]: int(profile["episodes_per_task"]) for profile in profiles}
+        width = vector_envs(self._protocol(manifest))
+        return select(request, full, quick_episodes=width, multiple=width)
 
     def create_probe(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest, concurrency: int,
@@ -52,7 +64,16 @@ class ManiSkillBenchmarkFactory:
             vector_size * math.ceil(groups / len(profiles)),
         )
         count = vector_size * math.ceil(count / vector_size)
-        limited = tuple(self._limit(profile, request.episodes, vector_size) for profile in profiles)
+        # Probes run every profile, also one that --tasks leaves out and that has fewer episodes.
+        limited = tuple(
+            self._limit(
+                profile,
+                request.episodes if request.tasks is None or request.episodes is None
+                else min(request.episodes, profile["episodes_per_task"]),
+                vector_size,
+            )
+            for profile in profiles
+        )
         probes = tuple({**profile, "seeds": profile["seeds"][:count]} for profile in limited)
         return self._adapter(request, manifest, probes, expected_ids)
 

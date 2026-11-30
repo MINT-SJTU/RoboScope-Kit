@@ -36,7 +36,8 @@ the kit's
 the worker builds each environment from that table and never reads a model checkpoint.
 
 A formal `ph_low_dim` evaluation runs every task with 50 episodes, 250 in total. Quick Test runs Lift with
-seed 0 only. `--episodes N` (1 to 50) runs seeds `0..N-1` of every task and is reported as non-formal.
+seed 0 only. `--episodes N` (1 to 50) runs seeds `0..N-1` of every task, `--tasks`
+selects tasks, and either reduction is reported as non-formal.
 
 ### What is not supported, and why
 
@@ -206,8 +207,8 @@ standard `result` adds the total episodes, successes, executed steps, episodes/s
 
 A record is identified by `<task>-seed-<seed:04d>`. The aggregate rejects records outside the work
 manifest, duplicates, out-of-range steps, and early failures. A formal result requires all 250 records
-and verified initial-state digests (`initial_states_verified: true`); Quick Test and `--episodes` runs are
-not formal. Sharded runs sum the per-task rows.
+and verified initial-state digests (`initial_states_verified: true`); Quick Test and runs reduced by
+`--episodes` or `--tasks` are not formal. Sharded runs sum the per-task rows.
 
 ## 8. Validation sequence
 
