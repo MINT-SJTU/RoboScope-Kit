@@ -19,6 +19,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,6 +29,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +45,8 @@ EXIT_USAGE = 2
 MANIFEST_NAME = "benchmark-manifest.json"
 REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 
-# Benchmarks whose build script reads only its own directory, so the copy shipped in the wheel can run it.
-# The values are the free space, in GB, a first build needs: rough upper bounds from the asset sizes the
+# Benchmarks whose build script reads only the shipped ``benchmarks/`` tree, so the copy in the wheel can run
+# it. The values are the free space, in GB, a first build needs: rough upper bounds from the asset sizes the
 # scripts state plus their environments.
 BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.CALVIN: 10,
@@ -51,6 +54,7 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
     BenchmarkName.ROBOCASA: 20,
+    BenchmarkName.ROBOINF: 45,
     BenchmarkName.ROBOTWIN: 45,
 }
 
@@ -58,14 +62,23 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
 # beside it) and registers it; without a build, ``eval`` and ``check`` use the package's own copy.
 BUILTIN_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.TOY})
 
-# Benchmarks whose evaluation reads ``benchmark_config`` from the Policy config, which ``--policy`` lacks.
-POLICY_CONFIG_REQUIRED: frozenset[BenchmarkName] = frozenset({BenchmarkName.METAWORLD})
+# Benchmarks that read settings from a ``benchmark-config.json`` beside the Policy script.
+CONFIGURED_BENCHMARKS: frozenset[BenchmarkName] = frozenset({BenchmarkName.METAWORLD})
+
+# Options of earlier versions and what replaces them, for the error that refuses them.
+REMOVED_OPTIONS = {
+    "--policy-config": "put its command in --policy",
+    "--policy-python": 'name it in --policy "/path/to/python policy.py"',
+    "--policy-cwd": "run roboscope in that directory",
+    "--checkpoint-source": "it is now --checkpoint",
+    "--benchmark-manifest": "it is now --runtime",
+}
 
 
 def _absolute(path: str | Path) -> Path:
     """An absolute, normalized path; symlinks are kept, so a virtual environment's Python stays itself."""
 
-    return Path(os.path.abspath(Path(path).expanduser()))
+    return Path(os.path.abspath(os.path.expanduser(path)))
 
 
 class UsageError(Exception):
@@ -77,6 +90,18 @@ class _ArgumentParser(argparse.ArgumentParser):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**{**kwargs, "allow_abbrev": False})
+
+    def parse_args(self, args=None, namespace=None):
+        """Also take the SUITEs of ``eval`` that argparse leaves over because an option precedes them."""
+
+        namespace, extra = self.parse_known_args(args, namespace)
+        left_over = [item for item in extra if item != "--"]
+        if namespace.command == "eval" and not any(item.startswith("-") for item in left_over):
+            namespace.suites = [*namespace.suites, *left_over]
+            left_over = []
+        if left_over:
+            self.error(f"unrecognized arguments: {' '.join(extra)}")
+        return namespace
 
     def error(self, message: str):
         raise _ParseError(self, message)
@@ -92,14 +117,19 @@ class _ParseError(Exception):
 # Locations
 
 
-def roboscope_home() -> Path | None:
+def roboscope_home() -> Path:
+    """Kit home for runtimes, registry and cache: ``$ROBOSCOPE_HOME``, else ``~/.roboscope``."""
+
     value = os.environ.get("ROBOSCOPE_HOME", "").strip()
-    return _absolute(value) if value else None
+    return _absolute(value) if value else Path.home() / ".roboscope"
+
+
+def benchmarks_dir() -> Path:
+    return roboscope_home() / "benchmarks"
 
 
 def registry_path() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME", "").strip() or str(Path.home() / ".config")
-    return Path(base) / "roboscope-kit" / "runtimes.json"
+    return roboscope_home() / "runtimes.json"
 
 
 def registered_runtimes() -> dict[str, str]:
@@ -131,7 +161,7 @@ def register_runtime(benchmark: BenchmarkName, install_dir: Path) -> Path:
 
 
 def manifest_in(location: Path) -> Path:
-    """The manifest a ``--benchmark-manifest`` value or runtime directory names."""
+    """The manifest a ``--runtime`` value names: the file itself, or the one in that directory."""
 
     path = _absolute(location)
     if path.is_dir():
@@ -142,24 +172,23 @@ def manifest_in(location: Path) -> Path:
 
 
 def resolve_manifest(benchmark: BenchmarkName, given: Path | None) -> Path:
-    """An explicit manifest or runtime directory, else the registered runtime, else ``$ROBOSCOPE_HOME``."""
+    """An explicit manifest or runtime directory, else the registered runtime, else the default home."""
 
     if given is not None:
         return manifest_in(given)
     registered = registered_runtimes().get(benchmark.value)
     if registered is not None and (benchmark not in BUILTIN_BENCHMARKS or Path(registered).is_dir()):
         return manifest_in(Path(registered))
-    home = roboscope_home()
-    if home is not None and (home / benchmark.value / MANIFEST_NAME).is_file():
-        return home / benchmark.value / MANIFEST_NAME
+    default = benchmarks_dir() / benchmark.value / MANIFEST_NAME
+    if default.is_file():
+        return default
     if benchmark in BUILTIN_BENCHMARKS:
         directory = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
         if directory is not None:
             return directory / MANIFEST_NAME
     raise UsageError(
-        f"no {benchmark.value} runtime is registered; build one with "
-        f"`{PROG} build {benchmark.value} <install-dir>` or give its runtime directory or "
-        "benchmark-manifest.json"
+        f"no {benchmark.value} runtime is registered; build one with `{PROG} build {benchmark.value}` or "
+        "give its runtime directory or benchmark-manifest.json"
     )
 
 
@@ -174,9 +203,9 @@ def manifest_defaults(manifest: Path) -> dict[str, Any]:
 
 
 def default_output_dir(benchmark: BenchmarkName, label: str, now: datetime, root: Path) -> Path:
-    """A new directory under ``root``: ``<benchmark>-<label>-<YYYYmmdd-HHMMSS>[-<n>]``."""
+    """A new directory under ``root``: ``<benchmark>[-<label>]-<YYYYmmdd-HHMMSS>[-<n>]``."""
 
-    stem = f"{benchmark.value}-{label}-{now.strftime('%Y%m%d-%H%M%S')}"
+    stem = "-".join(item for item in (benchmark.value, label, now.strftime("%Y%m%d-%H%M%S")) if item)
     candidate = root / stem
     index = 1
     while candidate.exists():
@@ -238,32 +267,41 @@ def validate_suite(benchmark: BenchmarkName, suite: str) -> None:
 # Policy
 
 
-def python_imports_kit(python: str) -> bool:
-    if _absolute(python) == _absolute(sys.executable):
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def python_imports_kit(python: str, assignments: Sequence[str] = ()) -> bool:
+    if _absolute(python) == _absolute(sys.executable) and not assignments:
         return True
+    env = {**os.environ, **dict(item.split("=", 1) for item in assignments)}
     try:
         result = subprocess.run(
-            [python, "-c", "import roboscope_kit"], capture_output=True, timeout=120, check=False,
+            [python, "-c", "import roboscope_kit"], capture_output=True, timeout=120, check=False, env=env,
         )
     except OSError as exc:
-        raise UsageError(f"cannot run --policy-python {python}: {exc}") from exc
+        raise UsageError(f"cannot run the Policy's Python {python}: {exc}") from exc
     return result.returncode == 0
 
 
 def policy_configs_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME", "").strip() or str(Path.home() / ".cache")
-    return Path(base) / "roboscope-kit" / "policy-configs"
+    return roboscope_home() / "cache" / "policy-configs"
 
 
-def policy_config_text(command: Sequence[str], cwd: Path) -> str:
-    """The canonical JSON of a Policy process contract: equal contracts give equal text."""
+def policy_config_text(
+    command: Sequence[str], cwd: Path, benchmark_config: dict[str, Any] | None = None,
+) -> str:
+    """The canonical JSON the runtime takes the Policy as: equal Policies give equal text."""
 
-    value = {"schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd)}
+    value: dict[str, Any] = {
+        "schema_version": POLICY_CONFIG_SCHEMA_VERSION, "command": list(command), "cwd": str(cwd),
+    }
+    if benchmark_config:
+        value["benchmark_config"] = benchmark_config
     return json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n"
 
 
 def write_policy_config(text: str) -> Path:
-    """Store a generated contract outside every output directory, named by its SHA-256."""
+    """Store the runtime's Policy file outside every output directory, named by its SHA-256."""
 
     directory = policy_configs_dir()
     path = directory / f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}.json"
@@ -275,51 +313,146 @@ def write_policy_config(text: str) -> Path:
     return path
 
 
+def split_policy(text: str) -> tuple[list[str], list[str]]:
+    """``--policy`` as environment assignments and the command they precede.
+
+    ``text`` is a Policy script or the command that starts the Policy, as typed in a terminal: optional
+    ``NAME=VALUE`` assignments, then a program and its arguments. A ``.py`` script in the program's place runs
+    with the Python that runs ``roboscope``.
+    """
+
+    if os.path.isfile(os.path.expanduser(text)):
+        assignments, command = [], [text]
+    else:
+        try:
+            words = shlex.split(text)
+        except ValueError as exc:
+            raise UsageError(f"--policy is not a command: {exc}") from exc
+        if words and Path(words[0]).name == "env" and not "".join(words[1:2]).startswith("-"):
+            words = words[1:]
+        count = 0
+        while count < len(words) and _ASSIGNMENT.match(words[count]):
+            count += 1
+        assignments, command = words[:count], words[count:]
+    if not command:
+        raise UsageError("--policy names no Policy; give a script or the command that starts it")
+    program = os.path.expanduser(command[0])
+    if Path(program).suffix.lower() == ".json":
+        raise UsageError(f"--policy takes a Policy script or the command that starts it, not {program}")
+    if Path(program).suffix == ".py":
+        command = [sys.executable, program, *command[1:]]
+    elif (found := shutil.which(program)) is None:
+        raise UsageError(f"--policy: {program} was not found or is not executable")
+    else:
+        command = [found, *command[1:]]
+    index = _script_index(command)
+    if index is not None and command[index].endswith(".py"):
+        script = _absolute(command[index])
+        if not script.is_file():
+            where = "" if command[index].startswith(("/", "~")) else f" in {Path.cwd()}"
+            raise UsageError(f"--policy: {command[index]} was not found{where}")
+        command[index] = str(script)
+    return assignments, [str(_absolute(command[0])), *command[1:]]
+
+
+def _is_python(program: str) -> bool:
+    return Path(program).name.startswith("python")
+
+
+def _script_index(command: Sequence[str]) -> int | None:
+    """Where a Python command names its script; None for a module (``-m``), code (``-c``) or no Python."""
+
+    index = 1
+    while _is_python(command[0]) and index < len(command):
+        word = command[index]
+        if word == "--":
+            return index + 1 if index + 1 < len(command) else None
+        if not word.startswith("-"):
+            return index
+        if word == "-":
+            return None
+        index += 1
+        if word.startswith("--"):
+            index += word == "--check-hash-based-pycs"
+            continue
+        # A letter that takes a value ends the group: its value is the rest of the word, or the next word.
+        letter = re.search("[cmWX]", word)
+        if letter and letter.group() in "cm":
+            return None
+        if letter and letter.end() == len(word):
+            index += 1
+    return None
+
+
+def policy_script(command: Sequence[str]) -> Path | None:
+    """The Policy script a command names: a Python's script, else the program's first ``.py`` file."""
+
+    if _is_python(command[0]):
+        index = _script_index(command)
+        words = [] if index is None else [command[index]]
+    else:
+        words = list(takewhile(lambda word: word not in ("-m", "-c"), command))
+    return next((_absolute(word) for word in words if word.endswith(".py") and os.path.isfile(word)), None)
+
+
+def benchmark_config_beside(command: Sequence[str], benchmark: BenchmarkName) -> dict[str, Any]:
+    """What ``benchmark-config.json`` beside the Policy script declares for this benchmark."""
+
+    script = policy_script(command)
+    folders = [] if script is None else [script.parent, script.resolve().parent]
+    path = next((found for folder in folders if (found := folder / "benchmark-config.json").is_file()), None)
+    if path is None:
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"{path} is not readable JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise UsageError(f"{path} must hold one JSON object per benchmark")
+    readers = sorted(item.value for item in CONFIGURED_BENCHMARKS)
+    if unread := sorted(set(value) - set(readers)):
+        raise UsageError(
+            f"{path} names {', '.join(unread)}, but only {', '.join(readers)} reads settings from it"
+        )
+    config = value.get(benchmark.value)
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        raise UsageError(f"{path}: {benchmark.value} must be a JSON object")
+    print(f"roboscope eval: {benchmark.value} settings from {path}", file=sys.stderr)
+    return {benchmark.value: config}
+
+
 def policy_from_args(
     args: argparse.Namespace,
     benchmark: BenchmarkName,
     *,
-    imports_kit: Callable[[str], bool] = python_imports_kit,
+    imports_kit: Callable[[str, Sequence[str]], bool] = python_imports_kit,
     kit_root: Callable[[], Path] | None = None,
 ) -> Path:
-    """The Policy contract file: ``--policy-config`` itself, or the one ``--policy`` describes."""
+    """The file the runtime takes the Policy from, written from ``--policy``."""
 
-    if args.policy is None:
-        if args.policy_python is not None or args.policy_cwd is not None:
-            raise UsageError("--policy-python and --policy-cwd require --policy")
-        if args.policy_config is None:
-            raise UsageError("give the Policy with --policy FILE or --policy-config JSON")
-        return _absolute(args.policy_config)
-    if benchmark in POLICY_CONFIG_REQUIRED:
-        raise UsageError(
-            f"{benchmark.value} reads benchmark_config from the Policy config, which --policy cannot "
-            "provide; use --policy-config"
-        )
-    if Path(args.policy).suffix.lower() == ".json":
-        raise UsageError(f"--policy takes a Policy script; pass {args.policy} with --policy-config")
-    policy_file = _absolute(args.policy)
-    if not policy_file.is_file():
-        raise UsageError(f"--policy file not found: {policy_file}")
-    python = str(_absolute(args.policy_python or sys.executable))
-    cwd = _absolute(args.policy_cwd) if args.policy_cwd else policy_file.parent
-    command = [python, str(policy_file)]
-    if not imports_kit(python):
+    assignments, command = split_policy(args.policy)
+    benchmark_config = benchmark_config_beside(command, benchmark)
+    if _is_python(command[0]) and not imports_kit(command[0], assignments):
         # The Policy's interpreter lacks the kit: put this installation's kit on its path, the way
         # simulator Workers import it.
         if kit_root is None:
             from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
             kit_root = kit_import_root
-        path = str(kit_root())
-        inherited = os.environ.get("PYTHONPATH")
-        if inherited:
-            path = f"{path}{os.pathsep}{inherited}"
-        command = ["/usr/bin/env", f"PYTHONPATH={path}", *command]
-    path = write_policy_config(policy_config_text(command, cwd))
+        given = [item.split("=", 1)[1] for item in assignments if item.startswith("PYTHONPATH=")]
+        inherited = given[-1] if given else os.environ.get("PYTHONPATH", "")
+        path = os.pathsep.join(item for item in (str(kit_root()), inherited) if item)
+        others = [item for item in assignments if not item.startswith("PYTHONPATH=")]
+        assignments = [f"PYTHONPATH={path}", *others]
+    if assignments:
+        command = ["/usr/bin/env", *assignments, *command]
+    path = write_policy_config(policy_config_text(command, Path.cwd(), benchmark_config))
     try:
         load_policy_runtime_config(path)
     except ValueError as exc:
-        raise UsageError(str(exc)) from exc
+        raise UsageError(f"--policy: {exc}") from exc
     return path
 
 
@@ -328,21 +461,23 @@ def policy_from_args(
 
 
 def eval_runtime_argv(
-    args: argparse.Namespace, benchmark: BenchmarkName, manifest: Path, output_dir: Path, policy_config: Path,
+    args: argparse.Namespace, benchmark: BenchmarkName, suite: str, manifest: Path, output_dir: Path,
+    policy_config: Path,
 ) -> list[str]:
-    """The benchmark runtime's argument list for ``roboscope eval``."""
+    """The benchmark runtime's argument list for one suite of ``roboscope eval``."""
 
     argv = [
         "--benchmark", benchmark.value,
-        "--suite", args.suite,
+        "--suite", suite,
         "--benchmark-manifest", str(manifest),
         "--output-dir", str(output_dir),
     ]
-    if args.checkpoint_source is not None:
-        argv += ["--checkpoint-source", str(_absolute(args.checkpoint_source))]
+    if args.checkpoint is not None:
+        argv += ["--checkpoint-source", str(_absolute(args.checkpoint))]
     argv += ["--policy-config", str(policy_config)]
     for flag, value in (
         ("--episodes", args.episodes),
+        ("--tasks", args.tasks),
         ("--eval-mode", args.eval_mode),
         ("--shard-index", args.shard_index),
         ("--shard-count", args.shard_count),
@@ -371,30 +506,98 @@ class Invocation:
     manifest: Path | None = None
 
 
-def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
+# What `roboscope eval BENCHMARK` runs where that is not every suite of the manifest: libero_90 is LIBERO's
+# training suite, and target50 holds the tasks of RoboCasa365's other three suites.
+DEFAULT_SUITES: dict[BenchmarkName, tuple[str, ...]] = {
+    BenchmarkName.LIBERO: ("libero_spatial", "libero_object", "libero_goal", "libero_10"),
+    BenchmarkName.ROBOCASA365: ("target50",),
+}
+# Benchmarks whose suites need different checkpoints or Policies, so none is a default.
+SUITE_REQUIRED = frozenset({BenchmarkName.CALVIN, BenchmarkName.SIMPLER_ENV, BenchmarkName.MANISKILL})
+
+
+def validate_suites(benchmark: BenchmarkName, suites: Sequence[str]) -> None:
+    """Refuse unknown and repeated suites, naming all of them."""
+
+    problems = []
+    for suite in dict.fromkeys(suites):
+        try:
+            validate_suite(benchmark, suite)
+        except UsageError as exc:
+            problems.append(str(exc))
+        if suites.count(suite) > 1:
+            problems.append(f"suite {suite!r} is given more than once")
+    if not suites and benchmark in SUITE_REQUIRED:
+        problems.append(
+            f"{benchmark.value} has no default suite; give one or more of "
+            + ", ".join(shipped_suites(benchmark))
+        )
+    if problems:
+        raise UsageError("; ".join(problems))
+
+
+def default_suites(benchmark: BenchmarkName, manifest: Path) -> list[str]:
+    suites = DEFAULT_SUITES.get(benchmark)
+    if suites is None:
+        try:
+            value = json.loads(manifest.read_text(encoding="utf-8"))
+            suites = value["supported_suites"][benchmark.value]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise UsageError(f"{manifest} does not list the suites of {benchmark.value}") from exc
+    print(f"{PROG} eval {benchmark.value}: no suite given, running {' '.join(suites)}", file=sys.stderr)
+    return list(suites)
+
+
+@dataclass(frozen=True)
+class EvalPlan:
+    """The suites one ``roboscope eval`` runs, in order, and the directory that holds their results."""
+
+    output_dir: Path
+    runs: dict[str, Invocation]
+
+
+def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPlan:
     benchmark = BenchmarkName(args.benchmark)
-    validate_suite(benchmark, args.suite)
-    if args.checkpoint_source is None and benchmark not in BUILTIN_BENCHMARKS:
-        raise UsageError("give the checkpoint with --checkpoint-source PATH")
+    validate_suites(benchmark, args.suites)
+    if args.checkpoint is None and benchmark not in BUILTIN_BENCHMARKS:
+        raise UsageError("give the checkpoint with --checkpoint PATH")
     policy = policy_from_args(args, benchmark)
-    manifest = resolve_manifest(benchmark, args.benchmark_manifest)
-    if args.checkpoint_source is None:
+    manifest = resolve_manifest(benchmark, args.runtime)
+    if args.checkpoint is None:
         # A built-in benchmark's manifest names the checkpoint that ships beside it.
         shipped = manifest_defaults(manifest).get("default_checkpoint")
         if not shipped:
-            raise UsageError("give the checkpoint with --checkpoint-source PATH")
-        args = argparse.Namespace(**{**vars(args), "checkpoint_source": manifest.parent / str(shipped)})
-    output_dir = (
+            raise UsageError("give the checkpoint with --checkpoint PATH")
+        args = argparse.Namespace(**{**vars(args), "checkpoint": manifest.parent / str(shipped)})
+    suites = args.suites or default_suites(benchmark, manifest)
+    label = suites[0] if len(suites) == 1 else ""
+    if args.quick_test:
+        label = f"{label}-quick" if label else "quick"
+    root = (
         _absolute(args.output_dir) if args.output_dir is not None
-        else default_output_dir(
-            benchmark, args.suite + ("-quick" if args.quick_test else ""),
-            now or datetime.now(), Path.cwd() / "roboscope-runs",
-        )
+        else default_output_dir(benchmark, label, now or datetime.now(), Path.cwd() / "roboscope-runs")
     )
-    return Invocation(eval_runtime_argv(args, benchmark, manifest, output_dir, policy), output_dir, manifest)
+    runs = {}
+    for suite in suites:
+        output_dir = root if len(suites) == 1 else root / suite
+        runs[suite] = Invocation(
+            eval_runtime_argv(args, benchmark, suite, manifest, output_dir, policy), output_dir, manifest
+        )
+    return EvalPlan(root, runs)
 
 
-def eval_summary(benchmark: str, suite: str, output_dir: Path, exit_code: int, wall_s: float) -> dict:
+def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
+    """The plan of a command that runs one suite."""
+
+    (invocation,) = plan_evals(args, now).runs.values()
+    return invocation
+
+
+def eval_summary(
+    benchmark: str, suite: str, output_dir: Path, exit_code: int, wall_s: float, *, reduced: bool = False,
+) -> dict:
+    """One suite's summary; ``reduced``: ``--tasks`` or ``--episodes`` was given."""
+
     summary: dict[str, Any] = {
         "command": "eval",
         "benchmark": benchmark,
@@ -422,6 +625,17 @@ def eval_summary(benchmark: str, suite: str, output_dir: Path, exit_code: int, w
             "evaluation_s": (result.get("phase_timings") or {}).get("evaluation_s"),
             "autotune": result.get("autotune"),
         })
+        selection = result.get("selection") or {}
+        if reduced and selection.get("partial"):
+            summary["selection"] = selection
+            if shard := result.get("shard"):
+                summary["shard"] = {"index": shard["index"], "count": shard["count"]}
+            recovery = result.get("recovery") or {}
+            if recovery.get("oom_events") or recovery.get("worker_failures"):
+                summary["warning"] = (
+                    "Workers failed or ran out of memory, so these results may be unreliable; run again with "
+                    "a smaller --concurrency"
+                )
     return summary
 
 
@@ -432,15 +646,28 @@ def format_eval_summary(summary: dict) -> str:
         rate_text = f" ({rate:.1%})" if isinstance(rate, (int, float)) else ""
         evaluation_s = summary.get("evaluation_s")
         timing = f", evaluation {evaluation_s:.0f} s" if isinstance(evaluation_s, (int, float)) else ""
+        selection = summary.get("selection")
+        shard = summary.get("shard")
+        partial = ""
+        if shard:  # The selection is the whole workload, of which this run evaluated one shard.
+            partial = (
+                f" [shard index {shard['index']} of {shard['count']}, part of {selection['episodes']} "
+                f"selected episodes, {selection['full_episodes']} in full]"
+            )
+        elif selection:
+            partial = f" [partial: {selection['episodes']} of {selection['full_episodes']} episodes]"
+        warning = f"\n{PROG} eval {target}: {summary['warning']}" if "warning" in summary else ""
         return (
             f"{PROG} eval {target}: {summary['successes']}/{summary['episodes']} episodes succeeded"
-            f"{rate_text}{timing}, wall {summary['wall_s']:.0f} s; results in {summary['output_dir']}"
+            f"{rate_text}{partial}{timing}, wall {summary['wall_s']:.0f} s; results in "
+            f"{summary['output_dir']}{warning}"
         )
     # The last line of a recorded error is the exception itself, after any Worker traceback.
     lines = [line.strip() for line in str(summary.get("error") or "").splitlines() if line.strip()]
-    cause = f" ({lines[-1]})" if lines else ""
+    # ``package.module.SomeError: text`` reads better as ``SomeError: text``.
+    cause = f" ({re.sub(r'^(?:[A-Za-z_][A-Za-z0-9_]*[.])+', '', lines[-1])})" if lines else ""
     return (
-        f"{PROG} eval {target}: failed with exit code {summary['exit_code']}{cause}; see "
+        f"{PROG} eval {target}: failed with exit code {summary['exit_code']}{cause}; the traceback is in "
         f"{summary['output_dir']}/errors.jsonl. A run cannot be resumed: run the command again with a new "
         "--output-dir (the default creates one) to start over"
     )
@@ -458,8 +685,19 @@ def run_runtime(invocation: Invocation) -> int:
     except KeyboardInterrupt:
         return 128 + 2
     except Exception:
-        traceback.print_exc()
+        # The runtime records the error with its traceback before it raises; the summary line names the
+        # cause, so the terminal shows the traceback only when no record holds it.
+        if not _traceback_recorded(invocation.output_dir):
+            traceback.print_exc()
         return EXIT_FAILED
+
+
+def _traceback_recorded(output_dir: Path) -> bool:
+    try:
+        lines = (output_dir / "errors.jsonl").read_text(encoding="utf-8").splitlines()
+        return bool(lines) and bool(json.loads(lines[-1]).get("traceback"))
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return False
 
 
 def require_nvidia_driver() -> None:
@@ -470,19 +708,131 @@ def require_nvidia_driver() -> None:
 
 
 def command_eval(args: argparse.Namespace) -> int:
-    invocation = plan_eval(args)
-    if manifest_defaults(invocation.manifest).get("requires_gpu", True):
+    plan = plan_evals(args)
+    if any(manifest_defaults(run.manifest).get("requires_gpu", True) for run in plan.runs.values()):
         require_nvidia_driver()
+    if len(plan.runs) > 1:
+        return run_suites(args, plan)
+    ((suite, invocation),) = plan.runs.items()
+    summary = run_suite(args, suite, invocation)
+    if args.json:
+        print(json.dumps(summary, sort_keys=True))
+    return summary["exit_code"]
+
+
+def run_suite(args: argparse.Namespace, suite: str, invocation: Invocation) -> dict[str, Any]:
+    """Evaluate one suite and print its summary line, unless the command prints JSON."""
+
     started = time.monotonic()
     exit_code = run_runtime(invocation)
     summary = eval_summary(
-        args.benchmark, args.suite, invocation.output_dir, exit_code, time.monotonic() - started,
+        args.benchmark, suite, invocation.output_dir, exit_code, time.monotonic() - started,
+        reduced=args.tasks is not None or args.episodes is not None,
     )
+    if not args.json:
+        print(format_eval_summary(summary), file=sys.stderr if exit_code else sys.stdout, flush=True)
+    return summary
+
+
+def check_suites(plan: EvalPlan) -> list[str]:
+    """Everything that would make the runtime refuse one of the suites, found before any of them runs."""
+
+    from roboscope_kit.runtime.benchmark import cli as runtime_cli
+
+    refused: dict[str, list[str]] = {}
+    for suite, invocation in plan.runs.items():
+        problem = runtime_cli.check_request(invocation.argv)
+        if problem is not None:
+            refused.setdefault(problem, []).append(suite)
+    problems = [f"{', '.join(suites)}: {problem}" for problem, suites in refused.items()]
+    if plan.output_dir.exists() and (not plan.output_dir.is_dir() or any(plan.output_dir.iterdir())):
+        problems.append(f"--output-dir {plan.output_dir} must be new or empty for several suites")
+    return problems
+
+
+def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
+    """Check every suite, then evaluate them in order; one that fails does not stop the next."""
+
+    from roboscope_kit.runtime.benchmark import cli as runtime_cli
+
+    started = time.monotonic()
+    problems = check_suites(plan)
+    if problems:
+        for problem in problems:
+            print(f"{PROG} eval {args.benchmark}: {problem}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({
+                "command": "eval", "benchmark": args.benchmark, "exit_code": EXIT_FAILED,
+                "error": "\n".join(problems),
+            }, sort_keys=True))
+        return EXIT_FAILED
+    summaries: list[dict[str, Any]] = []
+    begun: list[str] = []
+    exit_code = EXIT_OK
+    try:
+        # The runtime handles signals only while a suite runs; this also covers the time between suites.
+        with runtime_cli.exit_on_termination():
+            for suite, invocation in plan.runs.items():
+                begun.append(suite)
+                summary = run_suite(args, suite, invocation)
+                summaries.append(summary)
+                if summary["exit_code"] > 128:
+                    exit_code = summary["exit_code"]
+                    break
+    except SystemExit as exc:
+        exit_code = exc.code if isinstance(exc.code, int) else EXIT_FAILED
+    except KeyboardInterrupt:
+        exit_code = 128 + 2
+    failed = [summary["suite"] for summary in summaries if summary["exit_code"] != EXIT_OK]
+    total = {
+        "command": "eval",
+        "benchmark": args.benchmark,
+        "exit_code": exit_code or (EXIT_FAILED if failed else EXIT_OK),
+        "output_dir": str(plan.output_dir),
+        "wall_s": round(time.monotonic() - started, 1),
+        "suites": summaries,
+        "failed": failed,
+        "not_run": list(plan.runs)[len(begun):],
+        **total_counts(summaries),
+    }
+    if partial := [summary["suite"] for summary in summaries if "selection" in summary]:
+        total["partial"] = partial
     if args.json:
-        print(json.dumps(summary, sort_keys=True))
+        print(json.dumps(total, sort_keys=True))
     else:
-        print(format_eval_summary(summary), file=sys.stderr if exit_code else sys.stdout)
-    return exit_code
+        print(format_total(total, len(plan.runs)), file=sys.stderr if total["exit_code"] else sys.stdout)
+    return total["exit_code"]
+
+
+def total_counts(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Episodes and successes over the finished suites; a rate only where every episode has a success."""
+
+    finished = [item for item in summaries if item["exit_code"] == EXIT_OK and item.get("episodes")]
+    episodes = sum(item["episodes"] for item in finished)
+    successes = sum(item["successes"] or 0 for item in finished)
+    scored = episodes and all(item.get("success_rate") is not None for item in finished)
+    return {
+        "episodes": episodes,
+        "successes": successes,
+        "success_rate": successes / episodes if scored else None,
+    }
+
+
+def format_total(total: dict[str, Any], count: int) -> str:
+    done = len(total["suites"]) - len(total["failed"])
+    rate = total["success_rate"]
+    kind = "shards of partial runs" if any("shard" in item for item in total["suites"]) else "partial"
+    text = (
+        f"{PROG} eval {total['benchmark']}: {done} of {count} suites finished, "
+        f"{total['successes']}/{total['episodes']} episodes succeeded"
+        + (f" ({rate:.1%})" if rate is not None else "")
+        + (f" [{kind}: {', '.join(total['partial'])}]" if "partial" in total else "")
+        + f", wall {total['wall_s']:.0f} s; results in {total['output_dir']}"
+    )
+    for name, suites in (("failed", total["failed"]), ("not run", total["not_run"])):
+        if suites:
+            text += f"; {name}: {', '.join(suites)}"
+    return text
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -494,7 +844,7 @@ def plan_merge(args: argparse.Namespace, now: datetime | None = None) -> Invocat
 
     benchmark = BenchmarkName(args.benchmark)
     validate_suite(benchmark, args.suite)
-    manifest = resolve_manifest(benchmark, args.benchmark_manifest)
+    manifest = resolve_manifest(benchmark, args.runtime)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
@@ -504,6 +854,8 @@ def plan_merge(args: argparse.Namespace, now: datetime | None = None) -> Invocat
     argv = ["--benchmark", benchmark.value, "--suite", args.suite]
     if args.episodes is not None:
         argv += ["--episodes", str(args.episodes)]
+    if args.tasks is not None:
+        argv += ["--tasks", args.tasks]
     argv += ["--benchmark-manifest", str(manifest)]
     for shard_dir in args.shard_dir:
         argv += ["--shard-dir", str(_absolute(shard_dir))]
@@ -537,17 +889,23 @@ def plan_check(args: argparse.Namespace, now: datetime | None = None) -> Invocat
         "--benchmark", benchmark.value, "--self-test",
         "--benchmark-manifest", str(manifest), "--output-dir", str(output_dir),
     ]
-    return Invocation(argv, output_dir)
+    return Invocation(argv, output_dir, manifest)
 
 
 def command_check(args: argparse.Namespace) -> int:
     invocation = plan_check(args)
+    # The runtime is often found through the registry, so say which one was checked.
+    runtime = invocation.manifest.parent
     exit_code = run_runtime(invocation)
     if exit_code == EXIT_OK:
-        print(f"{PROG} check {args.benchmark}: passed; report in {invocation.output_dir / 'self-test.json'}")
+        print(
+            f"{PROG} check {args.benchmark}: runtime {runtime} passed; report in "
+            f"{invocation.output_dir / 'self-test.json'}"
+        )
     else:
         print(
-            f"{PROG} check {args.benchmark}: failed with exit code {exit_code}; see {invocation.output_dir}",
+            f"{PROG} check {args.benchmark}: runtime {runtime} failed with exit code {exit_code}; the "
+            f"traceback is in {invocation.output_dir / 'errors.jsonl'}",
             file=sys.stderr,
         )
     return exit_code
@@ -558,15 +916,7 @@ def command_check(args: argparse.Namespace) -> int:
 
 
 def install_dir_for(benchmark: BenchmarkName, given: Path | None) -> Path:
-    if given is not None:
-        return _absolute(given)
-    home = roboscope_home()
-    if home is None:
-        raise UsageError(
-            f"give the install directory (`{PROG} build {benchmark.value} <install-dir>`) or set "
-            "ROBOSCOPE_HOME; runtimes take several GB to tens of GB and cannot be moved after the build"
-        )
-    return home / benchmark.value
+    return _absolute(given) if given is not None else benchmarks_dir() / benchmark.value
 
 
 def unsupported_build_message(benchmark: BenchmarkName, install_dir: str) -> str:
@@ -578,7 +928,18 @@ def unsupported_build_message(benchmark: BenchmarkName, install_dir: str) -> str
     )
 
 
-def check_disk(install_dir: Path, required_gb: int) -> None:
+def relocate_hint(benchmark: BenchmarkName, install_dir: Path) -> str:
+    """How to continue a build on another disk without downloading again what ``install_dir`` holds."""
+
+    return (
+        "To continue on a larger disk, move the directory there and link it back, then run the build again:\n"
+        f"  mv {install_dir} <dir-on-larger-disk>\n"
+        f"  ln -s <dir-on-larger-disk> {install_dir}\n"
+        f"  {PROG} build {benchmark.value} {install_dir}"
+    )
+
+
+def check_disk(benchmark: BenchmarkName, install_dir: Path, required_gb: int) -> None:
     """Refuse a first build where the install directory's file system lacks ``required_gb`` free."""
 
     if (install_dir / MANIFEST_NAME).is_file():
@@ -590,7 +951,9 @@ def check_disk(install_dir: Path, required_gb: int) -> None:
     if free < required_gb * 10**9:
         raise UsageError(
             f"{probe} has {free / 10**9:.1f} GB free; building this runtime needs about {required_gb} GB. "
-            "Choose an install directory on a larger disk"
+            f"Nothing was downloaded. Build on a larger disk with `{PROG} build {benchmark.value} <dir>`, or "
+            "set ROBOSCOPE_HOME to a directory there to build every runtime under it"
+            + (f".\n{relocate_hint(benchmark, install_dir)}" if install_dir.exists() else "")
         )
 
 
@@ -602,11 +965,6 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     the package's own copy.
     """
 
-    if given is None and roboscope_home() is None:
-        raise UsageError(
-            f"give the install directory (`{PROG} build {benchmark.value} <install-dir>`) or set "
-            "ROBOSCOPE_HOME"
-        )
     install_dir = install_dir_for(benchmark, given)
     source = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
     if source is None:
@@ -629,6 +987,20 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     return EXIT_OK
 
 
+def registered_runtime_environment() -> dict[str, str]:
+    """``ROBOSCOPE_RUNTIME_<BENCHMARK>`` for each registered runtime that is still there.
+
+    A build script reads these to take what another benchmark's runtime already holds, as RoboInF takes the
+    RoboTwin assets, instead of downloading it again.
+    """
+
+    return {
+        f"ROBOSCOPE_RUNTIME_{name.upper()}": directory
+        for name, directory in registered_runtimes().items()
+        if (Path(directory) / MANIFEST_NAME).is_file()
+    }
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
@@ -638,13 +1010,18 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
         raise UsageError(unsupported_build_message(benchmark, given))
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
-    check_disk(install_dir, BUILDABLE_BENCHMARKS[benchmark])
-    env = {**os.environ, "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable))}
+    check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
+    env = {
+        **registered_runtime_environment(), **os.environ,
+        "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
+    }
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
     result = run(["bash", str(script), str(install_dir)], env=env, check=False)
     if result.returncode != 0:
         print(
-            f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}",
+            f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}. Run the same "
+            f"command again to continue: {install_dir} keeps the finished steps and downloads."
+            + (f"\n{relocate_hint(benchmark, install_dir)}" if install_dir.exists() else ""),
             file=sys.stderr,
         )
         return EXIT_FAILED
@@ -673,40 +1050,44 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     evaluate = commands.add_parser(
-        "eval", help="evaluate a Policy on a benchmark suite",
-        description="Evaluate a Policy on one benchmark suite. The runtime starts the Policy, drives the "
-        "simulators, tunes concurrency and scores the results under --output-dir.",
+        "eval", help="evaluate a Policy on a benchmark's suites",
+        description="Evaluate a Policy on one or more suites of a benchmark, one after another. For each, "
+        "the runtime starts the Policy, drives the simulators, tunes concurrency and scores the results.",
     )
     _benchmark_argument(evaluate, "benchmark to evaluate")
-    evaluate.add_argument("suite", metavar="SUITE", help="benchmark suite to evaluate")
-    policy = evaluate.add_mutually_exclusive_group()
-    policy.add_argument(
-        "--policy-config", type=Path, metavar="JSON",
-        help="Policy process contract (roboscope-policy.json)",
-    )
-    policy.add_argument(
-        "--policy", type=Path, metavar="FILE",
-        help="Policy script to start with --policy-python (default: this Python) in --policy-cwd "
-        "(default: the script's directory); not for metaworld",
-    )
-    evaluate.add_argument("--policy-python", type=Path, metavar="PYTHON", help="interpreter for --policy")
-    evaluate.add_argument("--policy-cwd", type=Path, metavar="DIR", help="working directory for --policy")
     evaluate.add_argument(
-        "--checkpoint-source", type=Path, metavar="PATH",
+        "suites", nargs="*", metavar="SUITE",
+        help="suites to evaluate (default: the benchmark's suites; "
+        f"{', '.join(sorted(SUITE_REQUIRED))} have no default)",
+    )
+    evaluate.add_argument(
+        "--policy", required=True, metavar="COMMAND",
+        help="Policy script, run with this Python; or the quoted command that starts the Policy, as typed in "
+        "a terminal: 'NAME=VALUE /path/to/python policy.py --option'. It starts in the current directory",
+    )
+    evaluate.add_argument(
+        "--checkpoint", type=Path, metavar="PATH",
         help="local checkpoint file or directory, passed to Policy.load(); required, except that toy "
         "defaults to the reference controller it ships",
     )
     evaluate.add_argument(
-        "--benchmark-manifest", type=Path, metavar="PATH",
-        help="benchmark-manifest.json or the runtime directory holding it "
-        "(default: the runtime `roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
+        "--runtime", type=Path, metavar="DIR",
+        help="the benchmark's runtime directory, or its benchmark-manifest.json "
+        "(default: the runtime `roboscope build` registered, then $ROBOSCOPE_HOME/benchmarks/<benchmark>)",
     )
     evaluate.add_argument(
         "--output-dir", type=Path, metavar="DIR",
-        help="new or empty run directory (default: ./roboscope-runs/<benchmark>-<suite>-<time>)",
+        help="new or empty run directory (default: ./roboscope-runs/<benchmark>-<suite>-<time>); "
+        "with several suites, each has its own directory <suite> in it",
     )
     evaluate.add_argument(
-        "--episodes", type=int, metavar="N", help="positive episode count overriding the manifest default",
+        "--tasks", metavar="TASK[,TASK...]",
+        help="evaluate only these tasks of every suite (default: all); LIBERO benchmarks take task ids",
+    )
+    evaluate.add_argument(
+        "--episodes", type=int, metavar="N",
+        help="evaluate the first N episodes of every task (CALVIN: the first N sequences; SimplerEnv: of "
+        "every variant; default: all)",
     )
     evaluate.add_argument(
         "--quick-test", action="store_true",
@@ -756,7 +1137,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "runtime", type=Path, nargs="?", metavar="RUNTIME",
         help="runtime directory or its benchmark-manifest.json (default: the registered runtime, then "
-        "$ROBOSCOPE_HOME/<benchmark>)",
+        "$ROBOSCOPE_HOME/benchmarks/<benchmark>)",
     )
     check.add_argument(
         "--output-dir", type=Path, metavar="DIR",
@@ -773,7 +1154,8 @@ def build_parser() -> argparse.ArgumentParser:
     _benchmark_argument(build, "benchmark to build")
     build.add_argument(
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
-        help="directory to build into (default: $ROBOSCOPE_HOME/<benchmark>; one of the two is required)",
+        help="directory to build into (default: $ROBOSCOPE_HOME/benchmarks/<benchmark>, with ROBOSCOPE_HOME "
+        "defaulting to ~/.roboscope)",
     )
     build.set_defaults(handler=command_build)
 
@@ -789,9 +1171,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="output directory of one shard run; repeat for every shard",
     )
     merge.add_argument(
-        "--benchmark-manifest", type=Path, metavar="PATH",
-        help="benchmark-manifest.json the shards used, or its runtime directory (default: the runtime "
-        "`roboscope build` registered, then $ROBOSCOPE_HOME/<benchmark>)",
+        "--runtime", type=Path, metavar="DIR",
+        help="runtime directory the shards used, or its benchmark-manifest.json (default: the runtime "
+        "`roboscope build` registered, then $ROBOSCOPE_HOME/benchmarks/<benchmark>)",
     )
     merge.add_argument(
         "--output-dir", type=Path, metavar="DIR",
@@ -800,6 +1182,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     merge.add_argument(
         "--episodes", type=int, metavar="N", help="episode count the shard runs used, if not the default",
+    )
+    merge.add_argument(
+        "--tasks", metavar="TASK[,TASK...]", help="tasks the shard runs selected, if not all",
     )
     merge.set_defaults(handler=command_merge)
     return parser
@@ -812,9 +1197,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(arguments)
     except _ParseError as exc:
+        hints = [
+            f"{option} was removed: {replacement}" for option, replacement in REMOVED_OPTIONS.items()
+            if command in ("eval", "merge")
+            and any(item == option or item.startswith(f"{option}=") for item in arguments)
+        ]
+        message = "; ".join([str(exc), *hints])
         exc.parser.print_usage(sys.stderr)
-        print(f"{exc.parser.prog}: error: {exc}", file=sys.stderr)
-        return _usage_failure(command, str(exc), as_json)
+        print(f"{exc.parser.prog}: error: {message}", file=sys.stderr)
+        return _usage_failure(command, message, as_json)
     try:
         return args.handler(args)
     except UsageError as exc:

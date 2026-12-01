@@ -5,6 +5,7 @@ import pytest
 from benchmarks.roboinf.compare_clear import compare
 
 from roboscope_kit import PolicyCapabilities, get_benchmark_spec, negotiate_policy_action_contract
+from roboscope_kit.runtime.benchmark.adapters import WorkerContext
 from roboscope_kit.runtime.benchmarks.roboinf.factory import Adapter, Factory
 
 
@@ -44,6 +45,25 @@ def test_simulator_exit_status_does_not_mask_policy_errors():
         raise ValueError("Policy failed")
     with pytest.raises(RuntimeError, match="Simulator exited with status 1"), simulator(command):
         pass
+
+
+@pytest.mark.parametrize(("policy_name", "method"), [("gr00t", "gr00t"), (None, "policy")])
+def test_worker_uses_policy_name_and_caps_cpu_threads(tmp_path, policy_name, method):
+    from types import SimpleNamespace
+
+    caps = PolicyCapabilities(("roboinf",), (), policy_name=policy_name)
+    assert PolicyCapabilities.from_dict(caps.to_dict()).policy_name == policy_name
+    contract = negotiate_policy_action_contract(get_benchmark_spec("roboinf", "test"), caps)
+    worker = WorkerContext(
+        worker_id=0, gpu_slot=0, gpu_device="2", replica_id=0, replica_port=0,
+        replica_socket=tmp_path / "policy.sock", queue_dir=tmp_path, state_dir=tmp_path,
+        output_dir=tmp_path, execution_contract=contract,
+    )
+    adapter = Adapter(SimpleNamespace(runtime_path=lambda name: tmp_path / name), [], "test")
+    spec = adapter.worker_process(worker)
+    assert spec.command[spec.command.index("--method") + 1] == method
+    for variable in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        assert spec.env[variable] == "1"
 
 
 @pytest.mark.parametrize("domain", ["test", "test_random"])
@@ -193,3 +213,64 @@ def test_schedule_selected_cases_by_descending_budget_with_stable_ties():
     items = Adapter(manifest, rows, "test").work_items()
     assert [item.ordinal for item in items] == list(range(4))
     assert [item.item_id for item in items] == ["2", "1", "3", "0"]
+
+
+def test_manifest_autotune_defaults_and_probe_sizing(monkeypatch):
+    from types import SimpleNamespace
+
+    import roboscope_kit.runtime.benchmarks.roboinf.factory as roboinf_factory
+    from roboscope_kit.runtime.benchmark.autotune import resolve_limits
+    from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+
+    manifest_path = Path(__file__).resolve().parents[3] / "benchmarks/roboinf/benchmark-manifest.json"
+    manifest = load_benchmark_manifest(manifest_path)
+    limits = resolve_limits(manifest.defaults)
+    assert limits.candidate_timeout_s == 1800.0
+    assert limits.total_budget_s == 1800.0
+    assert limits.replica_memory_backoff is True
+
+    fake_rows = [{"case_id": str(i), "task": "place_bottle"} for i in range(10)]
+    monkeypatch.setattr(roboinf_factory, "cases", lambda _manifest: fake_rows)
+    request = SimpleNamespace(suite="test")
+    factory = Factory()
+
+    assert len(factory.create_probe(request, manifest, concurrency=1).rows) == 3
+    assert len(factory.create_probe(request, manifest, concurrency=2).rows) == 6
+    assert len(factory.create_probe(request, manifest, concurrency=4).rows) == 10
+
+    elapsed_manifest = SimpleNamespace(
+        defaults={**manifest.defaults, "autotune_throughput_estimator": "elapsed"}
+    )
+    assert len(factory.create_probe(request, elapsed_manifest, concurrency=4).rows) == 4
+
+
+def test_simulator_oom_stderr_is_classified_as_worker_oom(tmp_path):
+    import sys
+
+    from roboscope_kit.runtime.benchmark import ProcessSpec
+    from roboscope_kit.runtime.benchmark.processes import ProcessFailureKind, start_process
+
+    fake_sim = tmp_path / "oom_sim.py"
+    fake_sim.write_text(
+        "import sys\n"
+        "sys.stderr.write('RuntimeError: cannot create buffer\\n')\n"
+        "sys.stderr.flush()\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    worker_script = (
+        "import sys\n"
+        "from roboscope_kit.runtime.benchmarks.roboinf.rollout import simulator\n"
+        f"with simulator((sys.executable, {str(fake_sim)!r})) as ch:\n"
+        "    ch.recv_bytes()\n"
+    )
+    spec = ProcessSpec(
+        command=(sys.executable, "-c", worker_script),
+        env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+    )
+    managed = start_process(spec, tmp_path / "worker.log", ready_timeout_s=5.0, wait_until_ready=False)
+    try:
+        assert managed.process.wait(timeout=15) != 0
+        assert managed.failure_kind() == ProcessFailureKind.OOM
+    finally:
+        managed.stop()

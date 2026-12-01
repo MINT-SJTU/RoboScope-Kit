@@ -10,7 +10,7 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval metaworld <suite> --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval metaworld <suite> --runtime <install-dir> ...
 #
 # The build verifies the frozen MT50(seed=42) train-task digest against the
 # constant the kit's MetaWorld adapter asserts, so an environment whose task
@@ -55,7 +55,7 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 UV_BIN="$(command -v uv)"
 if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the MetaWorld runtime" >&2
+  echo "uv 0.11.14 is required to build the MetaWorld runtime, found $("${UV_BIN}" --version); install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2
   exit 3
 fi
 FROZEN_DIGEST="$(

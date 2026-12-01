@@ -141,4 +141,6 @@ manifest["runtime"] = {
 }
 (root / "benchmark-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 PY
+rm -rf "$INSTALL_DIR/self-test"
+"${KIT_PYTHON:-$ENV_PYTHON}" -m roboscope_kit check evo_dexbench "$INSTALL_DIR" --output-dir "$INSTALL_DIR/self-test"
 echo "Evo-DexBench runtime ready: $INSTALL_DIR/benchmark-manifest.json"

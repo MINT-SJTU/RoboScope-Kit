@@ -60,16 +60,10 @@ dependencies; no upstream training packages or separate environment are needed.
 
 ```bash
 PYTHON=/path/to/maniskill-runtime/env/bin/python
-"$PYTHON" examples/maniskill/download_newt.py /autodl-fs/models/maniskill-newt
-cat > /workspace/newt-policy.json <<EOF
-{
-  "schema_version": 1,
-  "command": ["$PYTHON", "/path/to/RoboScope-Kit/examples/maniskill/newt_policy.py"],
-  "cwd": "/path/to/RoboScope-Kit"
-}
-EOF
+"$PYTHON" examples/maniskill/download_newt.py ./models/maniskill-newt
 ```
 
+Evaluate with `--policy "$PYTHON examples/maniskill/newt_policy.py"`.
 Pass the generated `models.json` bundle as the checkpoint path and select a
 matching numeric state profile. Each model is approximately 72.3 MB; the eight
 pinned files total 578,212,440 bytes. The downloader verifies cached files

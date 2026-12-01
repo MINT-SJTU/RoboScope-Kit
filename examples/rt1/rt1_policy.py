@@ -25,8 +25,8 @@ The returned action is the 7-value vector SimplerEnv's evaluator passes to ``env
 (``world_vector``, ``rot_axangle``, ``gripper``) plus ``terminate_episode[0]``, as float64.
 
 Run it with the SimplerEnv runtime's own Python, which has the pinned TensorFlow,
-TF-Agents, and SimplerEnv, and put the kit source on ``PYTHONPATH`` (see
-``roboscope-policy.json``). ``ROBOSCOPE_RT1_TF_MEMORY_MB`` caps TensorFlow's GPU memory
+TF-Agents, and SimplerEnv; ``roboscope eval`` puts the kit on its ``PYTHONPATH``.
+``ROBOSCOPE_RT1_TF_MEMORY_MB`` caps TensorFlow's GPU memory
 the way ``main_inference.py --tf-memory-limit`` does (default 3072, upstream's default).
 """
 

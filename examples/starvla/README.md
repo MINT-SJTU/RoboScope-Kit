@@ -50,31 +50,31 @@ below are placeholders.
 
    ```bash
    /path/to/envs/starVLA/bin/python /path/to/RoboScope-Kit/examples/starvla/prepare_snapshot.py \
-     libero /models/starvla-libero
+     libero ./models/starvla-libero
    ```
 
-4. Edit the Policy process contract: [`libero/roboscope-policy.json`](libero/roboscope-policy.json) for the
-   LIBERO demo, [`simpler_env/roboscope-policy.json`](simpler_env/roboscope-policy.json) for the SimplerEnv
-   demo, and [`roboscope-policy.json`](roboscope-policy.json) for every other demo. Replace the `/path/to/...`
-   placeholders: `command[0]` is the absolute path of the `starVLA` environment's Python, `command[1]` the
-   absolute path of the Policy file in this directory, and `cwd` the StarVLA checkout. The runtime checks that
-   `command[0]` is an executable file and `cwd` an existing directory before every run.
-5. Evaluate with the benchmark CLI, from any Python environment that has `roboscope-kit` installed. The run
-   snapshot is the checkpoint source:
+4. Evaluate with the benchmark CLI, with the `starVLA` environment active and from the StarVLA checkout: the
+   Policy runs with the environment's Python, starts in the current directory and imports StarVLA from there.
+   `--policy` is `starvla_libero_policy.py` for the LIBERO demo, `starvla_simpler_policy.py` for the SimplerEnv
+   demo, and `starvla_policy.py` for every other demo. The run snapshot is the checkpoint source:
 
    ```bash
+   cd /path/to/starVLA
    roboscope eval libero libero_10 \
-       --checkpoint-source /models/starvla-libero \
-       --benchmark-manifest /path/to/libero-install/benchmark-manifest.json \
-       --policy-config /path/to/RoboScope-Kit/examples/starvla/libero/roboscope-policy.json \
-       --output-dir /runs/starvla/libero_10
+       --checkpoint "$OLDPWD/models/starvla-libero" \
+       --runtime /path/to/libero-install \
+       --policy /path/to/RoboScope-Kit/examples/starvla/starvla_libero_policy.py \
+       --output-dir "$OLDPWD/runs/starvla/libero_10"
+   cd -
    ```
 
+   To run `roboscope` from another environment, name the Policy's Python:
+   `--policy "/path/to/envs/starVLA/bin/python .../starvla_libero_policy.py"`.
    Add `--quick-test` for a short smoke run, or `--concurrency K --replicas G` to evaluate at a fixed K/g
    instead of letting Autotune choose. Results, progress, and logs are written under `--output-dir`.
 
 The Policy files import each other, so keep them together in this directory. They import StarVLA from the
-Policy's working directory (the contract's `cwd`); set `STARVLA_ROOT` to use another checkout. The Policy
+Policy's working directory; set `STARVLA_ROOT` to use another checkout. The Policy
 loads offline and stops if the snapshot lacks its base-model metadata; for a snapshot you exported yourself,
 fetch it with `python starvla_base_assets.py <run-snapshot>`.
 
@@ -89,11 +89,8 @@ fetch it with `python starvla_base_assets.py <run-snapshot>`.
 | `starvla_base_assets.py` | Fetches the Qwen base-model metadata the framework needs to build, from Hugging Face |
 | `prepare_snapshot.py` | Builds a demo's run snapshot from its `demo.yaml` |
 | `export_starvla_eval_run.py` | Exports your own training run as a self-contained snapshot with relative resource paths |
-| `roboscope-policy.json` | Policy process contract, passed to the runtime with `--policy-config` |
-| `libero/roboscope-policy.json` | Policy process contract of the LIBERO demo |
-| `simpler_env/roboscope-policy.json` | Policy process contract of the SimplerEnv demo |
+| `benchmark-config.json` | The MetaWorld camera the checkpoint was trained on; `roboscope eval` reads it by itself |
 | `simpler_env/run_native.sh` | Runs StarVLA's own SimplerEnv evaluator on the episodes and step limits of `widowx_visual_matching` |
-
 
 ## Behavior
 
@@ -270,19 +267,21 @@ They come from StarVLA's `star_bridge.sh`, which stops every task at 120 steps (
 from the StarVLA client of that time (`e872a857`), which clips the normalized actions to [-1, 1]; `fcb0075` does
 not.
 
-To reproduce, evaluate the demo's run snapshot with the benchmark CLI and run StarVLA's evaluator on the
-checkpoint as downloaded from Hugging Face (the same file):
+To reproduce, evaluate the demo's run snapshot from the StarVLA checkout with the benchmark CLI and run StarVLA's
+evaluator on the checkpoint as downloaded from Hugging Face (the same file):
 
 ```bash
+cd /path/to/starVLA
 roboscope eval simpler_env widowx_visual_matching --concurrency 2 --replicas 1 \
-    --checkpoint-source /models/starvla-simpler \
-    --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
-    --policy-config /path/to/RoboScope-Kit/examples/starvla/simpler_env/roboscope-policy.json \
-    --output-dir /runs/starvla/widowx-kit
+    --checkpoint "$OLDPWD/models/starvla-simpler" \
+    --runtime "$OLDPWD/runtimes/simpler-env" \
+    --policy /path/to/RoboScope-Kit/examples/starvla/starvla_simpler_policy.py \
+    --output-dir "$OLDPWD/runs/starvla/widowx-kit"
+cd -
 STARVLA_ROOT=/path/to/starVLA STARVLA_PYTHON=/path/to/envs/starVLA/bin/python SIM_PYTHONPATH=/path/to/client-deps \
     bash /path/to/RoboScope-Kit/examples/starvla/simpler_env/run_native.sh \
-    /models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt /sim/simpler-env \
-    /runs/starvla/widowx-native
+    ./models/Qwen3VL-GR00T-Bridge-RT-1/checkpoints/steps_20000_pytorch_model.pt ./runtimes/simpler-env \
+    ./runs/starvla/widowx-native
 ```
 
 `run_native.sh` lists what StarVLA's evaluator needs: the base model's full weights in the StarVLA checkout, and

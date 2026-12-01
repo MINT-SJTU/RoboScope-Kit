@@ -14,6 +14,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import (
     EvoDexBenchBenchmarkAdapter,
@@ -43,15 +44,24 @@ class EvoDexBenchBenchmarkFactory:
         if suite not in SUITES:
             raise ValueError(f"unsupported Evo-DexBench suite {suite!r}; choose from {tuple(SUITES)}")
 
+    def selection(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+    ) -> Selection:
+        self.validate_suite(request.suite)
+        full = dict.fromkeys(SUITES[request.suite], EPISODES_PER_TASK)
+        return select(
+            request,
+            full,
+            default=manifest.defaults.get("episodes"),
+            quick_episodes=NATIVE_ENVS,
+            multiple=NATIVE_ENVS,
+        )
+
     def create(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
     ) -> EvoDexBenchBenchmarkAdapter:
-        self.validate_suite(request.suite)
-        tasks = SUITES[request.suite]
-        if request.quick_test:
-            return self._create(request, manifest, tasks[:1], NATIVE_ENVS)
-        episodes = request.episodes or int(manifest.defaults.get("episodes", EPISODES_PER_TASK))
-        return self._create(request, manifest, tasks, episodes)
+        selected = self.selection(request, manifest)
+        return self._create(request, manifest, selected.tasks, selected.episodes)
 
     def create_probe(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest, concurrency: int,

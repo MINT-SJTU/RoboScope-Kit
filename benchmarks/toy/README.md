@@ -5,13 +5,14 @@ few lines of NumPy inside the package. It runs wherever `roboscope-kit` is insta
 with no GPU, in the three commands every benchmark takes:
 
 ```bash
-roboscope build toy sim/toy
+roboscope build toy ./runtimes/toy
 roboscope check toy
-roboscope eval toy reach --policy sim/toy/reach_policy.py
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
 ```
 
-`build` copies this directory into `sim/toy` and registers it: the manifest, the reference checkpoint, the
-example Policy `reach_policy.py` and this guide. A rebuild keeps a `reach_policy.py` that is already there. `eval` and `check` also run
+`build` copies this directory into `runtimes/toy` and registers it: the manifest, the reference checkpoint, the
+example Policy `reach_policy.py` and this guide. Without a directory, `roboscope build toy` installs into
+`$ROBOSCOPE_HOME/benchmarks/toy`, else `~/.roboscope/benchmarks/toy`. A rebuild keeps a `reach_policy.py` that is already there. `eval` and `check` also run
 without a build, from the package's own copy.
 
 The run takes the same path as every benchmark: the runtime starts the Policy in its own process, Workers
@@ -29,7 +30,8 @@ it has no upstream, and its numbers are not results.
 
 Each task has 10 episodes, seeds 0 to 9; the layout of an episode depends only on its task and seed. An
 episode succeeds when the point is within 0.02 of the target after a step, and ends there or at the step
-limit. `--episodes N` runs the first `N` seeds of every task, and `--quick-test` runs one episode.
+limit. `--episodes N` runs the first `N` seeds of every task, `--tasks` selects tasks, and `--quick-test` runs
+one episode.
 
 ## Observation and action
 
@@ -47,7 +49,7 @@ point 0.05. A Policy may return a chunk of actions when it declares the chunk si
 ## Checkpoint
 
 `checkpoint/controller.json` holds the gain of a proportional controller, `{"gain": 20.0}`.
-`roboscope eval toy` passes the runtime's `checkpoint` directory to `Policy.load()` unless `--checkpoint-source` names another;
+`roboscope eval toy` passes the runtime's `checkpoint` directory to `Policy.load()` unless `--checkpoint` names another;
 [`reach_policy.py`](reach_policy.py) reads it and solves all 30 episodes.
 
 ## Configuration

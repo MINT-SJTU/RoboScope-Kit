@@ -10,7 +10,8 @@ it into the install directory, verifies its SHA256 against
 `benchmark-manifest.json`, extracts it into `seed-cache/`, and builds one
 generation per suite under `seed-generations/`, failing unless each generation's
 digest equals the manifest's. Formal runs validate the generation again before
-evaluating. No other cache selects the inputs.
+evaluating. No other cache selects the inputs. `--episodes N` runs the first `N` seeds of every task and
+`--tasks` selects tasks; both validate the complete generation and keep each seed's instruction.
 
 | Input | SHA256 |
 | --- | --- |

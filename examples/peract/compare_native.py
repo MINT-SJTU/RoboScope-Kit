@@ -3,8 +3,8 @@
 
 """Compare a RoboScope Kit ``rlbench``/``peract_18`` run with a ``run_native.py`` run, episode by episode.
 
-    python examples/peract/compare_native.py --kit-run /runs/peract-full \\
-        --native /runs/peract-native --output /runs/peract-compare.json
+    python examples/peract/compare_native.py --kit-run ./runs/peract-full \\
+        --native ./runs/peract-native --output ./runs/peract-compare.json
 
 Both sides replay the same test episodes (task, episode index, variation and stored random
 state), so every episode is paired by (task, episode). The comparison rejects incomplete runs,

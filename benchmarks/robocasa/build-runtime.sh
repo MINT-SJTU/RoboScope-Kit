@@ -11,7 +11,7 @@ set -Eeuo pipefail
 #     starVLA/                  pinned StarVLA tree, runtime.benchmark_root
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval robocasa <suite> --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval robocasa <suite> --runtime <install-dir> ...
 #
 # Environment:
 #   KIT_PYTHON                     Python with roboscope-kit installed (default python3); runs the

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import SimplerEnvBenchmarkAdapter, SimplerEnvRuntimeConfig
 from .tasks import QUICK_TEST_VARIANTS, SUITE_EPISODES, SUITE_TASKS, SUITES
@@ -60,6 +62,10 @@ def formal_selection(suite: str, cap: int | None = None) -> tuple[tuple[str, tup
     )
 
 
+def _variant_tasks(suite: str) -> dict[str, str]:
+    return {variant.variant_id: task.name for task in SUITE_TASKS[suite] for variant in task.variants}
+
+
 def probe_order(suite: str) -> list[tuple[str, int]]:
     """Episodes in an order whose every prefix spans the suite's tasks and variants.
 
@@ -95,16 +101,32 @@ class SimplerEnvBenchmarkFactory:
             )
 
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> SimplerEnvBenchmarkAdapter:
+        tasks = self.selection(request, manifest).tasks
+        if request.quick_test and request.tasks is None:
+            return self._adapter(request, manifest, ((QUICK_TEST_VARIANTS[request.suite], (0,)),))
+        names = {variant_id for variant_id, task in _variant_tasks(request.suite).items() if task in tasks}
+        cap = 1 if request.quick_test else request.episodes
+        selection = tuple(row for row in formal_selection(request.suite, cap) if row[0] in names)
+        return self._adapter(request, manifest, selection[:1] if request.quick_test else selection)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
         self.validate_suite(request.suite)
-        if request.quick_test:
-            selection: tuple[tuple[str, tuple[int, ...]], ...] = ((QUICK_TEST_VARIANTS[request.suite], (0,)),)
-        else:
-            if request.episodes is not None and request.episodes < 1:
-                raise ValueError(
-                    "simpler_env --episodes caps the episodes of every variant and must be positive"
-                )
-            selection = formal_selection(request.suite, request.episodes)
-        return self._adapter(request, manifest, selection)
+        cap = request.episodes
+        if cap is not None and cap < 1 and not request.quick_test:
+            raise ValueError("simpler_env --episodes caps the episodes of every variant and must be positive")
+        tasks = SUITE_TASKS[request.suite]
+        selection = select(
+            replace(request, episodes=None),
+            {task.name: task.episodes for task in tasks},
+            quick_task=_variant_tasks(request.suite)[QUICK_TEST_VARIANTS[request.suite]],
+        )
+        if cap is None or request.quick_test:
+            return selection
+        counts = {
+            task.name: sum(min(cap, variant.episodes) for variant in task.variants)
+            for task in tasks if task.name in selection.counts
+        }
+        return replace(selection, counts=counts)
 
     def create_probe(
         self,

@@ -2,12 +2,13 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
-## 0.9.0b6 - 2026-11-30
+## 0.11.1b2 - 2026-12-01
 
-- Add Evo-DexBench (partial: 19 of 30 tasks compared with the native evaluator so far; `evo_dexbench`,
-  suites `single_hand` and `bimanual`): the standard `evaluation_v1`
-  protocol of the pinned source (30 tasks, 100 episodes per task over five conditions), run as
-  upstream waves of four CPU environments through the upstream evaluator with a Kit Policy session.
+- Add Evo-DexBench (`evo_dexbench`, suites `single_hand` and `bimanual`): the standard
+  `evaluation_v1` protocol of the pinned source (`818ac28`, 30 tasks, 100 episodes per task over
+  five conditions), run as upstream waves of four CPU environments through the upstream evaluator
+  with a Kit Policy session. Supports `roboscope eval` `--tasks` and `--episodes` (multiples of 4)
+  via `BenchmarkFactory.selection()`.
   Workers raise their open-file limit to the hard limit, since PartNet-heavy scenes exceed the common
   1,024, default `MALLOC_ARENA_MAX=4` (honoring any explicit caller override) to eliminate glibc arena
   build spikes, share a `build_lock_dir` across Workers under `worker-state/evodex-build-locks`,
@@ -25,19 +26,138 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   K=1, 4.33 GiB at K=4), lifts throughput 2.08× at K=4/g=1 (101.3 s vs 261.1 s, 96.6 vs 46.4 step/s)
   and 2.46× at K=4/g=2 under MPS (114.3 step/s, 6.53 GiB VRAM), and supports mixed-task K=4 runs
   across multiple checkpoint groups (`act_batch` groups requests by checkpoint key).
-  The runtime builder pins the source, packages and asset bundle and takes PartNet-Mobility from
-  the user's own download or token. Shard results merge per task and per condition, for any
-  episode count. Native logs share one directory, so a wave retried on any Worker keeps the failed
-  attempt's log as `.failed-N.jsonl`. The protocol notes document the host memory a Worker needs
-  while its scenes load and afterwards.
-- Add the DP-C / DP-T example, which loads one upstream checkpoint per task group through the upstream
-  loader, and `run_kit.py` for per-task native comparisons. With DP-T checkpoints, 100 episodes of
-  `m02_v1` reach SR 0.34 / StageScore 0.553 through the Kit and 0.37 / 0.586 natively (32 and 33 min),
-  and of bimanual `b11_v1` 0.56 / 0.617 and 0.54 / 0.627 (60 and 62 min); sampling is unseeded.
-  Eight more tasks agree within 1.6 standard errors. On a
-  CUDA device the example replays the 100-step DDPM loop as a CUDA graph, bit-identical to eager
-  sampling: a batch of four takes 71 ms instead of 435 ms on an RTX 4090, and with four evaluations
-  sharing the host under CUDA MPS a Kit Worker steps 48 instead of 28 steps/s, with the same results.
+  The runtime builder pins the source, packages and asset bundle, takes PartNet-Mobility from
+  the user's own download or token, and ends with `roboscope_kit check evo_dexbench`. Shard results
+  merge per task and per condition, for any episode count. Native logs share one directory, so a wave
+  retried on any Worker keeps the failed attempt's log as `.failed-N.jsonl`.
+- Add the DP-C / DP-T example (`examples/evo_dexbench_dp/`), which loads one upstream checkpoint per
+  task group through the upstream loader and replays the 100-step DDPM loop on CUDA as a bit-identical
+  CUDA graph (batch-4 median `435 -> 71 ms`, `6.2×`). Across all 29 runnable tasks of the 30-task
+  `evaluation_v1` matrix (100 episodes/task, 6,100 episodes total including 3 native repeat controls;
+  the 30th task `b03_v1` fails identically in both Kit and native on an upstream `physical` actor bug),
+  every Kit-vs-Native SR difference is within `1.95` standard errors (`max |z| = 1.95 < 2.0`; 29-task
+  mean SR `11.17%` vs `12.10%`, StageScore `0.2636` vs `0.2726`), while Kit completes the 27 paired
+  timed runs `1.12×` faster overall (`58.46 h` vs `65.37 h`, up to `1.46×` on single-hand tasks).
+
+## 0.11.1b1 - 2026-12-01
+
+- Enable lossless LIBERO-Pro camera gating and MessagePack defaults in
+  `benchmarks/libero_pro/benchmark-manifest.json` while keeping Autotune and canonical `256 × 256`
+  observations as defaults: `chunk_camera_rendering` skips unconsumed RGB sensor calls during the first
+  `settle_steps - 1` settle steps and intermediate action-chunk steps (verified against `robosuite 1.4.0`
+  without corruptors, filters, or delays; disabled when `save_videos: true`), and `policy_encoding: "msgpack"`
+  negotiates MessagePack framing with automatic JSON fallback.
+
+## 0.11.0 - 2026-12-01
+
+- Promote `0.11.0b1` to the stable `0.11.0` release (no code changes from `0.11.0b1`).
+
+## 0.11.0b1 - 2026-11-30
+
+- `roboscope eval BENCHMARK [SUITE ...]` runs several suites one after another, and the benchmark's default
+  suites when none is given. Everything is checked before the first suite starts. See the package README.
+- `--tasks A,B` on `roboscope eval` and `roboscope merge` (and the module commands they replace) selects tasks.
+- `--episodes N` runs the first `N` episodes of every task of the full evaluation, on RoboTwin too, where it
+  had to equal 100. The fixed seeds, their validation and each seed's instruction stay as they are. Wrong tasks
+  and counts are refused before the Policy loads.
+- Changed `--episodes`: RoboInF counts cases per task instead of per suite; LIBERO (50), LIBERO-Plus (1) and
+  RoboCasa GR-1 Tabletop (50) refuse more than the full evaluation has. A LIBERO-Plus count above 1 used to be
+  accepted and failed in the Worker on variants with a single initial state.
+- A RoboTwin manifest whose `defaults.episodes` is below the protocol's count runs that many and is partial; it
+  was refused before. A `defaults.episodes` above the full evaluation is refused before the Policy loads, on
+  LIBERO, LIBERO-Plus and RoboCasa GR-1 Tabletop too, which accepted it.
+- `result.json` has a `selection` object that says whether the run is partial, and the summary line of a run
+  reduced by `--tasks` or `--episodes` says so. Such a run reuses the `K`/`g` of this host's full evaluation.
+- Shards merge only when their tasks and episode counts are equal.
+
+## 0.10.0b4 - 2026-11-30
+
+- Load the RoboInF GR00T checkpoint in the Kit-managed Policy replica by default, with one
+  observation per forward and per-episode random streams. External clients remain explicit.
+- Cap RoboInF Worker-side CPU thread pools at one and label predictions from the Policy's optional
+  `policy_name` capability instead of requiring a benchmark environment variable.
+- Configure RoboInF autotune defaults (`autotune_candidate_timeout_s`, `autotune_total_budget_s`,
+  and `autotune_replica_memory_backoff`) and size autotune probes using `probe_items_per_worker`.
+
+## 0.10.0b3 - 2026-11-30
+
+- Consolidate all local RoboScope Kit files under `~/.roboscope` (or `$ROBOSCOPE_HOME` when set), with
+  separate top-level subdirectories so benchmark names cannot collide with Kit metadata:
+  - Built benchmark runtimes move to `~/.roboscope/benchmarks/<benchmark>`.
+  - The runtime registry moves from `$XDG_CONFIG_HOME/roboscope-kit/runtimes.json` to
+    `~/.roboscope/runtimes.json`.
+  - `policy-configs/` and `run-cache/` move from `$XDG_CACHE_HOME/roboscope-kit/` to `~/.roboscope/cache/`
+    (`ROBOSCOPE_RUN_CACHE_DIR` still overrides the run cache).
+
+## 0.10.0b2 - 2026-11-30
+
+- `roboscope build <benchmark>` builds into `~/.roboscope/<benchmark>` when no install directory is given and
+  `ROBOSCOPE_HOME` is unset, for every benchmark and not only `toy`, and `roboscope eval` and `roboscope check`
+  look there. Before this change the other benchmarks required one of the two.
+- When the disk has too little free space, the refusal names both ways to build on another disk. When the build
+  script fails, the message says that the same command continues from the finished steps, and how to move a
+  partly built directory to a larger disk without downloading again (move it and link it back).
+- `roboscope build roboinf <install-dir>` builds the RoboInF runtime from the script shipped in the package and
+  registers it, so `roboscope check roboinf` and `roboscope eval roboinf` find it without `--runtime`.
+- The RoboInF build script downloads the RoboTwin assets itself, at the revision and digests the RoboTwin runtime
+  pins, and expands their planner configurations. `ROBOINF_ASSETS` is now optional and links an existing assets
+  directory instead of downloading. Re-running the build on an existing directory keeps every finished step
+  and resumes an interrupted archive download.
+- When a RoboTwin runtime is registered, the RoboInF build takes the assets from it instead of downloading
+  them: `roboscope build` passes each registered runtime to the build script as
+  `ROBOSCOPE_RUNTIME_<BENCHMARK>`, and the script copies the three asset directories with hard links.
+- The RoboInF build checks its tools before it starts (Python 3.10, `git`, `curl`, `unzip`, a CUDA compiler),
+  checks that linked assets have expanded planner configurations, shows download progress on a terminal, and
+  ends with the self-test.
+- Pin `setuptools==80.9.0` in the RoboInF simulator environment. SAPIEN 3.0.0b1 imports `pkg_resources`, which
+  the previously pinned 84.0.0 no longer ships, so the built runtime failed its self-test at `import sapien`.
+
+## 0.10.0b1 - 2026-11-30
+
+- `roboscope eval --policy` takes the command that starts the Policy, as typed in a terminal, and is the only
+  Policy option: `--policy-config`, `--policy-python` and `--policy-cwd` are removed. A script alone runs with
+  the Python that runs `roboscope`; a quoted command may name another Python, arguments and environment
+  variables. The Policy starts in the current directory, which for a script was the script's directory before.
+  When the Policy's Python cannot import `roboscope_kit`, this installation's copy is put on its `PYTHONPATH`,
+  also in front of a `PYTHONPATH` the command sets.
+
+  | `roboscope-policy.json` | `--policy` |
+  | --- | --- |
+  | `"command": ["/usr/bin/env", "A=1", "/env/bin/python", "/p/policy.py", "--x"]` | `"A=1 /env/bin/python /p/policy.py --x"` |
+  | `"cwd": "/p"` | run `roboscope eval` in `/p` |
+  | `"benchmark_config": {"metaworld": {...}}` | `{"metaworld": {...}}` in `benchmark-config.json` beside the Policy script |
+
+- `roboscope eval --checkpoint-source` is now `--checkpoint`, and `--benchmark-manifest` of `roboscope eval` and
+  `roboscope merge` is now `--runtime`. Both take what they took. The deprecated module commands keep the old names.
+  An option of an earlier version is refused with what replaces it.
+- MetaWorld accepts `--policy`. Cameras other than its default are read from `benchmark-config.json` beside the
+  Policy script, which holds what `benchmark_config` held.
+- The examples' `roboscope-policy.json` files are removed. The deprecated
+  `python -m roboscope_kit.runtime.benchmark` still reads such a file from `--policy-config`.
+
+## 0.9.0b9 - 2026-11-30
+
+- `roboscope build toy` needs no install directory: it installs into `$ROBOSCOPE_HOME/toy`, else
+  `~/.roboscope/toy`.
+- The package README has the first robomimic run of the quick start, and the robomimic example starts its
+  Policy with `--policy` and `--policy-python` in place of an edited `roboscope-policy.json`.
+
+## 0.9.0b8 - 2026-11-30
+
+- The build scripts that run on uv 0.11.14 (robomimic, RLBench, SimplerEnv, MetaWorld, RoboCasa365 and
+  ManiSkill) name the uv they found and the command that installs the required one, when the versions differ.
+- The quick start walks through a first benchmark run from a clone: build the robomimic runtime, download its
+  model zoo, and evaluate with the example Policy through `--policy` and `--policy-python`.
+
+## 0.9.0b7 - 2026-11-30
+
+- A failed `roboscope eval` or `roboscope check` prints one line that names the cause. The traceback, which
+  used to fill the terminal, is in the `traceback` field of the last record of `<output-dir>/errors.jsonl`.
+
+## 0.9.0b6 - 2026-11-30
+
+- `roboscope check` names the runtime directory it checked, which it often finds through the registry:
+  `roboscope check toy: runtime /work/runtimes/toy passed; report in ...`.
 
 ## 0.9.0b5 - 2026-11-30
 

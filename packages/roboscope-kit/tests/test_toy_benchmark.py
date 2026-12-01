@@ -58,9 +58,9 @@ if __name__ == "__main__":
 def isolated(tmp_path, monkeypatch):
     """A host without a GPU, a runtime registry or ROBOSCOPE_HOME, working in ``tmp_path``."""
 
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
+    monkeypatch.delenv("ROBOSCOPE_RUN_CACHE_DIR", raising=False)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     monkeypatch.chdir(tmp_path)
     return tmp_path
@@ -193,7 +193,7 @@ def test_eval_plan_uses_the_shipped_manifest_and_checkpoint(isolated) -> None:
     assert (shipped / "checkpoint" / "controller.json").is_file()
     own = isolated / "my-checkpoint"
     args = cli.build_parser().parse_args(
-        ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--checkpoint-source", str(own)]
+        ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--checkpoint", str(own)]
     )
     argv = cli.plan_eval(args).argv
     assert argv[argv.index("--checkpoint-source") + 1] == str(own)
@@ -201,12 +201,10 @@ def test_eval_plan_uses_the_shipped_manifest_and_checkpoint(isolated) -> None:
 
 def test_other_benchmarks_still_require_a_checkpoint(isolated, capsys) -> None:
     assert cli.main(["eval", "libero", "libero_10", "--policy", str(EXAMPLE_POLICY)]) == cli.EXIT_USAGE
-    assert "--checkpoint-source" in capsys.readouterr().err
+    assert "--checkpoint PATH" in capsys.readouterr().err
 
 
 def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
-    assert cli.main(["build", "toy"]) == cli.EXIT_USAGE
-    assert "install directory" in capsys.readouterr().err
     runtime = isolated / "sim" / "toy"
     assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
     assert (runtime / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
@@ -229,6 +227,7 @@ def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
     assert argv[argv.index("--benchmark-manifest") + 1] == str(runtime / cli.MANIFEST_NAME)
     assert argv[argv.index("--checkpoint-source") + 1] == str(runtime / "checkpoint")
     assert cli.main(["check", "toy", "--output-dir", str(isolated / "check")]) == cli.EXIT_OK
+    assert f"check toy: runtime {runtime} passed" in capsys.readouterr().out
     report = json.loads((isolated / "check" / "self-test.json").read_text(encoding="utf-8"))
     assert report["episodes_verified"] == len(TASKS) * EPISODES_PER_TASK
 
@@ -254,7 +253,19 @@ def test_readme_shows_the_shipped_policy() -> None:
 def test_build_uses_roboscope_home(isolated, monkeypatch) -> None:
     monkeypatch.setenv("ROBOSCOPE_HOME", str(isolated / "home"))
     assert cli.main(["build", "toy"]) == cli.EXIT_OK
-    assert (isolated / "home" / "toy" / cli.MANIFEST_NAME).is_file()
+    assert (isolated / "home" / "benchmarks" / "toy" / cli.MANIFEST_NAME).is_file()
+
+
+def test_build_without_a_directory_uses_the_default_home(isolated, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("HOME", str(isolated / "user"))
+    assert cli.main(["build", "toy"]) == cli.EXIT_OK
+    runtime = isolated / "user" / ".roboscope" / "benchmarks" / "toy"
+    assert (runtime / cli.MANIFEST_NAME).is_file()
+    assert (runtime / "reach_policy.py").is_file()
+    assert cli.registered_runtimes() == {"toy": str(runtime)}
+    assert f"--policy {runtime / 'reach_policy.py'}" in capsys.readouterr().out
+    output = _evaluate(runtime / "reach_policy.py", isolated / "run")
+    assert output["result"]["successes"] == len(TASKS) * EPISODES_PER_TASK
 
 
 def test_no_gpu_is_detected_without_the_nvidia_driver(monkeypatch) -> None:
@@ -299,11 +310,116 @@ def test_an_error_in_act_is_named_in_the_summary(isolated, capsys) -> None:
     )
     code = cli.main(["eval", "toy", "reach", "--policy", str(policy), "--output-dir", str(isolated / "run")])
     assert code == cli.EXIT_FAILED
-    summary = capsys.readouterr().err.splitlines()[-1]
+    # The terminal carries the cause in one line; the traceback is in the error record.
+    stderr = capsys.readouterr().err
+    assert "Traceback (most recent call last)" not in stderr
+    summary = stderr.splitlines()[-1]
     assert "KeyError" in summary and "no such model output" in summary
+    assert "(PolicyRemoteError: " in summary or "(RuntimeError: " in summary or "(policy " in summary
+    records = (isolated / "run" / "errors.jsonl").read_text(encoding="utf-8").splitlines()
+    assert "Traceback (most recent call last)" in json.loads(records[-1])["traceback"]
 
 
 def test_check_passes(isolated) -> None:
     assert cli.main(["check", "toy", "--output-dir", str(isolated / "check")]) == cli.EXIT_OK
     report = json.loads((isolated / "check" / "self-test.json").read_text(encoding="utf-8"))
     assert report["episodes_verified"] == len(TASKS) * EPISODES_PER_TASK
+
+
+# Half of the layouts are solved at full speed, the others are not solved at all or only slowly.
+MIXED_POLICY = """
+import numpy as np
+from roboscope_kit import ActionChunk, BenchmarkName, Policy, PolicyCapabilities, run
+
+
+class MixedPolicy(Policy):
+    def load(self, context):
+        self.speed = {}
+        return PolicyCapabilities(
+            supported_benchmarks=(BenchmarkName.TOY,), required_features=("state.target",),
+            supported_action_chunk_sizes=(1,),
+        )
+
+    def reset(self, context):
+        self.speed[context.episode_id] = (1.0, 0.0, 0.6)[context.metadata["seed"] % 3]
+
+    def act(self, observation):
+        features = observation.features
+        delta = (features["state.target"] - features["state.proprioception"]) / 0.05
+        speed = self.speed[observation.episode_id]
+        return ActionChunk((np.clip(delta, -1, 1) * speed).astype(np.float32).reshape(1, 2))
+
+
+if __name__ == "__main__":
+    run(MixedPolicy())
+"""
+
+
+def _records(output_dir: Path) -> dict[str, tuple]:
+    found = {}
+    for path in (output_dir / "queue" / "completed").glob("*.json"):
+        for row in json.loads(path.read_text(encoding="utf-8"))["records"]:
+            found[row["record_id"]] = (row["success"], row["steps"], row["metadata"])
+    return found
+
+
+def test_reduced_runs_reproduce_the_full_evaluations_episodes(isolated, capsys) -> None:
+    policy = isolated / "mixed_policy.py"
+    policy.write_text(MIXED_POLICY, encoding="utf-8")
+
+    def evaluate(name: str, *words: str) -> tuple[dict, dict[str, tuple], str]:
+        capsys.readouterr()
+        # Neither a suite nor a checkpoint: toy has one suite and ships its checkpoint.
+        code = cli.main(
+            ["eval", "toy", "--policy", str(policy), "--output-dir", str(isolated / name), *words]
+        )
+        output = capsys.readouterr()
+        assert code == cli.EXIT_OK, output.err
+        assert "no suite given, running reach" in output.err
+        (line,) = output.out.splitlines()
+        return json.loads((isolated / name / "result.json").read_text()), _records(isolated / name), line
+
+    result, full, line = evaluate("full")
+    assert result["selection"] == {"partial": False, "episodes": 30, "full_episodes": 30}
+    assert "partial" not in line and result["official_result"]["formal"] is True
+    # The comparison below can tell episodes apart: successes, failures and different step counts.
+    assert {row[0] for row in full.values()} == {True, False}
+    assert len({row[1] for row in full.values()}) > 5
+
+    near, mid, far = (task.name for task in TASKS)
+    for name, words, tasks, episodes in (
+        ("a", ["--tasks", f"{far}, {near}", "--episodes", "3"], [near, far], 3),
+        ("b", ["--tasks", mid], [mid], 10),
+        ("c", ["--episodes", "4"], [near, mid, far], 4),
+        ("d", ["--tasks", f"{mid},{far},{near}", "--episodes", "10"], [near, mid, far], 10),
+        ("e", ["--quick-test", "--tasks", f"{far},{mid}"], [mid], 1),
+    ):
+        result, part, line = evaluate(name, *words)
+        assert set(part) == {f"{task}-seed-{seed:04d}" for task in tasks for seed in range(episodes)}
+        assert part == {record_id: full[record_id] for record_id in part}
+        partial = len(part) < len(full)
+        assert result["selection"]["partial"] is partial
+        assert result["official_result"]["formal"] is not partial
+        assert (f"[partial: {len(part)} of 30 episodes]" in line) is partial
+        assert [row["task"] for row in result["official_result"]["tasks"]] == tasks
+
+    words = ["--tasks", f"{far},{near}", "--episodes", "3"]
+    for index in "01":
+        evaluate(f"shard-{index}", *words, "--shard-index", index, "--shard-count", "2", "--run-cache", "off")
+    merge = ["merge", "toy", "reach", *[f"--shard-dir={isolated / f'shard-{index}'}" for index in "01"]]
+    assert cli.main([*merge, *words, "--output-dir", str(isolated / "merged")]) == cli.EXIT_OK
+    assert {**_records(isolated / "shard-0"), **_records(isolated / "shard-1")} == _records(isolated / "a")
+    assert cli.main([*merge, "--episodes", "3", "--output-dir", str(isolated / "bad")]) == cli.EXIT_FAILED
+
+
+@pytest.mark.parametrize("options, problem", [
+    (["--episodes", "11"], "every task has 10"),
+    (["--tasks", "reach_up"], "the tasks of reach are reach_near, reach_mid, reach_far"),
+])
+def test_a_wrong_selection_is_named_in_one_line(isolated, capsys, options, problem) -> None:
+    code = cli.main(["eval", "toy", "--policy", str(EXAMPLE_POLICY), "--output-dir", str(isolated / "run"),
+                     *options])
+    assert code == cli.EXIT_FAILED
+    error = capsys.readouterr().err
+    assert "Traceback" not in error and problem in error.splitlines()[-1]
+    assert [path.name for path in (isolated / "run").iterdir()] == ["errors.jsonl"]

@@ -636,16 +636,9 @@ def test_starvla_simpler_policy_passes_the_action_noise_seeds_of_the_base_policy
     assert received == [expected, expected]
 
 
-def test_simpler_env_demo_yaml_and_policy_contract_are_well_formed() -> None:
+def test_simpler_env_demo_yaml_is_well_formed() -> None:
     demo_path = STARVLA_DIR / "simpler_env" / "demo.yaml"
-    contract_path = STARVLA_DIR / "simpler_env" / "roboscope-policy.json"
     assert demo_path.is_file()
-    assert contract_path.is_file()
-
-    contract = json.loads(contract_path.read_text(encoding="utf-8"))
-    assert contract["schema_version"] == 2
-    assert set(contract.keys()) == {"schema_version", "command", "cwd"}
-    assert contract["command"][1].endswith("examples/starvla/starvla_simpler_policy.py")
 
     text = demo_path.read_text(encoding="utf-8")
     assert "benchmark: simpler_env" in text

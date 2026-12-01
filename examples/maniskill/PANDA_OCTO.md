@@ -31,11 +31,11 @@ The extra packages are installed into the new checkpoint directory, leaving the 
 environment intact. Octo v1.0 and v1.5 must run in separate Policy processes.
 
 ```bash
-bash examples/maniskill/build-octo-policy.sh /autodl-fs/roboscope/octo-runtime
-/autodl-fs/roboscope/octo-runtime/env/bin/python \
-  examples/maniskill/download_panda_octo.py /autodl-fs/roboscope/models/panda-octo
+bash examples/maniskill/build-octo-policy.sh ./runtimes/octo-policy
+./runtimes/octo-policy/env/bin/python \
+  examples/maniskill/download_panda_octo.py ./models/panda-octo
 bash examples/maniskill/prepare-panda-octo.sh \
-  /autodl-fs/roboscope/octo-runtime/env/bin/python /autodl-fs/roboscope/models/panda-octo
+  ./runtimes/octo-policy/env/bin/python ./models/panda-octo
 ```
 
 `PANDA_OCTO_WHEEL_CACHE` optionally supplies an offline wheel directory for the eight packages in

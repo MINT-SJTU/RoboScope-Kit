@@ -14,31 +14,17 @@ runs one wave of the first listed task: upstream's four-episode schedule.
 from __future__ import annotations
 
 import os
-
-from roboscope_kit.runtime.benchmarks.evo_dexbench.factory import EvoDexBenchBenchmarkFactory
-from roboscope_kit.runtime.benchmarks.evo_dexbench.protocol import (
-    EPISODES_PER_TASK,
-    NATIVE_ENVS,
-    SUITES,
-)
+import sys
 
 
 def main() -> int:
-    tasks = tuple(task for task in os.environ["EVO_DEXBENCH_TASKS"].split(",") if task)
-
-    def create(self, request, manifest):
-        self.validate_suite(request.suite)
-        if not tasks or set(tasks) - set(SUITES[request.suite]):
-            raise SystemExit(f"EVO_DEXBENCH_TASKS {tasks} are not tasks of suite {request.suite}")
-        if request.quick_test:
-            return self._create(request, manifest, tasks[:1], NATIVE_ENVS)
-        episodes = request.episodes or int(manifest.defaults.get("episodes", EPISODES_PER_TASK))
-        return self._create(request, manifest, tasks, episodes)
-
-    EvoDexBenchBenchmarkFactory.create = create
     from roboscope_kit.cli import main as kit_main
 
-    return kit_main()
+    argv = list(sys.argv[1:])
+    tasks = os.environ.get("EVO_DEXBENCH_TASKS", "").strip()
+    if tasks and "--tasks" not in argv:
+        argv.extend(("--tasks", tasks))
+    return kit_main(argv)
 
 
 if __name__ == "__main__":

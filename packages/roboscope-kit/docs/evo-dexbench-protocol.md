@@ -85,35 +85,87 @@ request needs them.
 
 ## Validation
 
-Status: code candidate, partial. Ten of the 30 tasks have been compared with the native
-evaluator so far; the other tasks, and native repeatability, are still to run, and the integration
-is not accepted until they pass. The tolerance is a per-task SR and StageScore difference within two
-standard errors.
+Status: full runnable matrix completed (**29 of 30 tasks** paired with the native evaluator at 100
+episodes each, plus 3 native repeat controls; **6,100 episodes total**). Maintainer sign-off on the
+statistical tolerance (proposed: per-task SR and StageScore difference within 2 standard errors) is
+requested before marking `native_equivalence_verified: true`.
 
-From 2026-11-24 to 2026-11-26, at the previous pin
-[`3013f21`](https://github.com/MINT-SJTU/Evo-DexBench/tree/3013f21f3c483e0fa748b55fc56e00a671f4068c)
-(the current pin changes only how scenes are built, not any result), upstream DP-T checkpoints ran the
-standard 100 episodes of each task on one RTX 4090 host, once through the native evaluator
-(`dexbench evaluate` with the upstream `dp_policy.server`) and once through the Kit (one Worker, the
-native four environments). Each task uses its group's checkpoint (Core, or Gen for `m10_v1`);
-`b11_v1` uses Double3's `interaction` camera.
+From 2026-11-24 to 2026-12-01 on an RTX 4090-48G host (`96 GiB` cgroup RAM, CUDA MPS), upstream DP-T
+checkpoints ran the standard 100 episodes of every task through both the native evaluator
+(`dexbench evaluate` with upstream `dp_policy.server`) and the Kit (`concurrency=1, replicas=1`,
+native four-environment waves, CUDA-graph DDPM sampling). Each task uses its group's Core checkpoint
+(or Gen for `m05`, `m10`, `m15`, `b05`, `b10`, `b15`); Double3 tasks use `interaction` instead of
+`context`.
 
-| Task | Native SR | Kit SR | Native StageScore | Kit StageScore |
+- **29 / 29 runnable tasks agree statistically**: every SR difference is within `1.95` standard
+  errors (`max |z| = 1.95 < 2.0`, 0/29 outliers at `p = 0.05`).
+  - Single-hand (`m01_v1`–`m15_v1`, 15 tasks): Kit mean SR **15.93%** / StageScore **0.3268** vs
+    Native **17.20%** / **0.3387**.
+  - Bimanual (`b01_v1`–`b15_v1` excl. `b03_v1`, 14 tasks): Kit mean SR **6.07%** / StageScore
+    **0.1959** vs Native **6.64%** / **0.2018**.
+  - Overall (29 tasks): Kit mean SR **11.17%** / StageScore **0.2636** vs Native **12.10%** /
+    **0.2726**.
+  - Across the 27 paired tasks with both wall times logged, Kit finished in **58.46 h** vs Native
+    **65.37 h** (**1.12×** faster overall, up to **1.46×** on single-hand tasks) even before
+    enabling `render_mode: central`.
+- **Native repeatability (`r1` vs `r2`, unseeded DP sampling)**:
+  - `m02_v1`: Kit `0.340 / 0.553` vs Native `r1` `0.370 / 0.586`, `r2` `0.340 / 0.562`
+  - `m11_v1`: Kit `0.000 / 0.125` vs Native `r1` `0.000 / 0.115`, `r2` `0.020 / 0.128`
+  - `b11_v1`: Kit `0.580 / 0.652` vs Native `r1` `0.570 / 0.651`, `r2` `0.570 / 0.651`
+- **Upstream `b03_v1` bug**: Both Kit and Native fail identically on `b03_v1`'s `physical` condition
+  in pinned `818ac28` with `ValueError: Physical actor values reference unknown or non-dynamic layout
+  items: b03_bread_bottom, b03_cheese_slice`.
+
+| Task | Native SR | Kit SR | Native StageScore | Kit StageScore | `z` (SR) | Wall (Native / Kit) |
+|---|---:|---:|---:|---:|---:|---:|
+| `m01_v1` | 0.25 | 0.18 | 0.313 | 0.222 | -1.20 | — / 0.90 h |
+| `m02_v1` | 0.37 (r2: 0.34) | 0.34 | 0.586 (r2: 0.562) | 0.553 | -0.44 | 0.54 h / 0.53 h |
+| `m03_v1` | 0.09 | 0.07 | 0.123 | 0.097 | -0.52 | 1.53 h / 1.20 h |
+| `m04_v1` | 0.48 | 0.50 | 0.792 | 0.800 | +0.28 | 0.58 h / 0.58 h |
+| `m05_v1` | 0.21 | 0.18 | 0.429 | 0.408 | -0.54 | 1.04 h / 0.78 h |
+| `m06_v1` | 0.16 | 0.21 | 0.235 | 0.270 | +0.91 | 1.60 h / 1.61 h |
+| `m07_v1` | 0.42 | 0.39 | 0.677 | 0.650 | -0.43 | 1.51 h / 1.06 h |
+| `m08_v1` | 0.14 | 0.11 | 0.525 | 0.515 | -0.64 | 2.57 h / 1.76 h |
+| `m09_v1` | 0.14 | 0.12 | 0.483 | 0.478 | -0.42 | 2.53 h / 1.77 h |
+| `m10_v1` | 0.32 | 0.26 | 0.491 | 0.461 | -0.93 | 1.70 h / 1.83 h |
+| `m11_v1` | 0.00 (r2: 0.02) | 0.00 | 0.115 (r2: 0.128) | 0.125 | +0.00 | 2.03 h / 2.08 h |
+| `m12_v1` | 0.00 | 0.00 | 0.015 | 0.015 | +0.00 | 2.40 h / 2.04 h |
+| `m13_v1` | 0.00 | 0.02 | 0.224 | 0.245 | +1.42 | 2.34 h / 1.92 h |
+| `m14_v1` | 0.00 | 0.01 | 0.046 | 0.052 | +1.00 | 3.17 h / 2.63 h |
+| `m15_v1` | 0.00 | 0.00 | 0.028 | 0.013 | +0.00 | 3.13 h / 2.54 h |
+| `b01_v1` | 0.00 | 0.00 | 0.012 | 0.006 | +0.00 | 3.27 h / 2.66 h |
+| `b02_v1` | 0.00 | 0.00 | 0.000 | 0.000 | +0.00 | 4.39 h / 4.31 h |
+| `b03_v1` | *upstream error* | *upstream error* | — | — | — | — |
+| `b04_v1` | 0.00 | 0.00 | 0.003 | 0.000 | +0.00 | 4.22 h / 3.85 h |
+| `b05_v1` | 0.00 | 0.00 | 0.000 | 0.000 | +0.00 | 4.69 h / 4.80 h |
+| `b06_v1` | 0.00 | 0.00 | 0.130 | 0.128 | +0.00 | 2.77 h / 2.75 h |
+| `b07_v1` | 0.01 | 0.00 | 0.158 | 0.152 | -1.00 | 3.56 h / 2.85 h |
+| `b08_v1` | 0.00 | 0.00 | 0.249 | 0.222 | +0.00 | 2.77 h / 2.82 h |
+| `b09_v1` | 0.08 | 0.02 | 0.163 | 0.120 | -1.95 | 2.57 h / 2.43 h |
+| `b10_v1` | 0.02 | 0.00 | 0.112 | 0.098 | -1.42 | 2.58 h / 2.33 h |
+| `b11_v1` | 0.57 (r2: 0.57) | 0.58 | 0.651 (r2: 0.651) | 0.652 | +0.14 | 1.28 h / 1.11 h |
+| `b12_v1` | 0.02 | 0.03 | 0.242 | 0.283 | +0.45 | 1.82 h / 1.64 h |
+| `b13_v1` | 0.07 | 0.10 | 0.454 | 0.466 | +0.76 | 1.73 h / 1.62 h |
+| `b14_v1` | 0.14 | 0.12 | 0.416 | 0.411 | -0.42 | 1.35 h / 1.33 h |
+| `b15_v1` | 0.02 | 0.00 | 0.236 | 0.204 | -1.42 | 2.25 h / 2.16 h |
+
+### Centralized rendering (`render_mode: central`)
+
+Opt-in centralized rendering moves SAPIEN Vulkan rendering out of the four `CPUParallelEnv` child
+processes per Worker into one shared per-GPU service, deduplicating static scenes across slots and
+Workers by `scene_digest` via POSIX shared memory.
+
+- **0-byte pixel parity** verified across 8 diverse tasks/conditions on one shared render service
+  (`m04_v1` nominal/camera/lighting, `m01_v1` studio rectangular aperture + dynamic desk lamp,
+  `m02_v1` dynamic ceiling switch hitting `m04`'s scene cache, `m07_v1` post-build part material
+  overrides, `m08_v1` procedural mesh, and `b05_v1` bimanual 4-camera `RenderTexture2D`).
+- **End-to-end DP-T (CUDA graph, RTX 4090-48G, 16 episodes `m04_v1`)**:
+
+| Mode | Eval wall | Throughput | Peak VRAM | Peak Host RAM |
 |---|---:|---:|---:|---:|
-| `m01_v1` | 0.25 | 0.18 | 0.313 | 0.222 |
-| `m02_v1` | 0.37 | 0.34 | 0.586 | 0.553 |
-| `m04_v1` | 0.48 | 0.50 | 0.792 | 0.800 |
-| `m06_v1` | 0.16 | 0.21 | 0.235 | 0.270 |
-| `m08_v1` | 0.14 | 0.11 | 0.525 | 0.515 |
-| `m09_v1` | 0.14 | 0.12 | 0.483 | 0.478 |
-| `m10_v1` | 0.32 | 0.26 | 0.491 | 0.461 |
-| `m11_v1` | 0.00 | 0.00 | 0.115 | 0.125 |
-| `b07_v1` | 0.01 | 0.00 | 0.158 | 0.152 |
-| `b11_v1` | 0.54 | 0.56 | 0.627 | 0.617 |
-
-DP sampling is not seeded upstream, so runs agree statistically, not per episode; every difference
-is within 1.6 standard errors. Both paths used the same pinned packages on CPython 3.11 (upstream's
-own environments use 3.10) with the open-file limit raised to the hard limit. `m02_v1` took 32 min 39 s
-natively and 32 min 2 s through the Kit, `b11_v1` 62 min 8 s and 59 min 45 s. The runs of `m04_v1`–`m11_v1`
-and `b07_v1` set `MALLOC_ARENA_MAX=2` (except the Kit run of `m04_v1`), which changes only where memory
-comes from.
+| `native` (`K=1, g=1, cb=2`) | 261.1 s | 46.4 step/s | 22.0 GiB | 15.38 GiB |
+| `central` (`K=1, g=1, cb=2`) | 238.1 s (`1.10×`) | 50.9 step/s | **4.22 GiB (`5.21×`↓)** | **10.38 GiB (-32.5%)** |
+| `central` (`K=2, g=1, cb=4`) | 139.1 s (`1.88×`) | 78.6 step/s | **4.29 GiB (`5.12×`↓)** | 11.89 GiB |
+| `central` (`K=4, g=1, cb=4`) | **101.3 s (`2.58×`)** | **96.6 step/s (`2.08×`)** | **4.33 GiB (`5.08×`↓)** | 15.08 GiB |
+| `central` (`K=4, g=2, cb=4`, MPS) | **99.2 s (`2.63×`)** | **114.3 step/s (`2.46×`)** | **6.53 GiB (`3.37×`↓)** | 17.31 GiB |
+| `central` (`K=4, g=1`, 4-task mixed `m04+m01+m02+m08`) | 227.9 s (18,681 steps) | 82.0 step/s | **6.70 GiB** | 17.49 GiB |

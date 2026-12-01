@@ -38,18 +38,18 @@ roboscope check evo_dexbench /sim/evo-dexbench \
   --output-dir /results/evo-dexbench-self-test
 
 roboscope eval evo_dexbench single_hand \
-  --benchmark-manifest /sim/evo-dexbench/benchmark-manifest.json \
-  --policy-config /workspace/evo-dexbench-policy.json \
-  --checkpoint-source /models/evo-dexbench-dp-t \
+  --runtime /sim/evo-dexbench \
+  --policy "/sim/evo-dexbench-dp/env/bin/python examples/evo_dexbench_dp/policy.py" \
+  --checkpoint /models/evo-dexbench-dp-t \
   --quick-test --output-dir /results/evo-dexbench-quick-test
 ```
 
 The self-test checks all 30 schedules against `evaluation_v1` and resets and renders one environment.
 The Quick Test runs one wave of the suite's first task: upstream's four-episode schedule, one episode in
-each of four of the five conditions. For a full suite remove
-`--quick-test` and set `--concurrency K --replicas G`; each Worker runs one wave of four simulator
-environments at a time. The [DP-C / DP-T example](../../examples/evo_dexbench_dp/README.md) serves
-the upstream Diffusion Policy checkpoints and describes the native comparison.
+each of four of the five conditions. For a full suite remove `--quick-test` (or pass `--tasks m02_v1` /
+`--episodes N`, where `N` is a multiple of 4) and set `--concurrency K --replicas G`; each Worker runs
+one wave of four simulator environments at a time. The [DP-C / DP-T example](../../examples/evo_dexbench_dp/README.md)
+serves the upstream Diffusion Policy checkpoints and describes the native comparison.
 
 ## Central rendering (`render_mode: central`)
 

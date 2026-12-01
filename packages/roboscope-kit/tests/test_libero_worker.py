@@ -5,12 +5,20 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+
+from roboscope_kit.runtime.benchmarks.libero import camera as libero_camera
+from roboscope_kit.runtime.benchmarks.libero_pro.adapter import (
+    LiberoProBenchmarkAdapter,
+    LiberoProRuntimeConfig,
+)
 
 
 def _worker(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
@@ -20,34 +28,81 @@ def _worker(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     return importlib.import_module("roboscope_kit.runtime.benchmarks.libero.worker")
 
 
-class _FakeEnv:
-    """Records each step's action and whether the robot's OSC controller read it as a delta."""
+def _make_observable(initial_value: int = 0, **overrides: object) -> SimpleNamespace:
+    calls = 0
 
-    def __init__(self) -> None:
+    def sensor(_obs_cache: dict) -> np.ndarray:
+        nonlocal calls
+        calls += 1
+        return np.full((4, 4, 3), initial_value + calls, dtype=np.uint8)
+
+    attrs = {
+        "_active": True,
+        "_sensor": sensor,
+        "_corruptor": None,
+        "_filter": None,
+        "_delay": 0,
+        "modality": "image",
+    }
+    attrs.update(overrides)
+    return SimpleNamespace(**attrs)
+
+
+class _FakeEnv:
+    """Records each step's action, delta mode, and simulated camera observable sampling."""
+
+    def __init__(self, observables: dict[str, SimpleNamespace] | None = None) -> None:
         self.controller = SimpleNamespace(use_delta=True)
-        self.env = SimpleNamespace(robots=[SimpleNamespace(controller=self.controller)], done=False)
+        obs_map = observables or {
+            "agentview_image": _make_observable(10),
+            "robot0_eye_in_hand_image": _make_observable(20),
+            "robot0_eef_pos": SimpleNamespace(_active=True, modality="robot0_proprio-state"),
+        }
+        self.env = SimpleNamespace(
+            robots=[SimpleNamespace(controller=self.controller)],
+            done=False,
+            _observables=obs_map,
+        )
         self.steps: list[tuple[tuple[float, ...], bool]] = []
+
+    def _sample_obs(self) -> dict[str, np.ndarray]:
+        return {
+            name: obs._sensor({})
+            for name, obs in self.env._observables.items()
+            if hasattr(obs, "_sensor")
+        }
 
     def reset(self) -> None:
         pass
 
-    def set_init_state(self, _state: np.ndarray) -> dict:
-        return {}
+    def set_init_state(self, _state: np.ndarray) -> dict[str, np.ndarray]:
+        return self._sample_obs()
 
-    def step(self, action: np.ndarray) -> tuple[dict, float, bool, dict]:
+    def step(self, action: np.ndarray) -> tuple[dict[str, np.ndarray], float, bool, dict]:
         self.steps.append((tuple(float(value) for value in action), self.controller.use_delta))
-        return {}, 0.0, False, {}
+        return self._sample_obs(), 0.0, False, {}
 
 
 class _FakePolicy:
-    def reset(self, _context: object) -> None:
-        pass
+    def __init__(self, chunk_size: int = 1) -> None:
+        self.chunk_size = chunk_size
+        self.actions = np.empty((0, 7), dtype=np.float32)
+        self.observed_primary: list[int] = []
 
-    def step(self, _observation: dict, _task_description: str, _step: int) -> np.ndarray:
-        return np.ones(7, dtype=np.float32)
+    def reset(self, _context: object) -> None:
+        self.actions = np.empty((0, 7), dtype=np.float32)
+
+    def step(self, observation: dict, _task_description: str, _step: int) -> np.ndarray:
+        if not self.actions.size:
+            if "agentview_image" in observation:
+                self.observed_primary.append(int(observation["agentview_image"][0, 0, 0]))
+            self.actions = np.ones((self.chunk_size, 7), dtype=np.float32)
+        action = self.actions[0]
+        self.actions = self.actions[1:]
+        return action
 
     def end_episode(self) -> None:
-        pass
+        self.actions = np.empty((0, 7), dtype=np.float32)
 
 
 @pytest.mark.parametrize("absolute_actions", (False, True))
@@ -75,6 +130,200 @@ def test_absolute_actions_switch_the_controller_after_settling(
     dummy = tuple(float(value) for value in worker.LIBERO_DUMMY_ACTION)
     episode = [(dummy, True)] * 3 + [((1.0,) * 7, not absolute_actions)] * 4
     assert env.steps == episode * 2
+
+
+def test_chunk_camera_gate_skips_intermediate_renders_and_restores_sensors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    worker = _worker(monkeypatch)
+    monkeypatch.setattr(libero_camera, "_verify_robosuite_version", lambda: None)
+    env = _FakeEnv()
+    originals = {
+        name: env.env._observables[name]._sensor
+        for name in libero_camera.CAMERA_OBSERVATIONS
+    }
+    runtime = worker.TaskRuntime(task_id=0, task_description="task", initial_states=np.zeros((1, 1)), env=env)
+    policy = _FakePolicy(chunk_size=4)
+    counters = {"camera_renders": 0, "camera_renders_skipped": 0}
+
+    success, steps, _elapsed_s, _frames = worker.run_episode(
+        runtime,
+        policy,
+        0,
+        max_steps=8,
+        settle_steps=2,
+        save_frames=False,
+        chunk_camera_rendering=True,
+        camera_counters=counters,
+    )
+    assert (success, steps) == (False, 8)
+    # 2 settle steps (1 skipped + 1 rendered) + two 4-step chunks (3 skipped + 1 rendered per chunk),
+    # across 2 cameras -> (1 + 6) * 2 = 14 skipped, (1 + 2) * 2 = 6 rendered.
+    assert counters == {"camera_renders": 6, "camera_renders_skipped": 14}
+    # set_init_state (11) + final settle step (12) -> first chunk sees 12; boundary step renders 13.
+    assert policy.observed_primary == [12, 13]
+    for name, original in originals.items():
+        assert env.env._observables[name]._sensor is original
+
+
+def test_chunk_camera_gate_validates_robosuite_version_and_observable_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(libero_camera, "_VERSION_VERIFIED", False)
+    monkeypatch.setattr(libero_camera, "version", lambda _pkg: "1.4.1")
+    env = _FakeEnv()
+    obs = env.set_init_state(np.zeros(1))
+    gate = libero_camera.ChunkCameraGate()
+    with pytest.raises(RuntimeError, match="robosuite 1.4.0"), gate.install(env, obs, enabled=True):
+        pass
+
+    monkeypatch.setattr(libero_camera, "version", lambda _pkg: "1.4.0")
+    no_corr = lambda x: x  # noqa: E731
+    no_flt = lambda x: x  # noqa: E731
+    no_dly = lambda: 0.0  # noqa: E731
+    fake_rs_obs = types.SimpleNamespace(NO_CORRUPTION=no_corr, NO_FILTER=no_flt, NO_DELAY=no_dly)
+    monkeypatch.setitem(sys.modules, "robosuite.utils.observables", fake_rs_obs)
+    default_rs_env = _FakeEnv(
+        {
+            "agentview_image": _make_observable(
+                10, _corrupter=no_corr, _filter=no_flt, _delayer=no_dly
+            ),
+            "robot0_eye_in_hand_image": _make_observable(
+                20, _corrupter=no_corr, _filter=no_flt, _delayer=no_dly
+            ),
+        }
+    )
+    with gate.install(default_rs_env, obs, enabled=True):
+        pass
+
+    corrupted_env = _FakeEnv(
+        {
+            "agentview_image": _make_observable(10, _corrupter=lambda x: x),
+            "robot0_eye_in_hand_image": _make_observable(20),
+        }
+    )
+    with (
+        pytest.raises(RuntimeError, match="corruptor"),
+        gate.install(corrupted_env, obs, enabled=True),
+    ):
+        pass
+
+    extra_cam_env = _FakeEnv(
+        {
+            "agentview_image": _make_observable(10),
+            "robot0_eye_in_hand_image": _make_observable(20),
+            "frontview_image": _make_observable(30),
+        }
+    )
+    with (
+        pytest.raises(RuntimeError, match="unexpected active image observable"),
+        gate.install(extra_cam_env, obs, enabled=True),
+    ):
+        pass
+
+
+def test_libero_pro_manifest_keeps_autotune_default_and_enables_camera_gating(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from roboscope_kit.runtime.benchmark import WorkerContext, cli
+
+    repo_root = Path(__file__).resolve().parents[3]
+    repo_manifest = repo_root / "benchmarks" / "libero_pro" / "benchmark-manifest.json"
+    manifest_data = json.loads(repo_manifest.read_text(encoding="utf-8"))
+    assert "concurrency" not in manifest_data["defaults"]
+    assert "replicas" not in manifest_data["defaults"]
+    assert "cuda_mps" not in manifest_data["defaults"]
+    manifest_data["runtime"] = {
+        "python": sys.executable,
+        "benchmark_root": str(tmp_path),
+        "config_path": str(tmp_path / "config.yaml"),
+    }
+    manifest_path = tmp_path / "benchmark-manifest.json"
+    manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps({"schema_version": 2, "command": [sys.executable], "cwd": str(tmp_path)}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(cli, "detect_gpu_devices", lambda: ("0",))
+    captured: list[dict[str, object]] = []
+
+    def fake_run_candidate(**kwargs: object) -> dict[str, object]:
+        from roboscope_kit.policy import PolicyExecutionContract
+
+        adapter = kwargs["factory"].create(kwargs["request"], kwargs["manifest"])  # type: ignore[attr-defined]
+        worker_spec = adapter.worker_process(
+            WorkerContext(
+                worker_id=0,
+                gpu_slot=0,
+                gpu_device="0",
+                replica_id=0,
+                replica_port=0,
+                replica_socket=tmp_path / "policy.sock",
+                queue_dir=tmp_path / "queue",
+                state_dir=tmp_path / "state",
+                output_dir=tmp_path / "worker-out",
+                execution_contract=PolicyExecutionContract(
+                    benchmark="libero_pro",
+                    action_representation="libero.delta-eef-v1",
+                ),
+            )
+        )
+        meta = adapter.metadata()
+        captured.append(
+            {
+                "meta": meta,
+                "command": worker_spec.command,
+                "env": worker_spec.env,
+            }
+        )
+        return {
+            "result": {"successes": 1},
+            "benchmark": meta,
+            "inference": {"execution_contract": {"active_fast_optimizations": []}},
+        }
+
+    monkeypatch.setattr(cli, "run_candidate", fake_run_candidate)
+    out = tmp_path / "fixed-run"
+    assert (
+        cli.main(
+            [
+                "--benchmark", "libero_pro",
+                "--suite", "libero_goal_object",
+                "--benchmark-manifest", str(manifest_path),
+                "--policy-config", str(policy_path),
+                "--checkpoint-source", str(tmp_path),
+                "--concurrency", "16",
+                "--replicas", "4",
+                "--run-cache", "off",
+                "--output-dir", str(out),
+            ]
+        )
+        == 0
+    )
+    result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert result["benchmark"]["policy_encoding"] == "msgpack"
+    assert result["benchmark"]["chunk_camera_rendering"] is True
+    assert "--chunk-camera-rendering" in captured[-1]["command"]  # type: ignore[operator]
+    assert captured[-1]["env"]["ROBOSCOPE_POLICY_ENCODING"] == "msgpack"  # type: ignore[index]
+
+
+def test_libero_pro_adapter_validates_runtime_flags(tmp_path: Path) -> None:
+    config = LiberoProRuntimeConfig(
+        python=tmp_path / "python",
+        libero_home=tmp_path / "libero",
+        libero_config_path=tmp_path / "config.yaml",
+        suite="libero_goal_object",
+        num_tasks=10,
+        num_trials=2,
+        policy_encoding="msgpack",
+        chunk_camera_rendering=True,
+    )
+    meta = LiberoProBenchmarkAdapter(config).metadata()
+    assert meta["policy_encoding"] == "msgpack"
+    assert meta["chunk_camera_rendering"] is True
 
 
 @pytest.mark.parametrize("dtype", (np.float32, np.float64))

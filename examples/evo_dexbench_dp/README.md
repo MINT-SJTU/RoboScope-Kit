@@ -17,7 +17,7 @@ Twelve checkpoints therefore cover all 30 tasks. They come from the Evo-DexBench
 
 Put them in one directory with a `roboscope-checkpoints.json` naming each file relative to it, as in
 [`roboscope-checkpoints.example.json`](roboscope-checkpoints.example.json), and pass that directory
-as `--checkpoint-source`. `load()` loads the checkpoints of the selected suite and rejects files of
+as `--checkpoint`. `load()` loads the checkpoints of the selected suite and rejects files of
 the other variant. Double3 checkpoints were trained on the `interaction` camera instead of `context`;
 the observation keys stored in each checkpoint select the cameras.
 
@@ -34,8 +34,9 @@ commit the example names, fetched shallowly and checked unmodified. Upstream pin
 datasets, and `six`, which the checkpoints' Hydra workspace imports, is added. The installer ends by
 importing the loader and that workspace.
 
-Write a policy config with this environment's interpreter, as in
-[`roboscope-policy.json`](roboscope-policy.json), and run the commands in the benchmark README.
+Pass the Policy directly to `roboscope eval` with
+`--policy "/sim/evo-dexbench-dp/env/bin/python examples/evo_dexbench_dp/policy.py"` as shown in the
+benchmark README.
 
 ## CUDA-graph sampling
 
@@ -62,15 +63,17 @@ which registers the `dp_t` and `dp_c` client policies, then serve one checkpoint
   --log /results/native-m02.jsonl
 ```
 
-`run_kit.py` runs the Kit CLI on the same task subset; all arguments pass to `roboscope` unchanged:
+Run the Kit CLI on the same task with `--tasks` (or use the helper `run_kit.py` with
+`EVO_DEXBENCH_TASKS=m02_v1`):
 
 ```bash
-EVO_DEXBENCH_TASKS=m02_v1 python examples/evo_dexbench_dp/run_kit.py \
-  eval evo_dexbench single_hand --episodes 100 --concurrency 1 --replicas 1 \
-  --benchmark-manifest /sim/evo-dexbench/benchmark-manifest.json \
-  --policy-config /workspace/evo-dexbench-policy.json \
-  --checkpoint-source /models/evo-dexbench-dp-t --output-dir /results/kit-m02
+roboscope eval evo_dexbench single_hand --tasks m02_v1 --episodes 100 \
+  --concurrency 1 --replicas 1 \
+  --runtime /sim/evo-dexbench \
+  --policy "/sim/evo-dexbench-dp/env/bin/python examples/evo_dexbench_dp/policy.py" \
+  --checkpoint /models/evo-dexbench-dp-t --output-dir /results/kit-m02
 ```
 
-One Worker runs the native four environments, so both paths do the same work. The 2026-11-24 result
-is in the [protocol](../../packages/roboscope-kit/docs/evo-dexbench-protocol.md#validation).
+One Worker runs the native four environments, so both paths do the same work. The full 29-task
+native comparison (plus 3 native repeatability controls and centralized rendering benchmarks) is in
+the [protocol](../../packages/roboscope-kit/docs/evo-dexbench-protocol.md#validation).

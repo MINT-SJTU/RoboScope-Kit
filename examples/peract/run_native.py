@@ -3,8 +3,8 @@
 
 """Run PerAct's own ``eval.py`` on the RLBench runtime and log every episode it executes.
 
-    <runtime>/env/bin/python examples/peract/run_native.py --runtime /sim/rlbench \\
-        --checkpoint-source /models/peract --output /runs/peract-native [--task close_jar ...]
+    <runtime>/env/bin/python examples/peract/run_native.py --runtime ./runtimes/rlbench \\
+        --checkpoint-source ./models/peract --output ./runs/peract-native [--task close_jar ...]
 
 This is the native entry point the Kit is compared with: the pinned PerAct ``eval.py`` with the
 README's test command (all requested tasks in one process, ``eval_envs=1``, episodes 0..24 of
