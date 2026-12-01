@@ -360,6 +360,12 @@ performance work all help, and questions are contributions too. Open an
 [`CONTRIBUTING.md`](CONTRIBUTING.md) for how to set up a checkout, run the checks, and what a pull request
 needs. Performance pull requests need a same-machine A/B measurement.
 
+## Contributors
+
+<a href="https://github.com/MINT-SJTU/RoboScope-Kit/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=MINT-SJTU/RoboScope-Kit" alt="RoboScope Kit contributors" />
+</a>
+
 ## Citation
 
 If you find RoboScope Kit helpful in your research, please consider citing our work:
