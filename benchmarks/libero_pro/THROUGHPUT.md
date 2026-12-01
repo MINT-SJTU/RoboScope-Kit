@@ -135,24 +135,23 @@ Every suite completed all `500` expected `(task_id, episode_index)` pairs (`8,00
 
 ## Reproduction
 
-Build a clean simulator runtime (`benchmarks/libero_pro/build-runtime.sh /sim/libero-pro`), prepare the
-StarVLA snapshot (`examples/starvla/prepare_snapshot.py libero_pro /models/starvla-libero-pro`), and set
-`OMP_NUM_THREADS=1`:
+Build a clean simulator runtime (`roboscope build libero_pro`, which installs into
+`~/.roboscope/benchmarks/libero_pro` by default), prepare the StarVLA snapshot
+(`python examples/starvla/prepare_snapshot.py libero_pro ./models/starvla-libero-pro`), and run from the
+StarVLA checkout (or set `STARVLA_ROOT`):
 
 ```bash
 # Default diagonal Autotune (selects K=16, g=4 under --cuda-mps on a 48 GiB RTX 4090)
 roboscope eval libero_pro libero_goal_object \
   --checkpoint ./models/starvla-libero-pro \
-  --runtime /sim/libero-pro \
-  --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
+  --policy "OMP_NUM_THREADS=1 /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py" \
   --cuda-mps --run-cache off \
   --output-dir ./runs/libero-pro-autotune/libero_goal_object
 
 # Matched fixed K=16, g=4 reproduction under CUDA MPS
 roboscope eval libero_pro libero_goal_object \
   --checkpoint ./models/starvla-libero-pro \
-  --runtime /sim/libero-pro \
-  --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
+  --policy "OMP_NUM_THREADS=1 /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py" \
   --concurrency 16 --replicas 4 --cuda-mps --run-cache off \
   --output-dir ./runs/libero-pro-k16g4/libero_goal_object
 ```

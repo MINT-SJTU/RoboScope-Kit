@@ -1,6 +1,7 @@
 # LIBERO-Pro runtime
 
-Build the pinned Linux x86_64 simulator runtime with `build-runtime.sh <install-dir>`. The builder
+Build the pinned Linux x86_64 simulator runtime with `roboscope build libero_pro` (installs into
+`~/.roboscope/benchmarks/libero_pro` by default, or pass a directory with `build-runtime.sh <install-dir>`). The builder
 verifies the `Zxy-MLlab/LIBERO-PRO` commit, all 320 perturbed BDDL and initial-state SHA-256 digests,
 the CPython 3.11.18 conda lock, and `roboscope check`.
 

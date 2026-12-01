@@ -127,12 +127,27 @@ checkpoints, matching all native records. From
 | 8 | 226.6 ± 3.3 | **182.7 ± 0.5** | **2.33×** | 32.5–32.6 |
 | 12 | 192.5 ± 3.9 | 184.1 ± 0.4 | 2.32× | 47.3–47.4 |
 
+## LIBERO-Pro
+
+500 episodes on `libero_goal_object` (10 tasks × 50 initial states, seed 7) on one 48 GiB RTX 4090 with
+[`StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1`](https://huggingface.co/StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1) at `K16/g4` with
+CUDA MPS, three interleaved runs per arm (`--run-cache off`, canonical 256 × 256 RGB, `max_batch_size=1`). All six runs
+completed 500/500 episodes with 0/500 3-vs-3 opposite outcomes. From
+[`benchmarks/libero_pro/THROUGHPUT.md`](../benchmarks/libero_pro/THROUGHPUT.md):
+
+| Configuration | Eval time (mean ± SD) | Throughput (mean ± SD) | Speedup | Successes (mean ± SD) |
+| --- | ---: | ---: | ---: | ---: |
+| Kit baseline (`K16/g4`, CUDA MPS, JSON) | 305.16 ± 3.59 s (5.1 min) | 269.68 ± 2.92 steps/s | 1.000× | 340.0 ± 3.0 (68.0%) |
+| **Kit optimized** (`chunk_camera_rendering` + `msgpack`) | **277.72 ± 3.98 s (4.6 min)** | **295.32 ± 2.65 steps/s** | **1.099×** | **343.0 ± 4.6 (68.6%)** |
+
+Run records: [`pr214-libero-pro-evidence-2026-12-01`](https://github.com/Tab-ibito/RoboScope-Kit/releases/tag/pr214-libero-pro-evidence-2026-12-01).
+
 ## Other validated benchmarks
 
 All remaining benchmarks in the repository have native-comparison or acceptance validation without cross-system
 speedup measurements:
 
-- **LIBERO-Plus / LIBERO-Pro:** [LIBERO protocol](../packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md)
+- **LIBERO-Plus:** [LIBERO protocol](../packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md)
 - **RoboCasa GR-1 Tabletop:** [Benchmark manifest](../benchmarks/robocasa/benchmark-manifest.json)
 - **CALVIN:** [CALVIN protocol](../packages/roboscope-kit/CALVIN_EVALUATION_PROTOCOL.md)
 - **MetaWorld:** [MetaWorld protocol](../packages/roboscope-kit/METAWORLD_EVALUATION_PROTOCOL.md)
