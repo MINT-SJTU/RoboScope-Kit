@@ -15,6 +15,7 @@
   <a href="https://arxiv.org/abs/2611.03850">Paper</a> ·
   <a href="https://mint-sjtu.github.io/RoboScope-Kit/">Project page</a> ·
   <a href="packages/roboscope-kit/README.md">Package guide</a> ·
+  <a href="https://github.com/MINT-SJTU/RoboScope-Kit/releases">Releases</a> ·
   <a href="packages/roboscope-kit/CHANGELOG.md">Changelog</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>

@@ -25,8 +25,9 @@ performance work all help, and questions are contributions too. If you are unsur
   in English. The type is one of `feat`, `fix`, `perf`, `docs`, `refactor`, `test`, `build`, `ci`, or
   `chore`; the scope is a benchmark or component, such as `robodojo`, `libero`, `sdk`, or `autotune`, or
   `repo` for repository-wide work. For example: `perf(robodojo): improve RoboDojo evaluation throughput`.
-- **Code changes bump the version** in `pyproject.toml` and `uv.lock` and add a `CHANGELOG.md` entry, as
-  described in [Releases](#releases). Documentation-only changes need no bump.
+- **User-visible code changes add a note under `## Unreleased`** in `packages/roboscope-kit/CHANGELOG.md`.
+  Keep the development version in `pyproject.toml` and `uv.lock` unchanged; maintainers bump the version when
+  cutting a release, as described in [Releases](#releases). Documentation-only changes need no changelog entry.
 - **Simulator environments change only through `benchmarks/<benchmark>/build-runtime.sh`** and its pin
   files, so a clean build reproduces them. Do not patch an installed environment by hand.
 - **Benchmark rules and scoring stay unchanged.** Keep each manifest consistent with its build script, and do
@@ -40,11 +41,14 @@ performance work all help, and questions are contributions too. If you are unsur
 
 ## Pull request merges
 
-- Maintainers squash and merge pull requests, using the PR title as the squash commit title.
+- Target `main` for regular pull requests (`release/*` only for maintainer backports).
+- Maintainers squash and merge pull requests once `SDK compatibility gate` passes, using the PR title as the
+  squash commit title.
 - Delete the head branch after its PR is merged. Contributors can delete branches in their own forks;
   automatic deletion for a fork depends on the fork's settings.
 - Before merging, check whether another open PR uses the head branch as its base. Deleting the branch can
-  retarget that PR, so check its base and diff afterwards. Keep long-lived branches such as `website-dist`.
+  retarget that PR, so check its base and diff afterwards. Keep long-lived branches such as `website-dist`
+  and active `release/*` branches.
 
 ## Coding agents are welcome
 
@@ -114,17 +118,26 @@ to build its test matrix and fails when it drifts from the official lifecycle.
 
 ## Releases
 
-Releases are automatic. GitHub Actions (`.github/workflows/sdk-compatibility.yml`) is the only publisher.
+Releases are published by GitHub Actions (`.github/workflows/sdk-compatibility.yml`) from version tags
+(`v<version>`). Pull requests and pushes to `main` or `release/*` run the full compatibility matrix without
+publishing.
 
-1. Bump the version in `packages/roboscope-kit/pyproject.toml` and `uv.lock`, and add a `CHANGELOG.md`
-   entry headed `## <version> - <YYYY-MM-DD>`.
-2. Merge the change to `main`.
-3. CI builds the wheel and sdist once, tests them on every supported Python version, uploads them to PyPI
-   with the `PYPI_API_TOKEN` repository secret, then checks the published hashes and a clean install.
+1. Open and merge a `chore(release): release <version>` PR that sets `<version>` in
+   `packages/roboscope-kit/pyproject.toml` and `uv.lock`, and dates the section
+   `## <version> - <YYYY-MM-DD>` in `packages/roboscope-kit/CHANGELOG.md`.
+2. Push the matching `v<version>` tag on the merged release commit.
+3. CI validates the tag, `uv.lock`, and changelog section, builds the wheel and sdist once, tests them on
+   every supported Python version, uploads them to PyPI with the `PYPI_API_TOKEN` repository secret, verifies
+   the published hashes and a clean install, and creates the GitHub Release with attached artifacts and
+   changelog notes.
+4. On `main`, follow the release by bumping `pyproject.toml` and `uv.lock` back to the next `.dev0` version.
 
-A version that is already on PyPI is never uploaded again; CI only re-checks the install. Pull requests run
-the tests but never publish. To retry a failed upload, run the `SDK compatibility` workflow manually on
-`main`.
+A version already on PyPI is skipped on upload while hash verification, install verification, and GitHub
+Release asset syncing still run. To retry a failed release, run the `SDK compatibility` workflow manually on
+the `v<version>` tag.
+
+For an urgent patch to an older minor release after `main` has moved on, maintainers branch `release/0.X` on
+demand from `v0.X.Y`, cherry-pick the fix via PR, prepare the patch release commit, and tag `v0.X.(Y+1)`.
 
 By contributing, you agree that your contributions are licensed under the project's
 [Apache License 2.0](LICENSE).
