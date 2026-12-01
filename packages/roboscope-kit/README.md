@@ -667,12 +667,14 @@ policy.
 Read the installed version with `importlib.metadata.version("roboscope-kit")`; `roboscope_kit.__version__`
 is not public API.
 
-Releases are published automatically. To release, update the version in `pyproject.toml` and `uv.lock`, add
-a changelog section headed `## <version> - <YYYY-MM-DD>` that lists every user-visible API,
-`Policy`-lifecycle, and wire-protocol change, and merge to `main`. GitHub Actions then builds the wheel and
-sdist, tests them on every supported Python version, uploads them with the `PYPI_API_TOKEN` repository
-secret, and checks the published hashes and a clean install. A version already on PyPI is not uploaded
-again. To retry a failed upload, run the `SDK compatibility` workflow manually on `main`.
+Releases are published from version tags (`v<version>`) by GitHub Actions. To cut a release, merge a
+`chore(release): release <version>` pull request that sets the version in `pyproject.toml` and `uv.lock` and
+adds a dated `## <version> - <YYYY-MM-DD>` section to `CHANGELOG.md` listing every user-visible API,
+`Policy`-lifecycle, and wire-protocol change, then push the matching `v<version>` tag. GitHub Actions
+validates the tag and metadata, builds the wheel and sdist, tests them on every supported Python version,
+uploads them with the `PYPI_API_TOKEN` repository secret, verifies the published hashes and a clean install,
+and creates the GitHub Release. A version already on PyPI is skipped on upload. To retry a failed release,
+run the `SDK compatibility` workflow manually on the `v<version>` tag.
 
 `CHANGELOG.md` ships in the sdist but not in the wheel.
 
