@@ -256,12 +256,10 @@ ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 
 
 ```bash
 git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
-uv pip install uv==0.11.14
-bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+roboscope build robomimic ./runtimes/robomimic
 python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
 
 roboscope eval robomimic ph_low_dim --quick-test \
-    --runtime ./runtimes/robomimic \
     --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
     --checkpoint ./models/robomimic-zoo
 ```
@@ -270,8 +268,8 @@ roboscope eval robomimic ph_low_dim --quick-test \
 roboscope eval robomimic/ph_low_dim: 1/1 episodes succeeded (100.0%), evaluation 14 s, wall 21 s; results in ...
 ```
 
-Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
-`python -m pip install uv==0.11.14`. `--policy` starts the Policy with the simulator environment's
+The build needs `git` and `uv`; in a conda environment install uv with `python -m pip install uv`. The clone
+provides the example Policy and its checkpoint downloader. `--policy` starts the Policy with the simulator environment's
 Python, which holds the robomimic and torch the checkpoints need. On a 54 Mb/s connection the build took 15
 minutes and the checkpoints 32 s; the quick test ran on one RTX 3080. Without `--quick-test` the command
 tunes its concurrency and runs all 250 episodes. The

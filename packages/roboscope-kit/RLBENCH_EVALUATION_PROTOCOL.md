@@ -65,7 +65,7 @@ RLBench table only for the same test split and the same aggregation (section 7).
 
 The RLBench simulator is not a dependency of `roboscope-kit`. Build it with
 [`benchmarks/rlbench/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/rlbench/build-runtime.sh) `--accept-licenses <install-dir>`
-(Linux x86_64, uv 0.11.14, git, curl, `tar` with xz, network access, and an Xvfb server; no GPU is needed
+(Linux x86_64, uv, git, curl, `tar` with xz, network access, and an Xvfb server; no GPU is needed
 for the simulator). It installs a uv-managed CPython 3.11.15 under `<install-dir>/python` and a venv under
 `<install-dir>/env`:
 

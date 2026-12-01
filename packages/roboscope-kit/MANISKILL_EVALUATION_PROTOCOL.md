@@ -197,7 +197,7 @@ Source-supplied checksums and immutable official archive overrides are verified 
 ```
 
 The source/library cache overrides are `MANISKILL_SOURCE_ARCHIVE` and
-`MANISKILL_PHYSX_GPU_LIBRARY`. The required uv version is `0.11.14`. Assets and models retain
+`MANISKILL_PHYSX_GPU_LIBRARY`. The build needs `uv`. Assets and models retain
 their upstream licenses and download requirements. Their technical availability is tracked
 separately from license permission and real-policy/native acceptance.
 

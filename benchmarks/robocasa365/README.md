@@ -8,7 +8,7 @@ It is tracked in [issue #97](https://github.com/MINT-SJTU/RoboScope-Kit/issues/9
 
 ## Build and run
 
-Use Linux x86_64, Python 3.11, uv 0.11.14, Git, NVIDIA EGL libraries and a CUDA
+Use Linux x86_64, Python 3.11, uv, Git, NVIDIA EGL libraries and a CUDA
 GPU. Install the [official Diffusion Policy example](../../examples/robocasa365_diffusion/README.md)
 in its separate inference environment. The simulator uses CPU torch for
 imported playback utilities and excludes interactive device and training tools.
@@ -17,11 +17,11 @@ Allow space for six asset ZIPs (about 10.99 GB), their extracted files (about
 environments and model weights.
 
 ```bash
-python -m pip install ./packages/roboscope-kit
-KIT_PYTHON="$(command -v python)" \
-  ROBOSCOPE_ROBOCASA365_ASSETS_DIR=./data/robocasa365-downloads \
-  bash benchmarks/robocasa365/build-runtime.sh ./runtimes/robocasa365
+ROBOSCOPE_ROBOCASA365_ASSETS_DIR=./data/robocasa365-downloads \
+  roboscope build robocasa365 ./runtimes/robocasa365
 ```
+
+Without `ROBOSCOPE_ROBOCASA365_ASSETS_DIR` the asset ZIPs are downloaded into `<install-dir>/downloads`.
 
 `ROBOSCOPE_ROBOCASA365_PYTHON` can select an existing absolute Python 3.11
 executable instead of downloading one; it must remain available after building.

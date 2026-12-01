@@ -57,7 +57,7 @@ robomimic study only for the same task setting and the same aggregation (section
 
 The robomimic simulator is not a dependency of `roboscope-kit`. Build it with
 [`benchmarks/robomimic/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/build-runtime.sh) `<install-dir>`
-(Linux x86_64, uv 0.11.14, git, network access). The script installs a uv-managed CPython 3.11 under
+(Linux x86_64, uv, git, network access). The script installs a uv-managed CPython 3.11 under
 `<install-dir>/python` and a venv under `<install-dir>/env` with exactly
 [`runtime-requirements.txt`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/runtime-requirements.txt),
 all from PyPI and GitHub:
@@ -383,7 +383,7 @@ and, for the comparison, `comparison.json`, `native-episodes.jsonl`, and one ups
 commands, with `CUDA_VISIBLE_DEVICES=0`:
 
 ```bash
-benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+roboscope build robomimic ./runtimes/robomimic
 python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
 roboscope check robomimic ./runtimes/robomimic/benchmark-manifest.json \
     --output-dir ./runs/robomimic-self-test

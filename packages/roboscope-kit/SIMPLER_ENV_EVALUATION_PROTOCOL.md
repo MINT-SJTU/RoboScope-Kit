@@ -81,7 +81,7 @@ whether the requested workload is the full matrix; it is the same on every shard
 
 The simulator is not a dependency of `roboscope-kit`. Build it with
 [`benchmarks/simpler_env/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/simpler_env/build-runtime.sh)
-`<install-dir>` (Linux x86_64, git, uv 0.11.14, network access, an NVIDIA GPU with a Vulkan driver). It
+`<install-dir>` (Linux x86_64, git, uv, network access, an NVIDIA GPU with a Vulkan driver). It
 installs uv-managed CPython 3.11.15 and a venv with exactly
 [`runtime-requirements.txt`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/simpler_env/runtime-requirements.txt),
 then SimplerEnv and its `ManiSkill2_real2sim` submodule editable from a checkout at the pinned commits

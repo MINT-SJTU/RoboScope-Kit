@@ -25,7 +25,7 @@ set -Eeuo pipefail
 # Nothing licensed is committed to the repository: everything is downloaded from its
 # official source and checked against the SHA-256 or commit pinned here.
 #
-# Host prerequisites: git, curl, sha256sum, tar with xz, uv 0.11.14, and an Xvfb server on
+# Host prerequisites: git, curl, sha256sum, tar with xz, uv, and an Xvfb server on
 # PATH or in XVFB (for example Ubuntu's xvfb package). CoppeliaSim renders the cameras with
 # Mesa's llvmpipe on a private Xvfb display per worker; no GPU is used by the simulator.
 #
@@ -90,14 +90,10 @@ for executable in git curl sha256sum tar xz; do
   }
 done
 command -v uv >/dev/null 2>&1 || {
-  echo "uv 0.11.14 is required to build the RLBench runtime" >&2
+  echo "uv is required to build the RLBench runtime; install it with: python -m pip install uv" >&2
   exit 3
 }
 UV_BIN="$(command -v uv)"
-if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the RLBench runtime, found $("${UV_BIN}" --version); install it into the active environment with: uv pip install uv==0.11.14 (or: python -m pip install uv==0.11.14)" >&2
-  exit 3
-fi
 XVFB_BIN="${XVFB:-$(command -v Xvfb || true)}"
 if [[ -z "${XVFB_BIN}" || ! -x "${XVFB_BIN}" ]]; then
   echo "Xvfb is required for headless rendering: install it (Ubuntu: xvfb) or set XVFB=/path/to/Xvfb" >&2
@@ -231,7 +227,11 @@ fi
 # Python environment. Keep the interpreter inside <install-dir> so the environment does not
 # depend on the user's uv cache.
 export UV_PYTHON_INSTALL_DIR="${PYTHON_INSTALL_DIR}"
-"${UV_BIN}" python install --no-bin --no-progress "${PYTHON_VERSION}"
+export UV_PYTHON_INSTALL_BIN=0
+"${UV_BIN}" python install --managed-python --no-progress "${PYTHON_VERSION}" || {
+  echo "uv could not install CPython ${PYTHON_VERSION} (found $("${UV_BIN}" --version)). If it does not know the option or the version above, update it with: uv self update (or: python -m pip install --upgrade uv)" >&2
+  exit 3
+}
 if [[ ! -x "${PYTHON}" ]]; then
   "${UV_BIN}" venv \
     --python "${PYTHON_VERSION}" \

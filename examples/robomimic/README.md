@@ -35,7 +35,7 @@ it to `env.step`.
 1. Build the simulator runtime; it also holds the pinned robomimic and torch that this Policy uses:
 
    ```bash
-   benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+   roboscope build robomimic ./runtimes/robomimic
    ```
 
 2. Download the checkpoints (about 40 MB). The model zoo publishes no license of its own; check the

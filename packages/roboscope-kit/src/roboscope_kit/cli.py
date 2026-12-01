@@ -53,8 +53,11 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.LIBERO: 10,
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
+    BenchmarkName.METAWORLD: 2,
     BenchmarkName.ROBOCASA: 20,
+    BenchmarkName.ROBOCASA365: 45,
     BenchmarkName.ROBOINF: 45,
+    BenchmarkName.ROBOMIMIC: 12,
     BenchmarkName.ROBOTWIN: 45,
 }
 
