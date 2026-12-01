@@ -1366,13 +1366,36 @@ def test_rlbench_build_script_license_preflight_and_tools_guard(tmp_path):
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("needs bash")
+    # Build a clean fake PATH that has all required tools (including stubbed uv) and no Xvfb.
+    host = tmp_path / "host"
+    host.mkdir()
+    for tool in ("dirname", "install", "grep", "cat", "rm", "mkdir", "chmod", "basename", "printf"):
+        found = shutil.which(tool)
+        if found is not None:
+            (host / tool).symlink_to(found)
+    for stub_name, body in (
+        ("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac'),
+        ("git", "exit 0"),
+        ("curl", "exit 0"),
+        ("sha256sum", "exit 0"),
+        ("tar", "exit 0"),
+        ("xz", "exit 0"),
+        ("uv", "exit 0"),
+    ):
+        stub = host / stub_name
+        stub.write_text(f"#!{bash}\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+
     target = tmp_path / "rlb"
     env = {
-        **os.environ,
+        "PATH": str(host),
+        "HOME": str(tmp_path),
         "KIT_PYTHON": sys.executable,
-        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
         "XVFB": "",
     }
+    src = Path(__file__).resolve().parents[1] / "src"
+    if src.is_dir():
+        env["PYTHONPATH"] = str(src)
     # Without --accept-licenses on non-interactive stdin: exits non-zero and creates nothing.
     refused = subprocess.run(
         [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target)],
@@ -1385,13 +1408,9 @@ def test_rlbench_build_script_license_preflight_and_tools_guard(tmp_path):
     (target / "tools").mkdir(parents=True)
     sentinel = target / "tools" / "keep.txt"
     sentinel.write_text("user-data", encoding="utf-8")
-    no_xvfb_path = ":".join(
-        part for part in os.environ.get("PATH", "").split(":") if not (Path(part) / "Xvfb").is_file()
-    )
     guarded = subprocess.run(
         [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target), "--accept-licenses"],
-        env={**env, "PATH": no_xvfb_path},
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
     )
     assert guarded.returncode == 5, guarded.stderr
     assert "not a RoboScope conda tools directory" in guarded.stderr
