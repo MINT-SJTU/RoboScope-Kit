@@ -36,6 +36,7 @@ from typing import Any
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.licenses import (
     ACCEPT_OPTION,
+    ACCEPTED_NAME,
     BENCHMARK_LICENSES,
     accept_environment,
     describe,
@@ -1038,17 +1039,25 @@ def registered_runtime_environment() -> dict[str, str]:
     }
 
 
-def confirm_licenses(benchmark: BenchmarkName, install_dir: Path, accepted: bool) -> None:
+def confirm_licenses(
+    benchmark: BenchmarkName, install_dir: Path, accepted: bool, *, explicit_dir: bool = True,
+) -> None:
     """Refuse to build until the benchmark's licenses are accepted, asking on a terminal."""
 
     pending = [] if accepted else pending_licenses(benchmark, install_dir)
     if not pending:
         return
     if sys.stdin is None or not sys.stdin.isatty():
-        command = f"{PROG} build {benchmark.value} {install_dir}"
+        guidance = how_to_accept(
+            pending,
+            f"{PROG} build {benchmark.value}",
+            install_dir if explicit_dir else None,
+            interactive_hint=True,
+            accepted_file=install_dir / ACCEPTED_NAME,
+        )
         raise UsageError(
-            f"building {benchmark.value} needs your agreement. Nothing was downloaded. "
-            f"First {how_to_accept(pending, command)}."
+            f"building {benchmark.value} requires accepting third-party license terms, and stdin is not an "
+            f"interactive terminal so it cannot prompt for confirmation. Nothing was downloaded.\n{guidance}"
         )
     print(f"{PROG} build {benchmark.value}: read these license terms before building:\n{describe(pending)}",
           file=sys.stderr)
@@ -1067,7 +1076,7 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
     check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
-    confirm_licenses(benchmark, install_dir, args.accept_licenses)
+    confirm_licenses(benchmark, install_dir, args.accept_licenses, explicit_dir=args.install_dir is not None)
     options = [ACCEPT_OPTION] if benchmark in BENCHMARK_LICENSES else []
     env = {
         **registered_runtime_environment(), **os.environ, **accept_environment(benchmark),

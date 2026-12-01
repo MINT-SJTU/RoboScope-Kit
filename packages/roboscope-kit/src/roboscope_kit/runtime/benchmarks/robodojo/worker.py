@@ -88,8 +88,8 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     root = args.benchmark_root.resolve()
     if pending := pending_licenses(BenchmarkName.ROBODOJO, root.parent):
         raise RuntimeError(
-            "RoboDojo needs your agreement: "
-            + how_to_accept(pending, f"roboscope build robodojo {root.parent}") + "."
+            "RoboDojo requires accepting third-party license terms before evaluation.\n"
+            + how_to_accept(pending, "roboscope build robodojo", root.parent)
         )
 
     run_id = f"roboscope-{uuid.uuid4().hex}"

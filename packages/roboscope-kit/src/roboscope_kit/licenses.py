@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -96,13 +97,32 @@ def describe(licenses: Sequence[License]) -> str:
     return "\n".join(f"  {item.name}:\n  {item.url}" for item in licenses)
 
 
-def how_to_accept(licenses: Sequence[License], command: str) -> str:
-    """The terms and the ways to accept them; ``command`` is the one that takes ``--accept-licenses``."""
+def how_to_accept(
+    licenses: Sequence[License],
+    command: str,
+    target: Path | str | None = None,
+    *,
+    interactive_hint: bool = False,
+    accepted_file: Path | None = None,
+) -> str:
+    """The terms and the ways to accept them; ``command`` takes ``--accept-licenses`` before ``target``."""
 
     variables = " ".join(f"{item.accept_env}=YES" for item in licenses if item.accept_env)
+    suffix = f" {shlex.quote(str(target))}" if target is not None else ""
+    full_command = f"{command} {ACCEPT_OPTION}{suffix}"
+    alternatives = []
+    if variables:
+        alternatives.append(f"set {variables}")
+    if interactive_hint:
+        alternatives.append("re-run in an interactive terminal to confirm")
+    tail = f"\nor {', or '.join(alternatives)}." if alternatives else "."
+    saved = (
+        f" Acceptance is saved in {accepted_file} for future builds and evaluations."
+        if accepted_file else ""
+    )
     return (
-        f"read these license terms:\n{describe(licenses)}\n"
-        f"To accept them, run `{command} {ACCEPT_OPTION}`" + (f" or set {variables}" if variables else "")
+        f"Read these license terms:\n{describe(licenses)}\n"
+        f"To accept them, run:\n  {full_command}{tail}{saved}"
     )
 
 
@@ -116,8 +136,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     pending = [] if args.accept else pending_licenses(args.benchmark, args.install_dir)
     if pending:
-        message = how_to_accept(pending, f"build-runtime.sh {args.install_dir}")
-        print(f"{args.benchmark.value}: {message}.", file=sys.stderr)
+        message = how_to_accept(
+            pending, "build-runtime.sh", args.install_dir, accepted_file=args.install_dir / ACCEPTED_NAME,
+        )
+        name = args.benchmark.value
+        print(
+            f"{name}: building {name} requires accepting third-party license terms "
+            f"(build-runtime.sh does not prompt interactively). Nothing was downloaded.\n{message}",
+            file=sys.stderr,
+        )
         return 3
     record_licenses(args.benchmark, args.install_dir)
     return 0

@@ -1178,10 +1178,27 @@ def test_build_refuses_arguments_it_does_not_take(argv):
 def test_build_robodojo_without_a_terminal_names_the_terms_and_downloads_nothing(robodojo_build):
     with pytest.raises(cli.UsageError) as refused:
         robodojo_build.build()
-    assert OMNIVERSE_URL in str(refused.value)
-    assert f"roboscope build robodojo {robodojo_build.target} --accept-licenses" in str(refused.value)
-    assert "OMNI_KIT_ACCEPT_EULA=YES" in str(refused.value)
+    message = str(refused.value)
+    assert "not an interactive terminal" in message
+    assert OMNIVERSE_URL in message
+    assert f"roboscope build robodojo --accept-licenses {robodojo_build.target}" in message
+    assert "OMNI_KIT_ACCEPT_EULA=YES" in message
+    assert str(robodojo_build.record) in message
     assert not robodojo_build.calls and not robodojo_build.target.exists()
+
+
+def test_build_robodojo_default_dir_without_a_terminal_omits_dir_in_command(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
+    stdin = io.StringIO("")
+    stdin.isatty = lambda: False
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError) as refused:
+        cli.command_build(_parse("build", "robodojo"), run=lambda *a, **kw: pytest.fail("should not run"))
+    message = str(refused.value)
+    assert "not an interactive terminal" in message
+    assert "  roboscope build robodojo --accept-licenses\n" in message
+    assert str(cli.benchmarks_dir() / "robodojo" / "accepted-licenses.json") in message
 
 
 @pytest.mark.parametrize("answer", ["n\n", "\n", "", "no\n", "yeah\n"])
@@ -1237,8 +1254,13 @@ def test_build_robodojo_variable_must_say_yes(robodojo_build, monkeypatch, varia
 
 def test_build_script_license_step_refuses_without_acceptance(home, monkeypatch, capsys):
     monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
-    assert licenses.main(["robodojo", str(home / "rd")]) == 3
-    assert OMNIVERSE_URL in capsys.readouterr().err and not (home / "rd").exists()
+    target = home / "rd"
+    assert licenses.main(["robodojo", str(target)]) == 3
+    err = capsys.readouterr().err
+    assert "does not prompt interactively" in err
+    assert OMNIVERSE_URL in err
+    assert f"build-runtime.sh --accept-licenses {target}" in err
+    assert not target.exists()
 
 
 def _run_robodojo_preflight(tmp_path, libc, *, tools=("git", "curl", "sha256sum", "gcc")):
