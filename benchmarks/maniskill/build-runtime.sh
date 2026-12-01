@@ -9,6 +9,22 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]] || {
   echo "ManiSkill runtime builds require Linux x86_64" >&2; exit 3;
 }
+for executable in curl tar sha256sum; do
+  command -v "$executable" >/dev/null || {
+    echo "Missing required executable: $executable" >&2; exit 3;
+  }
+done
+UV_BIN="${UV_BIN:-uv}"
+command -v "$UV_BIN" >/dev/null || {
+  echo "uv is required; set UV_BIN to its executable, or install it with: python -m pip install uv" >&2; exit 3;
+}
+KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
+KIT_VERSION="$("$KIT_PYTHON" -c 'from importlib.metadata import version; print(version("roboscope-kit"))' 2>/dev/null || true)"
+KIT_MODULE="$("$KIT_PYTHON" -c 'import roboscope_kit; print(roboscope_kit.__file__)' 2>/dev/null || true)"
+if [[ -z "$KIT_VERSION" || -z "$KIT_MODULE" ]]; then
+  echo "KIT_PYTHON=$KIT_PYTHON cannot import roboscope_kit; install roboscope-kit into it or set KIT_PYTHON" >&2
+  exit 3
+fi
 install -d -m 0755 "$1"
 INSTALL_DIR="$(cd -- "$1" && pwd -P)"
 SOURCE_COMMIT="baab60ede2e89167c1b7aaed41a9aa8e690a9d1e"
@@ -23,12 +39,8 @@ PHYSX_VERSION="105.1-physx-5.3.1.patch0"
 PHYSX_PARENT="$RUNTIME_HOME/.sapien/physx/$PHYSX_VERSION"
 PHYSX_LIBRARY="$PHYSX_PARENT/libPhysXGpu_64.so"
 PHYSX_URL="https://github.com/sapien-sim/physx-precompiled/releases/download/$PHYSX_VERSION/linux-so.zip"
-KIT_SOURCE="$(cd -- "$SCRIPT_DIR/../../packages/roboscope-kit" && pwd -P)"
-UV_BIN="${UV_BIN:-uv}"
-command -v "$UV_BIN" >/dev/null || {
-  echo "uv is required; set UV_BIN to its executable, or install it with: python -m pip install uv" >&2; exit 3;
-}
 export UV_PYTHON_INSTALL_DIR="$INSTALL_DIR/python"
+export UV_PYTHON_INSTALL_BIN=0
 export UV_NO_PROGRESS=1
 export PIP_CONFIG_FILE=/dev/null
 export PYTHONNOUSERSITE=1
@@ -136,7 +148,8 @@ fi
 }
 "$UV_BIN" pip install --python "$ENV_PYTHON" --requirement "$SCRIPT_DIR/runtime-requirements.txt"
 "$UV_BIN" pip install --python "$ENV_PYTHON" --no-deps --no-build-isolation "$SOURCE_ROOT"
-"$UV_BIN" pip install --python "$ENV_PYTHON" --no-deps --no-build-isolation "$KIT_SOURCE"
+# Remove any roboscope-kit left in the simulator env by an earlier build; the kit runs from PYTHONPATH.
+"$UV_BIN" pip uninstall --python "$ENV_PYTHON" roboscope-kit >/dev/null 2>&1 || true
 "$UV_BIN" pip check --python "$ENV_PYTHON"
 "$UV_BIN" pip freeze --python "$ENV_PYTHON" > "$INSTALL_DIR/runtime-requirements-resolved.txt"
 install -m 0644 "$SCRIPT_DIR/benchmark-manifest.json" "$INSTALL_DIR/benchmark-manifest.json"
@@ -156,7 +169,7 @@ done
 HOME="$RUNTIME_HOME" "$ENV_PYTHON" -I "$INSTALL_DIR/prepare-assets.py" \
   --benchmark-manifest "$INSTALL_DIR/benchmark-manifest.json" --asset-dir "$ASSET_ROOT" \
   "${ASSET_ARGUMENTS[@]}" --download --output "$INSTALL_DIR/asset-provenance.json"
-HOME="$RUNTIME_HOME" "$ENV_PYTHON" -I - "$INSTALL_DIR" "$SOURCE_COMMIT" "$SOURCE_SHA256" <<'PY'
+HOME="$RUNTIME_HOME" "$ENV_PYTHON" -I - "$INSTALL_DIR" "$SOURCE_COMMIT" "$SOURCE_SHA256" "$KIT_VERSION" "$KIT_MODULE" <<'PY'
 import hashlib
 import json
 import sys
@@ -164,7 +177,6 @@ from importlib.metadata import version
 from pathlib import Path
 
 import mani_skill
-import roboscope_kit
 import sapien
 import sapien.physx
 import torch
@@ -197,8 +209,8 @@ for relative in (
     })
 (root / "build-provenance.json").write_text(json.dumps({
     "source_commit": sys.argv[2], "source_archive_sha256": sys.argv[3],
-    "python": sys.version, "versions": versions, "kit_version": version("roboscope-kit"),
-    "kit_module": roboscope_kit.__file__, "maniskill_module": mani_skill.__file__,
+    "python": sys.version, "versions": versions, "kit_version": sys.argv[4],
+    "kit_module": sys.argv[5], "maniskill_module": mani_skill.__file__,
     "cuda_runtime": torch.version.cuda, "gpu": torch.cuda.get_device_name(0),
     "profile_asset_checksums": records,
     "physx_gpu_library": {
@@ -213,6 +225,6 @@ for relative in (
 print(json.dumps(versions))
 PY
 SELF_TEST_OUTPUT="$INSTALL_DIR/self-test-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-HOME="$RUNTIME_HOME" "$ENV_PYTHON" -I -m roboscope_kit check maniskill "$INSTALL_DIR" --output-dir "$SELF_TEST_OUTPUT"
+"$KIT_PYTHON" -m roboscope_kit check maniskill "$INSTALL_DIR" --output-dir "$SELF_TEST_OUTPUT"
 echo "Built ManiSkill $SOURCE_COMMIT in $INSTALL_DIR"
 echo "Self-test evidence: $SELF_TEST_OUTPUT"

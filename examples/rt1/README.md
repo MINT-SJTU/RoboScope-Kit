@@ -43,11 +43,11 @@ too, but reuses the SavedModel and encoder the first instance loaded. The return
 ## Run
 
 1. Build the SimplerEnv runtime; it also holds the pinned TensorFlow, TF-Agents, and SimplerEnv this Policy
-   uses. On a host with any Vulkan ICD besides `nvidia_icd.json` (the protocol explains why), export
-   `VK_ICD_FILENAMES=<dir>/nvidia_icd.json` first, for the build and every run below:
+   uses (on a host with Vulkan ICDs besides `nvidia_icd.json`, the build and Workers select `nvidia_icd.json`
+   automatically):
 
    ```bash
-   benchmarks/simpler_env/build-runtime.sh ./runtimes/simpler-env
+   roboscope build simpler_env ./runtimes/simpler-env
    ```
 
 2. Download the checkpoint (775 MB zip) and the Universal Sentence Encoder (550 MB). Neither ships a license

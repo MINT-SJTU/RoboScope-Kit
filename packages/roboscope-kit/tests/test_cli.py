@@ -872,11 +872,14 @@ def test_eval_runs_through_the_runtime_with_a_generated_policy_config(home, monk
     assert not list((Path.cwd() / "a").glob("*policy*"))
 
 
-def test_build_refuses_benchmarks_whose_script_needs_a_checkout(home, capsys):
-    assert cli.main(["build", "rlbench", str(home / "rl")]) == cli.EXIT_USAGE
-    error = capsys.readouterr().err
-    assert "git clone https://github.com/MINT-SJTU/RoboScope-Kit" in error
-    assert f"bash RoboScope-Kit/benchmarks/rlbench/build-runtime.sh {home / 'rl'}" in error
+def test_every_benchmark_is_buildable_or_builtin():
+    assert set(cli.BUILDABLE_BENCHMARKS) | cli.BUILTIN_BENCHMARKS == set(BenchmarkName)
+
+
+def test_unsupported_build_message_names_the_clone_command(home):
+    message = cli.unsupported_build_message(BenchmarkName.RLBENCH, str(home / "rl"))
+    assert "git clone https://github.com/MINT-SJTU/RoboScope-Kit" in message
+    assert f"bash RoboScope-Kit/benchmarks/rlbench/build-runtime.sh {home / 'rl'}" in message
 
 
 def test_build_defaults_to_the_roboscope_directory_in_the_home(home, monkeypatch):
@@ -1100,7 +1103,7 @@ def test_buildable_benchmarks_do_not_read_the_kit_source_tree(benchmark):
         assert "../.." not in text, path
 
 
-@pytest.mark.parametrize("benchmark", ["metaworld", "robomimic", "robocasa365"])
+@pytest.mark.parametrize("benchmark", ["metaworld", "robomimic", "robocasa365", "simpler_env", "maniskill"])
 def test_build_runs_the_shipped_script_with_this_python(home, monkeypatch, benchmark):
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
     monkeypatch.delenv("KIT_PYTHON", raising=False)
@@ -1261,6 +1264,48 @@ def test_build_script_license_step_refuses_without_acceptance(home, monkeypatch,
     assert OMNIVERSE_URL in err
     assert f"build-runtime.sh --accept-licenses {target}" in err
     assert not target.exists()
+
+
+COPPELIASIM_URL = "https://www.coppeliarobotics.com/helpFiles/en/licensing.htm"
+RLBENCH_LICENSE_URL = "https://github.com/stepjam/RLBench/blob/master/LICENSE"
+
+
+def test_build_rlbench_licenses_prompt_accept_and_remember(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    target = home / "rl"
+    calls = []
+
+    def run(command, env, check):
+        assert Path(command[1]).parts[-2:] == ("rlbench", "build-runtime.sh")
+        calls.append(command[2:])
+        assert licenses.main(["rlbench", command[-1], *command[2:-1]]) == 0
+        return SimpleNamespace(returncode=0)
+
+    # Non-interactive refusal names both licenses and --accept-licenses.
+    stdin = io.StringIO("")
+    stdin.isatty = lambda: False
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError) as refused:
+        cli.command_build(_parse("build", "rlbench", str(target)), run=run)
+    message = str(refused.value)
+    assert COPPELIASIM_URL in message and RLBENCH_LICENSE_URL in message
+    assert f"roboscope build rlbench --accept-licenses {target}" in message
+    assert not calls and not target.exists()
+
+    # Interactive confirmation accepts, records both licenses, and subsequent rebuilds remember them.
+    tty = io.StringIO("y\n")
+    tty.isatty = lambda: True
+    monkeypatch.setattr(cli.sys, "stdin", tty)
+    assert cli.command_build(_parse("build", "rlbench", str(target)), run=run) == cli.EXIT_OK
+    assert calls == [["--accept-licenses", str(target)]]
+    recorded = json.loads((target / "accepted-licenses.json").read_text(encoding="utf-8"))["licenses"]
+    records = {item["id"]: item["url"] for item in recorded}
+    assert records == {"coppeliasim-edu": COPPELIASIM_URL, "rlbench": RLBENCH_LICENSE_URL}
+
+    # Rebuilding in non-interactive mode without --accept-licenses succeeds from the saved record.
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    assert cli.command_build(_parse("build", "rlbench", str(target)), run=run) == cli.EXIT_OK
+    assert len(calls) == 2
 
 
 def _run_robodojo_preflight(tmp_path, libc, *, tools=("git", "curl", "sha256sum", "gcc")):

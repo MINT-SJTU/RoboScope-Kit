@@ -432,6 +432,31 @@ def test_adapter_builds_without_the_vulkan_check_but_workers_do_not_start(
         adapter.worker_process(SimpleNamespace())
 
 
+def test_vulkan_preflight_selects_nvidia_icd_automatically_when_other_icds_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.runtime.benchmarks.simpler_env import factory
+
+    icd_dir = tmp_path / "icd.d"
+    icd_dir.mkdir()
+    nvidia = icd_dir / "nvidia_icd.json"
+    mesa = icd_dir / "lvp_icd.x86_64.json"
+    nvidia.write_text("{}\n", encoding="utf-8")
+    mesa.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(factory, "VULKAN_ICD_DIRS", (str(icd_dir),))
+
+    assert factory.vulkan_preflight({}) == {"VK_ICD_FILENAMES": str(nvidia)}
+    assert factory.vulkan_preflight({"VK_ICD_FILENAMES": "/custom/icd.json"}) == {}
+    assert factory.vulkan_preflight({"VK_DRIVER_FILES": "/custom/icd.json"}) == {}
+
+    nvidia.unlink()
+    with pytest.raises(RuntimeError, match="no nvidia_icd.json"):
+        factory.vulkan_preflight({})
+
+    mesa.unlink()
+    assert factory.vulkan_preflight({}) == {}
+
+
 def test_benchmark_identity_does_not_depend_on_the_host() -> None:
     adapter = _adapter(BRIDGE)
     other = SimplerEnvBenchmarkAdapter(

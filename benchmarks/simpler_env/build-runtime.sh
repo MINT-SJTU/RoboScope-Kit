@@ -15,13 +15,10 @@ set -Eeuo pipefail
 # Then:  roboscope eval simpler_env google_robot_visual_matching --runtime <install-dir> ...
 #
 # Host prerequisites: git, uv, and an NVIDIA GPU with a working Vulkan driver
-# (SAPIEN 2.2 renders through Vulkan; the build renders one reset per check). When any Vulkan
-# ICD besides the NVIDIA one is installed, the loader loads it too, and SAPIEN 2.2 breaks:
-# with NVIDIA's Vulkan SC ICD (nvidia_icd_vksc.json) every renderer teardown segfaults, and
-# with Mesa's ICDs (lvp, intel, radeon, ...) creating the renderer can fail with
-# ErrorExtensionNotPresent. Export VK_ICD_FILENAMES=<dir>/nvidia_icd.json (the regular NVIDIA
-# ICD, in /usr/share/vulkan/icd.d or /etc/vulkan/icd.d) for the build and every evaluation;
-# the build refuses to start without it on such a host.
+# (SAPIEN 2.2 renders through Vulkan; the build renders one reset per check). When Vulkan
+# ICDs besides nvidia_icd.json (such as nvidia_icd_vksc.json or Mesa ICDs) are installed and
+# neither VK_ICD_FILENAMES nor VK_DRIVER_FILES is set, the build and workers select
+# nvidia_icd.json automatically.
 #
 # SimplerEnv and ManiSkill2_real2sim are installed editable from the pinned checkout, as
 # SimplerEnv's README installs them: ManiSkill2_real2sim finds its assets in the checkout's
@@ -29,21 +26,13 @@ set -Eeuo pipefail
 # Re-running the script on an existing <install-dir> reuses the venv and re-applies the lock.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-KIT_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 [[ $# -eq 1 ]] || {
   echo "usage: $0 <install-dir>" >&2
   exit 2
 }
-install -d -m 0755 "$1"
-INSTALL_DIR="$(cd -- "$1" && pwd -P)"
 
 MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 LOCK="${SCRIPT_DIR}/runtime-requirements.txt"
-KIT_SOURCE="${KIT_ROOT}/packages/roboscope-kit/src"
-PYTHON_INSTALL_DIR="${INSTALL_DIR}/python"
-VENV="${INSTALL_DIR}/env"
-PYTHON="${VENV}/bin/python"
-SOURCE="${INSTALL_DIR}/src/SimplerEnv"
 PYTHON_VERSION="3.11.15"
 SIMPLER_ENV_URL="https://github.com/simpler-env/SimplerEnv.git"
 # Head of SimplerEnv main on 2026-09-30 ("pin transformers<5").
@@ -55,8 +44,14 @@ if [[ "$(uname -s):$(uname -m)" != "Linux:x86_64" ]]; then
   echo "SimplerEnv runtime builds require Linux x86_64" >&2
   exit 3
 fi
-if [[ ! -f "${MANIFEST}" || ! -f "${LOCK}" || ! -d "${KIT_SOURCE}/roboscope_kit" ]]; then
-  echo "SimplerEnv manifest, runtime lock or kit source is missing" >&2
+if [[ ! -f "${MANIFEST}" || ! -f "${LOCK}" ]]; then
+  echo "SimplerEnv manifest or runtime lock is missing" >&2
+  exit 3
+fi
+KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
+KIT_IMPORT_ROOT="$("${KIT_PYTHON}" -c 'from roboscope_kit.runtime.benchmark.kit_path import kit_import_root; print(kit_import_root())' 2>/dev/null || true)"
+if [[ -z "${KIT_IMPORT_ROOT}" || ! -d "${KIT_IMPORT_ROOT}/roboscope_kit" ]]; then
+  echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it or set KIT_PYTHON" >&2
   exit 3
 fi
 for pin in "sapien==2.2.2" "numpy==1.24.4" "tensorflow==2.15.1" "tf-agents==0.19.0" \
@@ -88,11 +83,22 @@ if [[ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ]]; then
     fi
   done
   if (( ${#other_icds[@]} )); then
-    echo "Vulkan ICDs besides the NVIDIA one are installed (${other_icds[*]}); SAPIEN 2.2 breaks with them" >&2
-    echo "export VK_ICD_FILENAMES=${nvidia_icd:-<dir>/nvidia_icd.json} and re-run" >&2
-    exit 3
+    if [[ -n "${nvidia_icd}" ]]; then
+      export VK_ICD_FILENAMES="${nvidia_icd}"
+    else
+      echo "Vulkan ICDs besides the NVIDIA one are installed (${other_icds[*]}), and no nvidia_icd.json was found; SAPIEN 2.2 requires the NVIDIA Vulkan driver" >&2
+      echo "Install the NVIDIA Vulkan driver or export VK_ICD_FILENAMES=<dir>/nvidia_icd.json and re-run" >&2
+      exit 3
+    fi
   fi
 fi
+
+install -d -m 0755 "$1"
+INSTALL_DIR="$(cd -- "$1" && pwd -P)"
+PYTHON_INSTALL_DIR="${INSTALL_DIR}/python"
+VENV="${INSTALL_DIR}/env"
+PYTHON="${VENV}/bin/python"
+SOURCE="${INSTALL_DIR}/src/SimplerEnv"
 
 # SimplerEnv and its submodule at the pinned commits. A clean re-run checks the existing
 # checkout instead of fetching again.
@@ -236,24 +242,13 @@ PY
 # ray-traced drawer variant through the kit worker's own path.
 (
   cd "${SOURCE}"
-  env PYTHONPATH="${KIT_SOURCE}" PYTHONDONTWRITEBYTECODE=1 DISPLAY="" \
+  env PYTHONPATH="${KIT_IMPORT_ROOT}" PYTHONDONTWRITEBYTECODE=1 DISPLAY="" \
     "${PYTHON}" -m roboscope_kit.runtime.benchmarks.simpler_env.check
 )
 
 install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 echo "Built SimplerEnv in ${INSTALL_DIR}"
 
-# The kit runs its own check against the installed manifest. It needs a Python with
-# roboscope-kit installed; the SimplerEnv environment does not need it.
-if [[ -n "${KIT_PYTHON:-}" ]] || python3 -c 'import roboscope_kit' >/dev/null 2>&1; then
-  KIT_PYTHON="${KIT_PYTHON:-python3}"
-  "${KIT_PYTHON}" -c 'import roboscope_kit' || {
-    echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it" >&2
-    exit 6
-  }
-  rm -rf -- "${INSTALL_DIR}/self-test"
-  "${KIT_PYTHON}" -m roboscope_kit check simpler_env "${INSTALL_DIR}" \
-    --output-dir "${INSTALL_DIR}/self-test"
-else
-  echo "Skipped the kit self-test: python3 cannot import roboscope_kit; set KIT_PYTHON to run it" >&2
-fi
+rm -rf -- "${INSTALL_DIR}/self-test"
+"${KIT_PYTHON}" -m roboscope_kit check simpler_env "${INSTALL_DIR}" \
+  --output-dir "${INSTALL_DIR}/self-test"

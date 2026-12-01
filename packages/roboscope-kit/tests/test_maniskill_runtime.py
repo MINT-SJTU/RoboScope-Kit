@@ -664,3 +664,100 @@ def test_maniskill_bridge_cameras_keep_their_own_size(tmp_path: Path) -> None:
     assert with_image_sizes(carrot, {}) is carrot
     with pytest.raises(ValueError, match="renders only the task's own size"):
         with_image_sizes(carrot, {"images.primary": (224, 224)})
+
+
+def test_maniskill_worker_injects_kit_pythonpath_and_prepares_assets_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.policy import PolicyExecutionContract
+    from roboscope_kit.runtime.benchmark.adapters import WorkerContext
+    from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+    from roboscope_kit.runtime.benchmarks.maniskill import adapter as ms_adapter
+
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    python = runtime / "python"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    manifest = runtime / "benchmark-manifest.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    prepare = runtime / "prepare-assets.py"
+    prepare.write_text("# stub\n", encoding="utf-8")
+
+    calls: list[list[str]] = []
+
+    def fake_run(command, env, capture_output, text, check):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(ms_adapter.subprocess, "run", fake_run)
+    monkeypatch.setenv("MANISKILL_ASSET_ARCHIVE_DIR", str(tmp_path / "archives"))
+
+    adapter = ManiSkillBenchmarkAdapter(ManiSkillRuntimeConfig(
+        python=python, manifest_path=manifest, runtime_home=runtime / "home",
+        asset_dir=runtime / "assets", suite="mixed",
+        profiles=validate_profiles(_protocol(), "mixed"), envs_per_worker=2,
+    ))
+    context = WorkerContext(
+        worker_id=0, gpu_slot=0, replica_id=0, gpu_device="0", replica_port=0,
+        replica_socket=tmp_path / "replica.sock", queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state", output_dir=tmp_path,
+        execution_contract=PolicyExecutionContract(
+            benchmark="maniskill", action_representation="maniskill.native-controller-v1",
+        ),
+    )
+    spec = adapter.worker_process(context)
+    assert str(kit_import_root()) in spec.env["PYTHONPATH"].split(":")
+    assert len(calls) == 1
+    assert "--download" in calls[0]
+    assert "--archive-dir" in calls[0] and str(tmp_path / "archives") in calls[0]
+    assert calls[0].count("--task-id") == 3
+
+    # Second worker reuses the prepared assets without re-invoking prepare-assets.py.
+    adapter.worker_process(context)
+    assert len(calls) == 1
+
+
+def test_maniskill_vulkan_icd_auto_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.policy import PolicyExecutionContract
+    from roboscope_kit.runtime.benchmark import vulkan
+    from roboscope_kit.runtime.benchmark.adapters import WorkerContext
+    from roboscope_kit.runtime.benchmarks.maniskill import adapter as ms_adapter
+
+    icd_dir = tmp_path / "icd.d"
+    icd_dir.mkdir()
+    nvidia = icd_dir / "nvidia_icd.json"
+    nvidia.write_text("{}\n", encoding="utf-8")
+    (icd_dir / "nvidia_icd_vksc.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(vulkan, "VULKAN_ICD_DIRS", (str(icd_dir),))
+    monkeypatch.delenv("VK_ICD_FILENAMES", raising=False)
+    monkeypatch.delenv("VK_DRIVER_FILES", raising=False)
+
+    assert vulkan.nvidia_vulkan_icd_env() == {"VK_ICD_FILENAMES": str(nvidia)}
+    assert vulkan.nvidia_vulkan_icd_env({"VK_ICD_FILENAMES": "/custom/icd.json"}) == {}
+    assert vulkan.nvidia_vulkan_icd_env({"VK_DRIVER_FILES": "/custom/icd.json"}) == {}
+
+    # When no nvidia_icd.json is present and require_nvidia=False, return empty without failing.
+    nvidia.unlink()
+    assert vulkan.nvidia_vulkan_icd_env() == {}
+    nvidia.write_text("{}\n", encoding="utf-8")
+
+    monkeypatch.setattr(ms_adapter, "nvidia_vulkan_icd_env", lambda: {"VK_ICD_FILENAMES": str(nvidia)})
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    adapter = ManiSkillBenchmarkAdapter(ManiSkillRuntimeConfig(
+        python=runtime / "python", manifest_path=runtime / "benchmark-manifest.json",
+        runtime_home=runtime / "home", asset_dir=runtime / "assets", suite="mixed",
+        profiles=validate_profiles(_protocol(), "mixed"), envs_per_worker=2,
+    ))
+    context = WorkerContext(
+        worker_id=0, gpu_slot=0, replica_id=0, gpu_device="0", replica_port=0,
+        replica_socket=tmp_path / "replica.sock", queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state", output_dir=tmp_path,
+        execution_contract=PolicyExecutionContract(
+            benchmark="maniskill", action_representation="maniskill.native-controller-v1",
+        ),
+    )
+    spec = adapter.worker_process(context)
+    assert spec.env["VK_ICD_FILENAMES"] == str(nvidia)

@@ -79,9 +79,9 @@ whether the requested workload is the full matrix; it is the same on every shard
 
 ### Environment and invocation
 
-The simulator is not a dependency of `roboscope-kit`. Build it with
-[`benchmarks/simpler_env/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/simpler_env/build-runtime.sh)
-`<install-dir>` (Linux x86_64, git, uv, network access, an NVIDIA GPU with a Vulkan driver). It
+The simulator is not a dependency of `roboscope-kit`. Build it with `roboscope build simpler_env` (which runs
+[`benchmarks/simpler_env/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/simpler_env/build-runtime.sh),
+requiring Linux x86_64, git, uv, network access, and an NVIDIA GPU with a Vulkan driver). It
 installs uv-managed CPython 3.11.15 and a venv with exactly
 [`runtime-requirements.txt`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/simpler_env/runtime-requirements.txt),
 then SimplerEnv and its `ManiSkill2_real2sim` submodule editable from a checkout at the pinned commits
@@ -108,17 +108,15 @@ SAPIEN renders through Vulkan, and SAPIEN 2.2 breaks when the Vulkan loader load
 driver) besides the regular NVIDIA one. With NVIDIA's Vulkan SC ICD (`nvidia_icd_vksc.json`) installed, every
 renderer teardown segfaults inside `libnvidia-vksc-core.so`; upstream's own evaluator, which drops one
 environment per episode, crashes the same way. With Mesa's ICDs installed next to the NVIDIA one, creating the
-renderer can fail with `ErrorExtensionNotPresent`. Export `VK_ICD_FILENAMES=<dir>/nvidia_icd.json` (`<dir>` is
-`/usr/share/vulkan/icd.d` or `/etc/vulkan/icd.d`) for the build and every run. While another ICD is installed
-and the variable is unset, the build, `roboscope check`, and every run stop before they render anything. Merging
-shard results renders nothing and needs no ICD setting.
+renderer can fail with `ErrorExtensionNotPresent`. When another ICD is installed and neither `VK_ICD_FILENAMES`
+nor `VK_DRIVER_FILES` is set, the build, `roboscope check`, and every Worker automatically select
+`<dir>/nvidia_icd.json` from `/usr/share/vulkan/icd.d` or `/etc/vulkan/icd.d` (and fail before rendering if no
+`nvidia_icd.json` is installed). Merging shard results renders nothing and needs no ICD setting.
 
 ```bash
-export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json   # or /etc/vulkan/icd.d/; see above
-benchmarks/simpler_env/build-runtime.sh ./runtimes/simpler-env
+roboscope build simpler_env
 roboscope eval simpler_env google_robot_visual_matching \
     --checkpoint ./models/my-checkpoint \
-    --runtime ./runtimes/simpler-env \
     --policy my_policy.py \
     --output-dir ./runs/simpler-vm
 ```

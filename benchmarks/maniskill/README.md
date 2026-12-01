@@ -32,6 +32,12 @@ full benchmark. The current manifest has 77 profiles across eleven suites; all
 ## Build and run
 
 ```bash
+roboscope build maniskill
+```
+
+Or build from a clone into a custom directory:
+
+```bash
 MANISKILL_ASSET_DIR=/path/to/shared/assets \
 MANISKILL_ASSET_SUITES=official_ppo_state_v1 \
 UV_BIN=/path/to/uv bash benchmarks/maniskill/build-runtime.sh /path/to/runtime
@@ -41,8 +47,9 @@ UV_BIN=/path/to/uv bash benchmarks/maniskill/build-runtime.sh /path/to/runtime
 
 The builder verifies the source and PhysX hashes, installs pinned dependencies and selected assets,
 records provenance and runs one-/two-lane GPU diagnostic self-tests. Use an empty install prefix.
-Select additional
-asset suites with `MANISKILL_ASSET_SUITES` and a verified archive cache with
+When `roboscope eval maniskill` runs a suite whose task assets are not yet in the runtime directory,
+the adapter runs `<runtime>/prepare-assets.py --download` automatically for the selected tasks.
+Select additional asset suites ahead of time with `MANISKILL_ASSET_SUITES` and a verified archive cache with
 `MANISKILL_ASSET_ARCHIVE_DIR`; `MANISKILL_ASSET_TASKS` selects additional comma-separated task IDs.
 The Clutter archive override recovers the exact original 5,000-episode file from a checksum-pinned
 author archive. Asset availability and terms are recorded separately from task

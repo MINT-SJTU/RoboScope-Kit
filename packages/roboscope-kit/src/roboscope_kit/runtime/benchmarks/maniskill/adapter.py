@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
@@ -11,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
+from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
 from .metrics import overall_task_results
 from .profile import PROTOCOL_ID, fixed_size_cameras
@@ -42,6 +46,48 @@ class ManiSkillRuntimeConfig:
 class ManiSkillBenchmarkAdapter:
     def __init__(self, config: ManiSkillRuntimeConfig) -> None:
         self.config = config
+        self._assets_prepared = False
+
+    def _ensure_assets(self) -> None:
+        if self._assets_prepared:
+            return
+        self._assets_prepared = True
+        prepare_script = self.config.manifest_path.parent / "prepare-assets.py"
+        if (
+            not prepare_script.is_file()
+            or not self.config.python.is_file()
+            or not self.config.manifest_path.is_file()
+        ):
+            return
+        task_ids = sorted({profile["task_id"] for profile in self.config.profiles})
+        command = [
+            str(self.config.python),
+            "-I",
+            str(prepare_script),
+            "--benchmark-manifest",
+            str(self.config.manifest_path),
+            "--asset-dir",
+            str(self.config.asset_dir),
+            "--download",
+        ]
+        archive_dir = os.environ.get("MANISKILL_ASSET_ARCHIVE_DIR")
+        if archive_dir:
+            command.extend(["--archive-dir", archive_dir])
+        for task_id in task_ids:
+            command.extend(["--task-id", task_id])
+        env = {
+            **os.environ,
+            "HOME": str(self.config.runtime_home),
+            "MS_ASSET_DIR": str(self.config.asset_dir),
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()[-2000:]
+            raise RuntimeError(
+                f"ManiSkill could not prepare required assets for {', '.join(task_ids)}: {detail}"
+            )
 
     def work_items(self) -> Sequence[WorkItem]:
         items = []
@@ -59,6 +105,7 @@ class ManiSkillBenchmarkAdapter:
         return items
 
     def worker_process(self, context: WorkerContext) -> ProcessSpec:
+        self._ensure_assets()
         threads = str(self.config.cpu_threads)
         command = (
             str(self.config.python), "-m", "roboscope_kit.runtime.benchmarks.maniskill.worker",
@@ -81,9 +128,14 @@ class ManiSkillBenchmarkAdapter:
                 )
         for feature, (height, width) in sorted(image_sizes.items()):
             command += ("--image-size", f"{feature}={height}x{width}")
+        pythonpath = ":".join(
+            part for part in (str(kit_import_root()), os.environ.get("PYTHONPATH", "")) if part
+        )
+        vulkan_env = nvidia_vulkan_icd_env()
         return ProcessSpec(
             command=command,
             env={
+                "PYTHONPATH": pythonpath,
                 "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 "HOME": str(self.config.runtime_home),
                 "MS_ASSET_DIR": str(self.config.asset_dir),
@@ -91,6 +143,7 @@ class ManiSkillBenchmarkAdapter:
                 "PYTHONNOUSERSITE": "1",
                 "OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads, "NUMEXPR_NUM_THREADS": threads,
+                **vulkan_env,
             },
         )
 

@@ -8,6 +8,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 - `roboscope build` builds MetaWorld, robomimic and RoboCasa365 from the installed package. Their build scripts read what they need from `roboscope_kit` in `KIT_PYTHON` (default `python3`) instead of the repository, so they need a Python with `roboscope-kit` installed, and the robomimic and MetaWorld builds always end with the self-test.
 - `roboscope build robodojo` builds RoboDojo from the installed package. Its simulator is under the NVIDIA Omniverse License Agreement: the build asks on a terminal, or takes `--accept-licenses` or `OMNI_KIT_ACCEPT_EULA=YES`, and records the acceptance in `<install-dir>/accepted-licenses.json`, so `roboscope eval robodojo` needs no `OMNI_KIT_ACCEPT_EULA`.
+- `roboscope build` now covers the remaining three benchmarks — `simpler_env`, `maniskill`, and `rlbench` — so every benchmark in `roboscope-kit` builds directly from the installed package:
+  - `simpler_env`: automatically selects `nvidia_icd.json` via `VK_ICD_FILENAMES` for builds, `roboscope check`, and Workers when other Vulkan ICDs (such as `nvidia_icd_vksc.json` or Mesa) are present and the user has not set `VK_ICD_FILENAMES` or `VK_DRIVER_FILES`.
+  - `maniskill`: imports `roboscope-kit` via `PYTHONPATH` instead of installing it into the simulator venv, automatically selects `nvidia_icd.json` via `VK_ICD_FILENAMES` when other Vulkan ICDs are present, and automatically runs `<runtime>/prepare-assets.py --download` for selected tasks when required assets are missing at evaluation time.
+  - `rlbench`: integrates CoppeliaSim Edu and RLBench license confirmation with `--accept-licenses`, interactive prompts, and `<install-dir>/accepted-licenses.json`; installs a self-contained `xorg-xvfb-server` from conda-forge into `<install-dir>/tools` without root when host `Xvfb` is absent.
 
 ### Changed
 

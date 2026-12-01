@@ -43,14 +43,16 @@ keep.
 1. Build the RLBench runtime; it also holds the pinned PerAct source and torch this Policy uses:
 
    ```bash
-   benchmarks/rlbench/build-runtime.sh --accept-licenses ./runtimes/rlbench
+   roboscope build rlbench ./runtimes/rlbench
    ```
 
-   **Passing `--accept-licenses` means that you accept the licences of CoppeliaSim Edu (free only for
-   educational entities and non-commercial use) and RLBench (non-commercial, internal or academic research
-   only).** Read them first: [CoppeliaSim licensing](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm),
-   [RLBench licence](https://github.com/stepjam/RLBench/blob/master/LICENSE). Without the flag the build stops
-   before downloading anything. The build also needs an Xvfb server on `PATH` or in `XVFB` (Ubuntu: `xvfb`).
+   **Confirming the prompt (or passing `--accept-licenses` in non-interactive shells) means that you accept
+   the licences of CoppeliaSim Edu (free only for educational entities and non-commercial use) and RLBench
+   (non-commercial, internal or academic research only).** Read them first:
+   [CoppeliaSim licensing](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm),
+   [RLBench licence](https://github.com/stepjam/RLBench/blob/master/LICENSE). Acceptance is saved in
+   `accepted-licenses.json`. If the host has no `Xvfb`, the build installs a self-contained
+   `xorg-xvfb-server` from conda-forge into `<install-dir>/tools` without root.
 
 2. Download the checkpoint (124 MB, Apache-2.0 like the PerAct source) and CLIP RN50 (256 MB, MIT):
 

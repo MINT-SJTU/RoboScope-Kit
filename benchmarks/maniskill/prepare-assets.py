@@ -145,9 +145,12 @@ def main() -> None:
         task_id = profile["task_id"]
         if task_id not in REGISTERED_ENVS:
             raise ValueError(f"Task is not registered in the pinned ManiSkill source: {task_id}")
+        robots = profile.get("robot_uid", [])
+        robot_ids = robots if isinstance(robots, list) else [robots]
         requirements = [
             *(REGISTERED_ENVS[task_id].asset_download_ids or []),
             *profile.get("asset_download_ids", []),
+            *(uid for uid in robot_ids if uid in assets.DATA_GROUPS),
         ]
         for uid in requirements:
             if uid in assets.DATA_SOURCES:

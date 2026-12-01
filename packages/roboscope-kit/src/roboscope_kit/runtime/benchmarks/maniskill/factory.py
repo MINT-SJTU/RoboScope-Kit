@@ -14,8 +14,10 @@ from typing import Any
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
+from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
+from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
 from .adapter import ManiSkillBenchmarkAdapter, ManiSkillRuntimeConfig
 from .profile import self_test_profiles, validate_profiles, vector_envs
@@ -85,14 +87,17 @@ class ManiSkillBenchmarkFactory:
         output_dir.mkdir(parents=True, exist_ok=True)
         destination = output_dir / "runtime-validation.json"
         environment = dict(os.environ)
-        environment.pop("PYTHONPATH", None)
+        environment["PYTHONPATH"] = str(kit_import_root())
+        environment["PYTHONNOUSERSITE"] = "1"
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["HOME"] = str(manifest.runtime_path("home"))
         environment["MS_ASSET_DIR"] = str(manifest.runtime_path("asset_dir"))
+        environment.update(nvidia_vulkan_icd_env(environment))
         log = output_dir / "runtime-validation.log"
         try:
             result = subprocess.run(
                 [
-                    str(python), "-I", "-m", "roboscope_kit.runtime.benchmarks.maniskill.worker",
+                    str(python), "-m", "roboscope_kit.runtime.benchmarks.maniskill.worker",
                     "--benchmark-manifest", str(manifest.path),
                     "--self-test", "--self-test-output", str(destination),
                 ],
