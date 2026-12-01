@@ -248,7 +248,7 @@ def test_built_policy_runs_from_the_install_directory(isolated) -> None:
 
 
 def test_readme_shows_the_shipped_policy() -> None:
-    readme = (REPOSITORY / "README.md").read_text(encoding="utf-8")
+    readme = (MANIFEST.parent / "README.md").read_text(encoding="utf-8")
     source = EXAMPLE_POLICY.read_text(encoding="utf-8")
     assert source[source.index("import json"):] in readme
 
