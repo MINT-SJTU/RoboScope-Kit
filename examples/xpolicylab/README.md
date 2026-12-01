@@ -52,7 +52,7 @@ authors. The paths below are placeholders.
 
    ```bash
    export OMNI_KIT_ACCEPT_EULA=YES
-   benchmarks/robodojo/build-runtime.sh ./runtimes/robodojo
+   roboscope build robodojo ./runtimes/robodojo
    ```
 
 2. Create the policy environment with the policy's own installer, using the build's Conda, and add

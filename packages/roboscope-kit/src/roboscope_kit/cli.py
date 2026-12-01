@@ -34,6 +34,14 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
+from roboscope_kit.licenses import (
+    ACCEPT_OPTION,
+    BENCHMARK_LICENSES,
+    accept_environment,
+    describe,
+    how_to_accept,
+    pending_licenses,
+)
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
@@ -57,6 +65,7 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.METAWORLD: 2,
     BenchmarkName.ROBOCASA: 20,
     BenchmarkName.ROBOCASA365: 45,
+    BenchmarkName.ROBODOJO: 100,
     BenchmarkName.ROBOINF: 45,
     BenchmarkName.ROBOMIMIC: 12,
     BenchmarkName.ROBOTWIN: 45,
@@ -96,12 +105,18 @@ class _ArgumentParser(argparse.ArgumentParser):
         super().__init__(**{**kwargs, "allow_abbrev": False})
 
     def parse_args(self, args=None, namespace=None):
-        """Also take the SUITEs of ``eval`` that argparse leaves over because an option precedes them."""
+        """Also take the SUITEs of ``eval`` and the INSTALL_DIR of ``build`` after an option."""
 
         namespace, extra = self.parse_known_args(args, namespace)
         left_over = [item for item in extra if item != "--"]
         if namespace.command == "eval" and not any(item.startswith("-") for item in left_over):
             namespace.suites = [*namespace.suites, *left_over]
+            left_over = []
+        if (
+            namespace.command == "build" and namespace.install_dir is None
+            and len(left_over) == 1 and not left_over[0].startswith("-")
+        ):
+            namespace.install_dir = Path(left_over[0])
             left_over = []
         if left_over:
             self.error(f"unrecognized arguments: {' '.join(extra)}")
@@ -1023,6 +1038,25 @@ def registered_runtime_environment() -> dict[str, str]:
     }
 
 
+def confirm_licenses(benchmark: BenchmarkName, install_dir: Path, accepted: bool) -> None:
+    """Refuse to build until the benchmark's licenses are accepted, asking on a terminal."""
+
+    pending = [] if accepted else pending_licenses(benchmark, install_dir)
+    if not pending:
+        return
+    if sys.stdin is None or not sys.stdin.isatty():
+        command = f"{PROG} build {benchmark.value} {install_dir}"
+        raise UsageError(
+            f"building {benchmark.value} needs your agreement. Nothing was downloaded. "
+            f"First {how_to_accept(pending, command)}."
+        )
+    print(f"{PROG} build {benchmark.value}: read these license terms before building:\n{describe(pending)}",
+          file=sys.stderr)
+    print("Accept these terms? [y/N]: ", end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
+        raise UsageError("the license terms were not accepted. Nothing was downloaded.")
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
@@ -1033,13 +1067,15 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
     check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
+    confirm_licenses(benchmark, install_dir, args.accept_licenses)
+    options = [ACCEPT_OPTION] if benchmark in BENCHMARK_LICENSES else []
     env = {
-        **registered_runtime_environment(), **os.environ,
+        **registered_runtime_environment(), **os.environ, **accept_environment(benchmark),
         "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
     }
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
     try:
-        result = run(["bash", str(script), str(install_dir)], env=env, check=False)
+        result = run(["bash", str(script), *options, str(install_dir)], env=env, check=False)
     finally:
         ensure_runtime_gitignore(install_dir)
     if result.returncode != 0:
@@ -1181,6 +1217,14 @@ def build_parser() -> argparse.ArgumentParser:
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
         help="directory to build into (default: $ROBOSCOPE_HOME/benchmarks/<benchmark>, with ROBOSCOPE_HOME "
         "defaulting to ~/.roboscope)",
+    )
+    build.add_argument(
+        ACCEPT_OPTION, action="store_true",
+        help="accept the license terms the benchmark's simulator is under, without asking: "
+        + "; ".join(
+            f"{item.value}: {', '.join(f'{terms.name}, {terms.url}' for terms in licenses)}"
+            for item, licenses in BENCHMARK_LICENSES.items()
+        ),
     )
     build.set_defaults(handler=command_build)
 

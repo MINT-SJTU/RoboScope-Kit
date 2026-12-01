@@ -1,16 +1,22 @@
 # RoboDojo simulation
 
-`build-runtime.sh <install-dir>` builds the pinned Linux x86-64 simulator, downloads the benchmark assets,
-and writes `benchmark-manifest.json` under the install directory. It requires `git`, `curl`, `sha256sum`,
-the Debian system packages `cmake`, `build-essential`, and `ffmpeg`, a working CUDA build toolchain, and a
-compatible NVIDIA GPU. The builder installs an isolated Miniforge, runs RoboDojo's `scripts/install.sh -i`,
-then applies the Kit patches and checks the resulting environment. An existing `$HOME/miniconda3` is left
-alone. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
-Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes. Isaac Sim is
-licensed by NVIDIA; read its
-[license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html)
-and set `OMNI_KIT_ACCEPT_EULA=YES` yourself before building or running it. The build does not set
-`PRIVACY_CONSENT`.
+`roboscope build robodojo` builds the pinned Linux x86-64 simulator, downloads the benchmark assets, and
+writes `benchmark-manifest.json` under the install directory; `build-runtime.sh <install-dir>` does the same
+from a clone with a `KIT_PYTHON` (default `python3`) that has `roboscope-kit`. It requires `git`, `curl`,
+`sha256sum`, `gcc`, glibc 2.35 or newer (Ubuntu 22.04 or later, which the Isaac Sim 5.1 wheels need) and a
+compatible NVIDIA GPU; CUDA comes from pip wheels, so the host needs no `nvcc`. The builder installs an isolated Miniforge, runs RoboDojo's
+`scripts/install.sh --from conda`, which skips its system package step, then applies the Kit patches and checks the resulting
+environment. An existing `$HOME/miniconda3` is left alone. When the host has no `cmake`, or no `ffmpeg` with
+libx264, the build installs them from conda-forge into `<install-dir>/tools`, and the Worker uses them from
+there. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
+Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes.
+
+Isaac Sim is licensed by NVIDIA; read its
+[license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html).
+The build asks whether you accept it. `--accept-licenses` or `OMNI_KIT_ACCEPT_EULA=YES` accepts it without
+asking, which a build without a terminal needs. The build records the acceptance in
+`<install-dir>/accepted-licenses.json` and evaluations read it there; a runtime built before the record
+existed needs `OMNI_KIT_ACCEPT_EULA=YES` or a rebuild. The build does not set `PRIVACY_CONSENT`.
 
 The `arx_x5` suite contains the 42 base simulation tasks at the pinned RoboDojo revision.
 `arx_x5_randomized` contains the 12 additional randomized variants. The manifest records each task's

@@ -13,8 +13,10 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from roboscope_kit.benchmark_specs import ROBODOJO_CAMERAS
+from roboscope_kit.benchmark_specs import ROBODOJO_CAMERAS, BenchmarkName
+from roboscope_kit.licenses import accept_environment, how_to_accept, pending_licenses
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
+from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
 
 def parse_args() -> argparse.Namespace:
@@ -83,14 +85,13 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     start, count = int(item.payload["start"]), int(item.payload["count"])
     if start < 0 or count < 1 or count != item.expected_results:
         raise ValueError("invalid RoboDojo layout shard")
-    if os.environ.get("OMNI_KIT_ACCEPT_EULA", "").upper() not in {"Y", "YES"}:
+    root = args.benchmark_root.resolve()
+    if pending := pending_licenses(BenchmarkName.ROBODOJO, root.parent):
         raise RuntimeError(
-            "RoboDojo uses NVIDIA Isaac Sim. Read its license at "
-            "https://docs.isaacsim.omniverse.nvidia.com/latest/common/"
-            "NVIDIA_Omniverse_License_Agreement.html and set OMNI_KIT_ACCEPT_EULA=YES to accept it."
+            "RoboDojo needs your agreement: "
+            + how_to_accept(pending, f"roboscope build robodojo {root.parent}") + "."
         )
 
-    root = args.benchmark_root.resolve()
     run_id = f"roboscope-{uuid.uuid4().hex}"
     output = root / "eval_result/RoboDojo" / task / "RoboScopeKit/arx_x5" / f"{seed}_roboscope" / run_id
     result_path = output / "_result.json"
@@ -100,7 +101,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     env = {
         **os.environ,
         "CUDA_VISIBLE_DEVICES": args.gpu_id,
-        "PYTHONPATH": os.pathsep.join((str(root), str(root / "XPolicyLab"))),
+        "PYTHONPATH": os.pathsep.join((str(root), str(root / "XPolicyLab"), str(kit_import_root()))),
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
         "ROBOSCOPE_INFERENCE_SOCKET": str(args.policy_socket.resolve()),
@@ -112,9 +113,14 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "ROBODOJO_RUN_ID": run_id,
         "ROBODOJO_LAYOUT_IDS": json.dumps(list(range(start, start + count))),
         "EVAL_NUM": str(count),
-        # The caller has explicitly accepted the same EULA above.
+        # The user accepted these terms, as checked above.
+        **accept_environment(BenchmarkName.ROBODOJO),
         "ACCEPT_EULA": "Y",
     }
+    # The build installs the tools the host lacks, such as ffmpeg, beside the simulator.
+    tools = root.parent / "tools" / "bin"
+    if tools.is_dir():
+        env["PATH"] = os.pathsep.join((str(tools), env.get("PATH", os.defpath)))
     for name in (
         "ROBODOJO_ASYNC_VIDEO", "ROBODOJO_UNPACED_RENDER", "ROBODOJO_CONTROL_STATE_REUSE",
         "ROBODOJO_PHYSICS_THREADS", "ROBODOJO_CAMERA_RESOLUTIONS",

@@ -105,6 +105,9 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
         "EVAL_NUM": str(episodes),
         "ROBODOJO_RUN_ID": run_name,
     }
+    tools = args.runtime / "tools" / "bin"  # The build's own ffmpeg, where the host has none.
+    if tools.is_dir():
+        env["PATH"] = os.pathsep.join((str(tools), env.get("PATH", os.defpath)))
     for name in ("ROBODOJO_LAYOUT_IDS", "ROBODOJO_ASYNC_VIDEO", "ROBODOJO_UNPACED_RENDER",
                  "ROBODOJO_CONTROL_STATE_REUSE", "ROBODOJO_PHYSICS_THREADS"):
         env.pop(name, None)
