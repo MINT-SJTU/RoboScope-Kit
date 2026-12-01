@@ -53,6 +53,7 @@ from .isaac_opt import (
     configure_simulation_app,
     configure_torch_threads,
     install_assisted_grasping_shortcircuit,
+    install_cuda_rgb_annotator,
     install_nonquery_obs_skip,
     install_warp_state_optimizations,
 )
@@ -210,6 +211,9 @@ def use_texture_cache(cache: Path) -> None:
         physx_threads=None,
         disable_viewport_updates=False,
         unpaced_render_loop=False,
+        compact_headless_window=False,
+        trim_headless_kit=False,
+        compact_rtx_vram=False,
     )
 
 
@@ -472,6 +476,8 @@ def create_evaluator(task: str, suite: str, write_video: bool, *, num_envs: int 
             "robot": None,
         }
     )
+    if isaac_opt:
+        install_cuda_rgb_annotator()
     evaluator = BatchedEvaluator(cfg)
     limit = episode_step_limit(evaluator)
     if limit != MAX_STEPS[task]:

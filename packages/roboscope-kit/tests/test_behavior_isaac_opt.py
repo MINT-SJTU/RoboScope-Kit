@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from roboscope_kit import ActionChunk, EpisodeContext
+from roboscope_kit import ActionChunk, BenchmarkName, EpisodeContext
 from roboscope_kit.runtime.benchmarks.behavior.adapter import (
     BehaviorBenchmarkAdapter,
     BehaviorRuntimeConfig,
@@ -319,7 +319,7 @@ def test_factory_uses_manifest_instances_per_worker_but_probe_forces_one(tmp_pat
     )
     manifest = load_benchmark_manifest(manifest_file)
     req = BenchmarkRunRequest(
-        benchmark="behavior",
+        benchmark=BenchmarkName.BEHAVIOR,
         suite="challenge_2026_rgb224",
         checkpoint_path=tmp_path / "ckpt",
         output_dir=tmp_path / "out",
@@ -465,3 +465,112 @@ def test_pinned_physx_staging_suppresses_redundant_syncs_and_flushes_exact() -> 
         assert sync_calls == ["sync", "sync"]
     finally:
         th.empty, th.zeros = orig_empty, orig_zeros
+
+
+def test_configure_simulation_app_trims_kit_and_sets_lossless_vram_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from roboscope_kit.runtime.benchmarks.behavior.isaac_opt import configure_simulation_app
+    from roboscope_kit.runtime.benchmarks.behavior.worker import use_texture_cache
+
+    captured: list[tuple[dict, str, bool]] = []
+
+    class FakeSimApp:
+        def __init__(self, launch_config: dict | None = None, experience: str = "") -> None:
+            exp_exists = Path(experience).is_file() if experience else False
+            captured.append((dict(launch_config or {}), experience, exp_exists))
+
+    fake_mod = SimpleNamespace(SimulationApp=FakeSimApp)
+    monkeypatch.setitem(sys.modules, "isaacsim", fake_mod)
+
+    exp_dir = tmp_path / "apps"
+    exp_dir.mkdir()
+    og_kit = exp_dir / "omnigibson_5_1_0.kit"
+    og_kit.write_text("[package]\n", encoding="utf-8")
+
+    # Optimized worker path: 64x64 hidden window, VRAM GC args, trimmed .kit created & unlinked
+    configure_simulation_app(tmp_path / "cache", kit_cpu_threads=3, physx_threads=2)
+    fake_mod.SimulationApp({"headless": True}, str(og_kit))
+    cfg, exp, existed_during_init = captured[-1]
+    assert cfg["width"] == 64 and cfg["height"] == 64
+    assert cfg["window_width"] == 64 and cfg["window_height"] == 64
+    assert cfg["limit_cpu_threads"] == 3
+    assert cfg["disable_viewport_updates"] is True
+    assert "--/rtx/hydra/mdlMaterialWarmup=false" in cfg["extra_args"]
+    assert "--/rtx-transient/resourceallocator/gc/defer_release_ms=0" in cfg["extra_args"]
+    assert "--/rtx-transient/scenedb/geometryUploadMemoryLimit=268435456" in cfg["extra_args"]
+    assert existed_during_init is True
+    assert Path(exp).name.startswith("omnigibson_5_1_0_headless_")
+    assert not Path(exp).exists(), "temporary headless .kit should be cleaned up after init"
+
+    # Non-matching experience (e.g. VR kit) falls back untouched
+    vr_kit = exp_dir / "omnigibson_5_1_0_vr.kit"
+    vr_kit.write_text("[package]\n", encoding="utf-8")
+    fake_mod.SimulationApp({"headless": True}, str(vr_kit))
+    assert captured[-1][1] == str(vr_kit)
+
+    # Unoptimized use_texture_cache leaves window/VRAM/kit trimming off
+    fake_mod.SimulationApp = FakeSimApp
+    use_texture_cache(tmp_path / "cache2")
+    fake_mod.SimulationApp({"headless": True}, str(og_kit))
+    raw_cfg, raw_exp, _ = captured[-1]
+    assert "width" not in raw_cfg
+    assert raw_exp == str(og_kit)
+    assert "--/rtx/hydra/mdlMaterialWarmup=false" not in raw_cfg["extra_args"]
+
+
+def test_install_cuda_rgb_annotator_wraps_rgb_only_and_is_idempotent() -> None:
+    import contextlib
+
+    from roboscope_kit.runtime.benchmarks.behavior.isaac_opt import install_cuda_rgb_annotator
+
+    calls: list[tuple] = []
+
+    class FakeAnn:
+        def __init__(self, name: str, device: str, do_array_copy: bool) -> None:
+            self.name = name
+            self.device = device
+            self.do_array_copy = do_array_copy
+            self.attached = None
+
+        def attach(self, products) -> None:
+            self.attached = products
+
+    class FakeRegistry:
+        @staticmethod
+        def get_annotator(name: str, *, device: str = "cpu", do_array_copy: bool = True) -> FakeAnn:
+            calls.append(("get_annotator", name, device, do_array_copy))
+            return FakeAnn(name, device, do_array_copy)
+
+    class FakeVisionSensor:
+        raw_sensor_types = {"rgb": "rgb", "depth": "distance_to_camera"}
+
+        def __init__(self) -> None:
+            self._annotators: dict[str, object] = {"rgb": None, "depth": None}
+            self._render_product = "rp0"
+
+        def _add_modality_to_backend(self, modality: str) -> None:
+            calls.append(("orig", modality))
+            self._annotators[modality] = f"orig:{modality}"
+
+    fake_sim = SimpleNamespace(editing_usd=contextlib.nullcontext)
+    assert install_cuda_rgb_annotator(
+        vision_sensor_cls=FakeVisionSensor, sim=fake_sim, annotator_registry=FakeRegistry
+    )
+    # Calling again is idempotent (must not double-wrap).
+    assert install_cuda_rgb_annotator(
+        vision_sensor_cls=FakeVisionSensor, sim=fake_sim, annotator_registry=FakeRegistry
+    )
+
+    sensor = FakeVisionSensor()
+    sensor._add_modality_to_backend("rgb")
+    sensor._add_modality_to_backend("depth")
+
+    assert isinstance(sensor._annotators["rgb"], FakeAnn)
+    assert sensor._annotators["rgb"].device == "cuda"
+    assert sensor._annotators["rgb"].do_array_copy is False
+    assert sensor._annotators["rgb"].attached == ["rp0"]
+    assert sensor._annotators["depth"] == "orig:depth"
+    assert calls == [("get_annotator", "rgb", "cuda", False), ("orig", "depth")]

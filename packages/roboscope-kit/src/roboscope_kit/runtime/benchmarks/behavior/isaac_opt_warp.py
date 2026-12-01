@@ -109,7 +109,6 @@ if wp is not None:
         if wp.mesh_query_ray_anyhit(mesh_id, origin_local, dir_local, t_max):
             wp.atomic_max(output, s, a, b, k, wp.int32(1))
 
-
     @wp.kernel
     def _diff_and_update_u8_kernel(
         cur: wp.array3d(dtype=wp.uint8),
@@ -121,6 +120,7 @@ if wp is not None:
         if v != prev[s, i, j]:
             prev[s, i, j] = v
             changed[s, i] = wp.uint8(1)
+
 
 def apply_warp_state_optimizations() -> dict[str, Any]:
     """Patch ``Adjacency`` and bool ``TensorizedRelativeState`` subclasses in-process."""

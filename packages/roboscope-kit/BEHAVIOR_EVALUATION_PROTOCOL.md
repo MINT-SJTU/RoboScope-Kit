@@ -442,6 +442,27 @@ Paired multi-task `BEHAVIOR2026VLA` comparison on `short8.txt` (8 tasks across `
 | PR `#190` v1 (`c884980`, `K=4, G=2`) | 1,088.0 s | 1,270.9 s | 177.0 s | 22,614 | 20.78 | 1.50x | 1,639.3 s | 0.625 (5/8) | 4.14/12 (0.02 %) | 46.6 GiB | 41.9 % |
 | PR `#190` v2 (`K=4, G=1`) | 1,016.8 s | 1,123.0 s | 100.0 s | 30,478 | 29.97 | **2.17x** | 1,157.6 s | 0.375 (3/8) | 5.18/12 (0.0 %) | 44.7 GiB | 55.3 % |
 
+- **Headless Kit trimming, lossless RTX VRAM compaction, and CUDA RGB annotators (`isaac_opt`):**
+  shrinks the hidden default app window to `64x64` (leaving `VisionSensor` camera render products
+  untouched), launches a trimmed headless `.kit` experience (309 -> 165 extensions, -56 threads/worker),
+  sets `rtx.hydra.mdlMaterialWarmup=false` with immediate transient resource GC (`defer_release_ms=0`,
+  `frequency_ms=200`, `releaseUnusedInstanceTransformMemory=true`, 256 MiB geometry upload limit), and
+  attaches Replicator `rgb` annotators with `device="cuda", do_array_copy=False` (`LdrColorSDbuffPtr`)
+  to eliminate per-step `OgnSdPostRenderVarToHost` GPU-to-CPU copies while preserving the exact CPU
+  `torch.uint8` observation contract on demand. Paired single-worker verification on `turning_on_radio`
+  (`301` + `301 -> 302` switch): warm scene load 140.3 -> 108.2 s (-22.9 %), chunk-30 step latency
+  47.93 -> 44.68 ms/step (+7.3 %), post-switch VRAM 11,493 -> 9,997 MiB (-1.46 GiB/worker), `0.0` diff
+  across all 71 physics/contact/pose/state/proprio checks, RGB mean abs diff 0.44-1.21/255.
+
+Same-host paired `short8.txt` comparison on a 20-core / 48 GB RTX 4090 host (`eval_mode=strict`, real
+`BEHAVIOR2026VLA`, `G=1`):
+
+| Configuration | Eval time | Actions | Actions/s | vs Round 3 `K=4` | Pure load sum | Mean Q (succ) | Peak VRAM | Eval GPU util |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PR `#190` Round 3 (`b37946b`, `K=4, G=1`) | 1,124.3 s | 28,621 | 25.46 | 1.00x | 1,090.5 s | 0.375 (3/8) | 41.37 GiB | 44.6 % |
+| PR `#190` Round 4 (`K=4, G=1`) | 1,176.2 s | 31,555 | 26.83 | +5.4 % | 1,041.9 s | 0.250 (2/8) | 42.83 GiB | 47.4 % |
+| PR `#190` Round 4 (`K=5, G=1`) | 1,039.9 s | 29,943 | 28.79 | **+13.1 %** | 1,056.0 s | 0.375 (3/8) | 43.92 GiB | 47.8 % (peak 82.4 %) |
+
 Batching Policy calls across workers and a full 100-task paired comparison remain open for formal Issue #35
 acceptance.
 

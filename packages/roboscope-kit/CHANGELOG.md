@@ -46,6 +46,46 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - The GR00T and BEHAVIOR2026VLA examples replace an episode that never ended (its worker died) when the
   next episode resets on the same replica, instead of failing the replica.
 
+
+### Performance
+
+- BEHAVIOR workers execute an action chunk from the Policy one action per control step and ask again
+  when it is used up, as the native client's `--replay-action-chunk-size` does; every step is still
+  simulated, rendered and scored. The BEHAVIOR2026VLA Policy returns the 13 actions of each model call
+  at once (the steps in between read no observation, so the actions do not change) and keeps the rollout
+  state of each open episode, so one replica serves several workers. Its per-episode timing reports
+  `actions_returned` (with the unexecuted rest of the last chunk) instead of `steps`.
+- A BEHAVIOR run keeps one RTX texture cache per scene under `<output-dir>/texture-cache` instead of one
+  per worker, evaluates every instance of one scene's tasks before the next scene, and removes a scene's
+  cache once no pending or running item and no running simulator needs it: a worker keeps its cache until
+  its process has exited, a file lock orders the decisions, only the first simulator of a scene fills the
+  cache (one starting meanwhile waits for it, then loads warm), a killed worker's cache goes at the next
+  eviction and the adapter removes the rest when the workers have stopped. A warm cache halves a scene
+  load and leaves the rendered images unchanged. With 4 workers and 2 replicas on one RTX 4090 the
+  evaluation runs about 1.6 times as many actions per second as with 2 workers and 2 replicas before.
+- BEHAVIOR autotune probes evaluate short same-scene tasks (`PROBE_TASKS`) with a 45-minute candidate
+  limit, a 3-hour total budget, and `worker_cpu_cores: 2`, and the benchmark runtime now tracks
+  workers that retire normally after a planned recycle when no pending work remains so probe health
+  checks and final worker tallies do not miscount them as lost.
+- Add lossless Isaac Sim 5.1 / OmniGibson runtime optimizations for BEHAVIOR (`isaac_opt`, on by default):
+  cap `SimulationApp` `limit_cpu_threads` (default 3) and PhysX worker threads (default 2), disable main-loop
+  wall-clock rate limiting and unused viewport updates, force `OMNIGIBSON_ENABLE_TILED_RENDERING=0` (tiled
+  rendering shifts per-env RGB by 14-42/255), short-circuit empty-contact assisted-grasping raycasts and
+  discarded non-query `get_obs` calls while keeping `sim.step(render=True)` every step, add conservative AABB
+  ray prefiltering and GPU `uint8` diff masks to Warp `Adjacency` / `TensorizedState` updates, support opt-in
+  same-process sequential instance reuse (`instances_per_worker`) and non-tiled multi-env execution
+  (`envs_per_worker`), stage PhysX contact/joint reads in pinned CPU memory to reduce per-step CUDA stream
+  synchronizations (`wp.synchronize_stream` 7.92 -> 1.40 calls/step, bit-exact across 125 state/contact/pose
+  checks), interleave heavy and light scenes in a two-scene rolling frontier with staggered waiter launch to
+  eliminate cold-cache lock serialization and VRAM pileup, default formal multi-episode runs to
+  `instances_per_worker: 5` (keeping autotune probes at `1`), shrink the hidden default app window to
+  `64x64` with a trimmed headless `.kit` experience (309 -> 165 extensions), enable immediate Vulkan/RTX
+  transient resource GC with `mdlMaterialWarmup=false` and a 256 MiB geometry upload cap, attach
+  Replicator `rgb` annotators on CUDA (`LdrColorSDbuffPtr`) to remove per-step `OgnSdPostRenderVarToHost`
+  readbacks while keeping the exact CPU `torch.uint8` obs contract (bit-exact across 71 physics/state
+  checks including `301 -> 302` switch; fits `K=5, G=1` in 43.9 GiB on a 48 GB RTX 4090), and clean
+  `og.tempdir` on worker exit.
+
 ## 0.12.0rc1 - 2026-12-01
 
 ### Added
