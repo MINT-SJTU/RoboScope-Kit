@@ -4,6 +4,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+## 0.12.0rc1 - 2026-12-01
+
 ### Added
 
 - `roboscope build` builds MetaWorld, robomimic and RoboCasa365 from the installed package. Their build scripts read what they need from `roboscope_kit` in `KIT_PYTHON` (default `python3`) instead of the repository, so they need a Python with `roboscope-kit` installed, and the robomimic and MetaWorld builds always end with the self-test.
@@ -21,9 +23,13 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - `roboscope build` writes a `*` `.gitignore` into the runtime install directory when none exists (skipping Git repository roots), so building a runtime inside a Git checkout leaves `git status` clean.
 - The RoboDojo build no longer needs Debian or Ubuntu, `dpkg`, or preinstalled `gcc`, `cmake`, or `ffmpeg`: it installs `cmake` and an `ffmpeg` with libx264 from conda-forge into `<install-dir>/tools` (and a conda-forge C compiler into `<install-dir>/build-tools` when the host lacks `gcc`). It stops before prompting or downloading when the host has glibc older than 2.35 (Ubuntu 22.04 or later, required by Isaac Sim 5.1 wheels). The RoboDojo Worker imports the running kit via `PYTHONPATH`, automatically bypasses selective HTTP proxies that block NVIDIA's Omniverse extension registry when direct HTTPS works, and reports a clear root cause when Isaac Sim 5.1 hits its `librtx.scenedb.plugin.so` crash on Blackwell GPUs with NVIDIA 595.x drivers.
 
+### Performance
+
+- Includes the `0.11.1b1` LIBERO-Pro performance defaults (`chunk_camera_rendering` lossless camera gating and `policy_encoding: "msgpack"` with automatic JSON fallback; see `0.11.1b1` below for details).
+
 ### Fixed
 
-- `benchmarks/maniskill/prepare-assets.py` now resolves robot asset groups declared via `robot_uid` (such as `anymal_c`), serializes concurrent downloads with `flock` on `<asset-dir>/.prepare-assets.lock` (using a lock-free fast path when all assets are already present), and downloads into a staging directory before `os.replace` so interrupted or concurrent runs never leave partial assets marked as installed.
+- `benchmarks/maniskill/prepare-assets.py` serializes concurrent downloads with `flock` on `<asset-dir>/.prepare-assets.lock` (using a lock-free fast path when all assets are already present), downloads into a staging directory before `os.replace` so interrupted or concurrent runs never leave partial assets marked as installed, and also resolves external robot asset groups declared only via `robot_uid` in custom manifests.
 - `roboscope_kit.runtime.benchmarks.maniskill.worker` flushes stdio and exits cleanly after `main()` returns to avoid NVIDIA `[vkrt] Analysis` background thread teardown segfaults in SAPIEN 3 on Linux.
 
 ## 0.11.1b1 - 2026-12-01
