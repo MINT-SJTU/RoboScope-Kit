@@ -2,7 +2,7 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
-## 0.11.0b2 - 2026-12-01
+## 0.11.1b1 - 2026-12-01
 
 - Enable lossless LIBERO-Pro camera gating and MessagePack defaults in
   `benchmarks/libero_pro/benchmark-manifest.json` while keeping Autotune and canonical `256 × 256`
@@ -10,6 +10,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   `settle_steps - 1` settle steps and intermediate action-chunk steps (verified against `robosuite 1.4.0`
   without corruptors, filters, or delays; disabled when `save_videos: true`), and `policy_encoding: "msgpack"`
   negotiates MessagePack framing with automatic JSON fallback.
+
+## 0.11.0 - 2026-12-01
+
+- Promote `0.11.0b1` to the stable `0.11.0` release (no code changes from `0.11.0b1`).
 
 ## 0.11.0b1 - 2026-11-30
 
