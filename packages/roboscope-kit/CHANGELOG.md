@@ -4,8 +4,13 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- `roboscope build` builds MetaWorld, robomimic and RoboCasa365 from the installed package. Their build scripts read what they need from `roboscope_kit` in `KIT_PYTHON` (default `python3`) instead of the repository, so they need a Python with `roboscope-kit` installed, and the robomimic and MetaWorld builds always end with the self-test.
+
 ### Changed
 
+- The robomimic, MetaWorld, RoboCasa365, ManiSkill, RLBench and SimplerEnv build scripts and the ManiSkill Octo examples no longer require uv 0.11.14. When uv cannot install the CPython they need, the build scripts and the Octo environment builder say how to update it.
 - Decouple PyPI and GitHub Releases from merges to `main`: releases now publish from version tags (`vX.Y.Z` or pre-release `vX.Y.Z{a,b,rc}N`) after validating package metadata, `uv.lock`, and `CHANGELOG.md`, and attach the checked wheel, sdist, and `SHA256SUMS` to the GitHub Release.
 
 ## 0.11.1b1 - 2026-12-01

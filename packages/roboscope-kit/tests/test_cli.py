@@ -978,6 +978,44 @@ def test_every_buildable_benchmark_has_a_script():
         assert cli.build_script(benchmark).is_file()
 
 
+@pytest.mark.parametrize("benchmark", sorted(cli.BUILDABLE_BENCHMARKS))
+def test_buildable_benchmarks_do_not_read_the_kit_source_tree(benchmark):
+    """The wheel ships ``benchmarks/`` without the rest of the repository."""
+
+    script = cli.build_script(benchmark)
+    source = script.read_text(encoding="utf-8")
+    helpers = [path for path in script.parent.glob("*.py") if path.name in source]
+    for path in (script, *helpers):
+        text = path.read_text(encoding="utf-8")
+        assert "packages/roboscope-kit" not in text, path
+        assert "../.." not in text, path
+
+
+@pytest.mark.parametrize("benchmark", ["metaworld", "robomimic", "robocasa365"])
+def test_build_runs_the_shipped_script_with_this_python(home, monkeypatch, benchmark):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("KIT_PYTHON", raising=False)
+    calls = []
+
+    def run(command, env, check):
+        calls.append((command, env["KIT_PYTHON"]))
+        return SimpleNamespace(returncode=0)
+
+    target = home / "runtime"
+    assert cli.command_build(_parse("build", benchmark, str(target)), run=run) == cli.EXIT_OK
+    command, kit_python = calls[0]
+    assert Path(command[1]).parts[-2:] == (benchmark, "build-runtime.sh")
+    assert command[2] == str(target) and kit_python == PYTHON
+    assert cli.registered_runtimes() == {benchmark: str(target)}
+
+
+@pytest.mark.parametrize("benchmark", sorted(set(BenchmarkName) - cli.BUILTIN_BENCHMARKS))
+def test_build_scripts_do_not_require_one_uv_version(benchmark):
+    text = cli.build_script(benchmark).read_text(encoding="utf-8")
+    assert not re.search(r"\buv(==|\s+)\d+\.\d+", text)
+    assert "== 0." not in text
+
+
 def test_merge_finds_the_runtime_and_defaults_the_output(home):
     runtime = _runtime(home / "sim" / "robotwin", "robotwin", ("demo_clean",))
     cli.register_runtime(BenchmarkName.ROBOTWIN, runtime)

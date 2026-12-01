@@ -87,18 +87,16 @@ ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 
 
 ```bash
 git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
-uv pip install uv==0.11.14
-bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+roboscope build robomimic ./runtimes/robomimic
 python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
 
 roboscope eval robomimic ph_low_dim --quick-test \
-    --runtime ./runtimes/robomimic \
     --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
     --checkpoint ./models/robomimic-zoo
 ```
 
-Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
-`python -m pip install uv==0.11.14`. `--policy` starts the Policy with the simulator environment's
+The build needs `git` and `uv`; in a conda environment install uv with `python -m pip install uv`. The clone
+provides the example Policy and its checkpoint downloader. `--policy` starts the Policy with the simulator environment's
 Python, which holds the robomimic and torch the checkpoints need. The
 [robomimic example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/robomimic/README.md) has the comparison with upstream.
 
@@ -147,8 +145,8 @@ build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`. A failed buil
 the same command runs again. A runtime records its own path, so to move one to another disk, move the
 directory and leave a symbolic link at the old path. After the build
 it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
-and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa
-GR-1 Tabletop, RoboInF and RoboTwin; the other benchmarks build from a clone of this repository with
+and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, MetaWorld,
+RoboCasa GR-1 Tabletop, RoboCasa365, RoboInF, robomimic and RoboTwin; the other benchmarks build from a clone of this repository with
 `bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
 
 Run the evaluation with `roboscope eval BENCHMARK [SUITE ...]`:

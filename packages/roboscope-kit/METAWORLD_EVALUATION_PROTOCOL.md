@@ -28,7 +28,7 @@ startup.
 
 The MetaWorld simulator is not a dependency of `roboscope-kit`. Build it with
 [`benchmarks/metaworld/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/metaworld/build-runtime.sh) `<install-dir>`
-(Linux x86_64, uv 0.11.14, network access). The script installs a uv-managed CPython 3.12 under
+(Linux x86_64, uv, network access). The script installs a uv-managed CPython 3.12 under
 `<install-dir>/python` and a venv under `<install-dir>/env` with exactly
 [`runtime-requirements.txt`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/metaworld/runtime-requirements.txt) (`metaworld==3.1.1`,
 `mujoco==3.3.0`, `gymnasium==1.1.1`, `numpy==2.1.3`), verifies the frozen MT50 train-task digest of
