@@ -71,26 +71,24 @@ command -v uv >/dev/null 2>&1 || {
 }
 UV_BIN="$(command -v uv)"
 
-if [[ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ]]; then
-  nvidia_icd=""
-  other_icds=()
-  for icd in /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json; do
-    [[ -f "${icd}" ]] || continue
-    if [[ "$(basename -- "${icd}")" == "nvidia_icd.json" ]]; then
-      nvidia_icd="${nvidia_icd:-${icd}}"
-    else
-      other_icds+=("${icd}")
-    fi
-  done
-  if (( ${#other_icds[@]} )); then
-    if [[ -n "${nvidia_icd}" ]]; then
-      export VK_ICD_FILENAMES="${nvidia_icd}"
-    else
-      echo "Vulkan ICDs besides the NVIDIA one are installed (${other_icds[*]}), and no nvidia_icd.json was found; SAPIEN 2.2 requires the NVIDIA Vulkan driver" >&2
-      echo "Install the NVIDIA Vulkan driver or export VK_ICD_FILENAMES=<dir>/nvidia_icd.json and re-run" >&2
-      exit 3
-    fi
+# SAPIEN 2.2 breaks when the Vulkan loader loads another ICD (nvidia_icd_vksc.json segfaults
+# at renderer teardown; Mesa ICDs fail with ErrorExtensionNotPresent). Delegate to the shared
+# Python helper so build-runtime.sh, roboscope check, and Workers select identically.
+if vk_icd="$("${KIT_PYTHON}" -c '
+import sys
+from roboscope_kit.runtime.benchmarks.simpler_env.factory import vulkan_preflight
+try:
+    env = vulkan_preflight()
+except RuntimeError as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(3)
+print(env.get("VK_ICD_FILENAMES", ""))
+')"; then
+  if [[ -n "${vk_icd}" ]]; then
+    export VK_ICD_FILENAMES="${vk_icd}"
   fi
+else
+  exit 3
 fi
 
 install -d -m 0755 "$1"

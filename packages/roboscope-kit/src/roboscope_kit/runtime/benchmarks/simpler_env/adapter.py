@@ -101,7 +101,7 @@ class SimplerEnvBenchmarkAdapter:
         from .factory import vulkan_preflight
 
         # Checked where a worker renders, not when the adapter is built: shard_merge builds one too.
-        vulkan_env = vulkan_preflight() or {}
+        vulkan_env = vulkan_preflight()
         threads = str(self.config.cpu_threads)
         command = [
             str(self.config.python),

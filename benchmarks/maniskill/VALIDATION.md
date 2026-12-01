@@ -221,9 +221,10 @@ To reproduce a row, evaluate with a fixed Worker count and compare with the nati
 the [example README](../../examples/maniskill/README.md):
 
 ```bash
-<install-dir>/env/bin/python -m roboscope_kit eval maniskill official_ppo_state_v1 \
+roboscope eval maniskill official_ppo_state_v1 \
   --runtime <install-dir> \
-  --checkpoint <official-checkpoints> --policy examples/maniskill/ppo_policy.py \
+  --checkpoint <official-checkpoints> \
+  --policy "<install-dir>/env/bin/python examples/maniskill/ppo_policy.py" \
   --output-dir <out> --concurrency 8 --replicas 1
 ```
 

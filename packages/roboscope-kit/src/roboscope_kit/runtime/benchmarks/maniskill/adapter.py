@@ -32,6 +32,7 @@ class ManiSkillRuntimeConfig:
     policy_batch_size: int = 1
     cpu_threads: int = 1
     expected_profile_ids: tuple[str, ...] = ()
+    assets_prepared: bool = False
 
     def __post_init__(self) -> None:
         if not self.profiles or not self.suite:
@@ -43,51 +44,75 @@ class ManiSkillRuntimeConfig:
             raise ValueError("ManiSkill needs distinct task profiles with nonempty episode seeds")
 
 
+def ensure_maniskill_assets(
+    *,
+    python: Path,
+    manifest_path: Path,
+    runtime_home: Path,
+    asset_dir: Path,
+    profiles: Sequence[dict[str, Any]],
+    stream_progress: bool = False,
+) -> None:
+    """Download and verify any missing ManiSkill assets required by ``profiles``."""
+
+    prepare_script = manifest_path.parent / "prepare-assets.py"
+    if not prepare_script.is_file() or not python.is_file() or not manifest_path.is_file():
+        return
+    task_ids = sorted({profile["task_id"] for profile in profiles})
+    if not task_ids:
+        return
+    command = [
+        str(python),
+        "-I",
+        str(prepare_script),
+        "--benchmark-manifest",
+        str(manifest_path),
+        "--asset-dir",
+        str(asset_dir),
+        "--download",
+    ]
+    archive_dir = os.environ.get("MANISKILL_ASSET_ARCHIVE_DIR")
+    if archive_dir:
+        command.extend(["--archive-dir", archive_dir])
+    for task_id in task_ids:
+        command.extend(["--task-id", task_id])
+    env = {
+        **os.environ,
+        "HOME": str(runtime_home),
+        "MS_ASSET_DIR": str(asset_dir),
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    if stream_progress:
+        result = subprocess.run(
+            command, env=env, stdout=subprocess.PIPE, stderr=None, text=True, check=False,
+        )
+    else:
+        result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[-2000:]
+        raise RuntimeError(
+            f"ManiSkill could not prepare required assets for {', '.join(task_ids)}: {detail}"
+        )
+
+
 class ManiSkillBenchmarkAdapter:
     def __init__(self, config: ManiSkillRuntimeConfig) -> None:
         self.config = config
-        self._assets_prepared = False
+        self._assets_prepared = config.assets_prepared
 
     def _ensure_assets(self) -> None:
         if self._assets_prepared:
             return
+        ensure_maniskill_assets(
+            python=self.config.python,
+            manifest_path=self.config.manifest_path,
+            runtime_home=self.config.runtime_home,
+            asset_dir=self.config.asset_dir,
+            profiles=self.config.profiles,
+            stream_progress=False,
+        )
         self._assets_prepared = True
-        prepare_script = self.config.manifest_path.parent / "prepare-assets.py"
-        if (
-            not prepare_script.is_file()
-            or not self.config.python.is_file()
-            or not self.config.manifest_path.is_file()
-        ):
-            return
-        task_ids = sorted({profile["task_id"] for profile in self.config.profiles})
-        command = [
-            str(self.config.python),
-            "-I",
-            str(prepare_script),
-            "--benchmark-manifest",
-            str(self.config.manifest_path),
-            "--asset-dir",
-            str(self.config.asset_dir),
-            "--download",
-        ]
-        archive_dir = os.environ.get("MANISKILL_ASSET_ARCHIVE_DIR")
-        if archive_dir:
-            command.extend(["--archive-dir", archive_dir])
-        for task_id in task_ids:
-            command.extend(["--task-id", task_id])
-        env = {
-            **os.environ,
-            "HOME": str(self.config.runtime_home),
-            "MS_ASSET_DIR": str(self.config.asset_dir),
-            "PYTHONNOUSERSITE": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
-        result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout).strip()[-2000:]
-            raise RuntimeError(
-                f"ManiSkill could not prepare required assets for {', '.join(task_ids)}: {detail}"
-            )
 
     def work_items(self) -> Sequence[WorkItem]:
         items = []
@@ -108,7 +133,7 @@ class ManiSkillBenchmarkAdapter:
         self._ensure_assets()
         threads = str(self.config.cpu_threads)
         command = (
-            str(self.config.python), "-m", "roboscope_kit.runtime.benchmarks.maniskill.worker",
+            str(self.config.python), "-P", "-m", "roboscope_kit.runtime.benchmarks.maniskill.worker",
             "--benchmark-manifest", str(self.config.manifest_path), "--suite", self.config.suite,
             "--worker-id", str(context.worker_id),
             "--policy-socket", str(context.replica_socket),

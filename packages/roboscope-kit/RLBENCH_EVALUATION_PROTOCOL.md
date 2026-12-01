@@ -99,8 +99,9 @@ an X display even in headless mode (`-h`); Qt's `offscreen` and `minimalegl` pla
 `CVisionSensorGlStuff`. Each worker therefore starts its own Xvfb server (`-displayfd`, so concurrent
 workers never collide), and CoppeliaSim renders with Mesa's llvmpipe in the worker process
 (`LP_NUM_THREADS` = the manifest's `client_cpu_threads`). The build links the host's Xvfb into
-`<install-dir>/bin/Xvfb` when found on `PATH` (or in `XVFB`), and otherwise installs a self-contained
-`xorg-xvfb-server` from conda-forge into `<install-dir>/tools` without root.
+`<install-dir>/bin/Xvfb` when found on `PATH` (or in `XVFB`), and otherwise installs pinned
+`xorg-xvfb-server` and `mesalib` (for `swrast_dri.so` GLX) from conda-forge into `<install-dir>/tools`
+without root (CoppeliaSim still uses the host's client `libGL`/Mesa libraries).
 PerAct's test split was rendered by its authors on their own OpenGL stack, so the RGB images a worker renders
 are not bit-identical to the recorded ones; the Kit and PerAct's `eval.py` render with the same stack here,
 so the comparison in section 9 is paired.
@@ -459,11 +460,9 @@ With eight concurrent processes on the host, a formal Kit run took 6,946–7,140
 Build and run on a suitable authorized Linux machine. `--accept-licenses` accepts the CoppeliaSim Edu and RLBench licences (section 2).
 
 ```bash
-XVFB=/path/to/Xvfb KIT_PYTHON=/path/to/kit/python \
-    benchmarks/rlbench/build-runtime.sh --accept-licenses ./runtimes/rlbench
+roboscope build rlbench --accept-licenses ./runtimes/rlbench
 python examples/peract/download_assets.py ./models/peract
-roboscope check rlbench ./runtimes/rlbench/benchmark-manifest.json \
-    --output-dir ./runs/rlbench-self-test
+roboscope check rlbench ./runtimes/rlbench --output-dir ./runs/rlbench-self-test
 roboscope eval rlbench peract_18 --quick-test \
     --checkpoint ./models/peract --runtime ./runtimes/rlbench \
     --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \

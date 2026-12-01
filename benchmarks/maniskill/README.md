@@ -35,9 +35,10 @@ full benchmark. The current manifest has 77 profiles across eleven suites; all
 roboscope build maniskill
 ```
 
-Or build from a clone into a custom directory:
+Or build from a clone into a custom directory (set `KIT_PYTHON` to a Python with `roboscope-kit` installed when `python3` does not have it):
 
 ```bash
+KIT_PYTHON=/path/to/kit/python \
 MANISKILL_ASSET_DIR=/path/to/shared/assets \
 MANISKILL_ASSET_SUITES=official_ppo_state_v1 \
 UV_BIN=/path/to/uv bash benchmarks/maniskill/build-runtime.sh /path/to/runtime

@@ -19,9 +19,16 @@ command -v "$UV_BIN" >/dev/null || {
   echo "uv is required; set UV_BIN to its executable, or install it with: python -m pip install uv" >&2; exit 3;
 }
 KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
-KIT_VERSION="$("$KIT_PYTHON" -c 'from importlib.metadata import version; print(version("roboscope-kit"))' 2>/dev/null || true)"
 KIT_MODULE="$("$KIT_PYTHON" -c 'import roboscope_kit; print(roboscope_kit.__file__)' 2>/dev/null || true)"
-if [[ -z "$KIT_VERSION" || -z "$KIT_MODULE" ]]; then
+KIT_VERSION="$("$KIT_PYTHON" -c '
+from importlib.metadata import PackageNotFoundError, version
+import roboscope_kit
+try:
+    print(version("roboscope-kit"))
+except PackageNotFoundError:
+    print(getattr(roboscope_kit, "__version__", "source"))
+' 2>/dev/null || true)"
+if [[ -z "$KIT_MODULE" ]]; then
   echo "KIT_PYTHON=$KIT_PYTHON cannot import roboscope_kit; install roboscope-kit into it or set KIT_PYTHON" >&2
   exit 3
 fi
@@ -225,6 +232,6 @@ for relative in (
 print(json.dumps(versions))
 PY
 SELF_TEST_OUTPUT="$INSTALL_DIR/self-test-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-"$KIT_PYTHON" -m roboscope_kit check maniskill "$INSTALL_DIR" --output-dir "$SELF_TEST_OUTPUT"
+env -u PYTHONNOUSERSITE "$KIT_PYTHON" -m roboscope_kit check maniskill "$INSTALL_DIR" --output-dir "$SELF_TEST_OUTPUT"
 echo "Built ManiSkill $SOURCE_COMMIT in $INSTALL_DIR"
 echo "Self-test evidence: $SELF_TEST_OUTPUT"

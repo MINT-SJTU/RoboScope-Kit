@@ -126,7 +126,7 @@ class SimplerEnvBenchmarkFactory:
         return self._adapter(request, manifest, _group(order[: min(count, len(order))]))
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
-        vulkan_env = vulkan_preflight() or {}
+        vulkan_env = vulkan_preflight()
         python = manifest.runtime_path("python")
         root = manifest.runtime_path("simpler_env")
         if not python.is_file():

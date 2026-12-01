@@ -51,8 +51,9 @@ keep.
    (non-commercial, internal or academic research only).** Read them first:
    [CoppeliaSim licensing](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm),
    [RLBench licence](https://github.com/stepjam/RLBench/blob/master/LICENSE). Acceptance is saved in
-   `accepted-licenses.json`. If the host has no `Xvfb`, the build installs a self-contained
-   `xorg-xvfb-server` from conda-forge into `<install-dir>/tools` without root.
+   `accepted-licenses.json`. If the host has no `Xvfb`, the build installs pinned `xorg-xvfb-server`
+   and `mesalib` from conda-forge into `<install-dir>/tools` without root (CoppeliaSim still uses
+   the host's client `libGL`/Mesa libraries).
 
 2. Download the checkpoint (124 MB, Apache-2.0 like the PerAct source) and CLIP RN50 (256 MB, MIT):
 

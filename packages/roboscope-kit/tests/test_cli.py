@@ -1360,6 +1360,45 @@ def test_robodojo_build_script_proceeds_without_host_gcc(tmp_path):
     assert f"license step: -I -m roboscope_kit.licenses robodojo {target} --accept-licenses" in result.stdout
 
 
+def test_rlbench_build_script_license_preflight_and_tools_guard(tmp_path):
+    """Run the real RLBench build script through its license check and tools guard."""
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    target = tmp_path / "rlb"
+    env = {
+        **os.environ,
+        "KIT_PYTHON": sys.executable,
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "XVFB": "",
+    }
+    # Without --accept-licenses on non-interactive stdin: exits non-zero and creates nothing.
+    refused = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target)],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    assert refused.returncode == 3, refused.stderr
+    assert "coppeliarobotics.com" in refused.stderr and not target.exists()
+
+    # Pre-existing non-conda tools/ directory is never deleted by the Xvfb installer.
+    (target / "tools").mkdir(parents=True)
+    sentinel = target / "tools" / "keep.txt"
+    sentinel.write_text("user-data", encoding="utf-8")
+    no_xvfb_path = ":".join(
+        part for part in os.environ.get("PATH", "").split(":") if not (Path(part) / "Xvfb").is_file()
+    )
+    guarded = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target), "--accept-licenses"],
+        env={**env, "PATH": no_xvfb_path},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    assert guarded.returncode == 5, guarded.stderr
+    assert "not a RoboScope conda tools directory" in guarded.stderr
+    assert sentinel.read_text(encoding="utf-8") == "user-data"
+    assert (target / "accepted-licenses.json").is_file()
+
+
 def test_build_robodojo_refuses_old_glibc_before_license_prompt(home, monkeypatch, capsys):
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
     monkeypatch.setattr(cli.sys, "platform", "linux")
