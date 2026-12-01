@@ -16,6 +16,6 @@ For `perf` PRs, include same-machine A/B evidence per CONTRIBUTING.md. -->
 ## Checks
 
 - [ ] `pytest` and `ruff` pass locally
-- [ ] User-visible changes are noted under `## Unreleased` in `packages/roboscope-kit/CHANGELOG.md` (package version left unchanged for regular PRs)
+- [ ] User-visible changes are noted under `## Unreleased` in `packages/roboscope-kit/CHANGELOG.md` (`### Added`, `### Changed`, `### Performance`, or `### Fixed`; package version left unchanged for regular PRs)
 - [ ] Documentation updated where user-facing behavior changes
 - [ ] GPU verification completed for simulator, runtime, or performance changes
