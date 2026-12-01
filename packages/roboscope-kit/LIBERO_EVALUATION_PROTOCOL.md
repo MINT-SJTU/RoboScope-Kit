@@ -392,6 +392,21 @@ LIBERO-Pro registry and checks it has 10 tasks, a BDDL file per task, and 50 ini
 manifest layout matches section 1 with `benchmark_root` set to `LIBERO-PRO`. `roboscope check` additionally
 checks that each suite has its 10 BDDL and 10 initial-state files.
 
+### Runtime options
+
+As in section 2, the runtime selects `(K, g)` via Autotune by default (`--concurrency K --replicas G`
+overrides; `--cuda-mps` runs Policy replicas under a private CUDA MPS daemon). The LIBERO-Pro manifest
+enables two lossless options in `defaults` while keeping canonical `256 × 256` observations
+(`canonical_observations: true`): `policy_encoding: "msgpack"` (with automatic JSON fallback) and
+`chunk_camera_rendering`. `chunk_camera_rendering` verifies `robosuite==1.4.0` and the standard
+two-camera configuration without corruptors, filters, or delays, skipping unconsumed RGB sensor calls
+during the first `settle_steps - 1` settle steps and intermediate steps inside an action chunk while
+keeping native `Observable` sampling substeps, and disables itself when `save_videos` is enabled. Each
+completed work item records the negotiated `policy_encoding` and camera render/skip counts, and
+`result.json` records the manifest settings under `benchmark`.
+See [`benchmarks/libero_pro/README.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md)
+and [`benchmarks/libero_pro/THROUGHPUT.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).
+
 Name the suites to run, or none for all 16, for example with the StarVLA demo snapshot, in the StarVLA
 environment and from the StarVLA checkout:
 

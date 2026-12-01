@@ -93,7 +93,7 @@ def _items(adapter) -> dict[str, dict]:
 UNCHANGED = {
     "libero": "bd8b976d0d70a9b04a284e5d1907debbd89f14441accbfef2c6283d551489d06",
     "libero_plus": "b3a4c3766f6954ab73db706d94cac887d9f010f11a3748d280a1749a81da1903",
-    "libero_pro": "ccb2a7428aaf087f92a56b73d82a6fc26de9110534761d658aa8cd64d47d299f",
+    "libero_pro": "d2c69c42c34d18c3d126460c94e6e0fd358b27b7113f0b6e7f1c9a8eda761050",
     "robocasa": "211a5e30d7d843713eec12fa9121ef2adbd126787c0cd07671b9307c545c11c5",
     "robocasa365": "f9b6f2f535fb13cc0603009dddbfb613264faef9d127ecae73d137e1208d80f4",
     "robotwin": "f238a1c9175b0ce84ac9b7edb927aaed3e8a44dc6266846e97e43a74dfd96133",

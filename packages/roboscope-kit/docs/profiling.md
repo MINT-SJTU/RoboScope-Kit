@@ -81,6 +81,7 @@ these timers do not establish verified Nsight hardware coverage.
 |---|---|---|
 | RoboDojo | Yes | Yes (2026-11-05, K=1 and K=3) |
 | LIBERO, LIBERO-Plus | Yes | Not yet |
+| LIBERO-Pro | Yes | Yes (2026-11-16 to 2026-11-18, RTX 4090, StarVLA QwenOFT) |
 | MetaWorld | Yes | Not yet |
 | robomimic | Yes | Yes (2026-11-08, real BC-RNN, K=5/G=1 diagnostic) |
 | RLBench | Yes | Not yet |
@@ -108,6 +109,13 @@ these timers do not establish verified Nsight hardware coverage.
 Each benchmark keeps its profiling findings in its own documentation, newest first, with the date, machine,
 configuration, and Kit version:
 
+- [LIBERO-Pro](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md#profiling):
+  Nsight Systems (`cuda-sw,nvtx,opengl`) on one dedicated RTX 4090 (2026-11-16 to 2026-11-18, StarVLA
+  `Qwen2.5-VL-OFT-LIBERO-4in1`, `OMP_NUM_THREADS=1`) showed unconsumed RGB sensor renders within 8-step
+  action chunks and Policy JSON/base64 framing overhead, motivating chunk camera gating and MessagePack
+  framing; zero-simulator 4-replica CUDA MPS replay (`2026-11-30`) serves `45.71 ± 0.14 act/s` (`16`
+  clients) and `46.36 ± 0.24 act/s` (`4` clients) on `libero_goal_object`. See the
+  [LIBERO-Pro throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).
 - [RoboInF](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/roboinf/THROUGHPUT.md):
   on one A100, the same 16 cases took 3596.54 s with replay, 2006.58 s with live scoring
   and 477.43 s with four resident simulators sharing one GR00T model (medians of three;

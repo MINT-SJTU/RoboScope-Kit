@@ -115,6 +115,14 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 | --- | --- | ---: | ---: | ---: | :---: |
 | [Official PPO](https://huggingface.co/datasets/haosulab/ManiSkill_Demonstrations/tree/3558f72cf99d51d04a6ac4779e88b3da4bbf1628) | `K8/G1` (task-spread) | 7.1 min (Kit, `K1/G1`) | **3.0 min** | **2.33×** (182.7 s vs. 426.2 s) | [📊](docs/results.md#maniskill) |
 
+### LIBERO-Pro
+
+500 episodes on one 48 GiB RTX 4090 (`libero_goal_object`), with equivalent success rates (68.0% vs. 68.6%, 0/500 3-vs-3 opposite episodes):
+
+| Model | Configuration | Baseline | Kit | Speedup | Details |
+| --- | --- | ---: | ---: | ---: | :---: |
+| [StarVLA (`Qwen2.5-VL`)](https://huggingface.co/StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1) | `K16/G4`, CUDA MPS | 5.1 min (Kit, `K16/G4`) | **4.6 min** | **1.10×** (277.7 s vs. 305.2 s) | [📊](docs/results.md#libero-pro) |
+
 ## Supported benchmarks
 
 | Benchmark | Suites | Contract |
