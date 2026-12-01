@@ -52,6 +52,43 @@ point 0.05. A Policy may return a chunk of actions when it declares the chunk si
 `roboscope eval toy` passes the runtime's `checkpoint` directory to `Policy.load()` unless `--checkpoint` names another;
 [`reach_policy.py`](reach_policy.py) reads it and solves all 30 episodes.
 
+## Example Policy
+
+`runtimes/toy/reach_policy.py` is a complete Policy:
+
+```python
+import json
+from pathlib import Path
+
+import numpy as np
+
+from roboscope_kit import ActionChunk, BenchmarkName, Policy, PolicyCapabilities, run
+
+
+class ReachPolicy(Policy):
+    def load(self, context):
+        # A real Policy loads its model from context.checkpoint_path here.
+        controller = json.loads((Path(context.checkpoint_path) / "controller.json").read_text())
+        self.gain = controller["gain"]
+        return PolicyCapabilities(
+            supported_benchmarks=(BenchmarkName.TOY,),
+            required_features=("state.proprioception", "state.target"),
+        )
+
+    def act(self, observation):
+        position = observation.features["state.proprioception"]
+        target = observation.features["state.target"]
+        action = np.clip(self.gain * (target - position), -1.0, 1.0)
+        return ActionChunk(action.astype(np.float32))
+
+
+if __name__ == "__main__":
+    run(ReachPolicy())
+```
+
+`load` receives the checkpoint path and declares the features the Policy reads; `act` turns one observation
+into an action or a chunk of actions. Edit the file and run `roboscope eval` again to see the result change.
+
 ## Configuration
 
 The manifest fixes 4 Workers and 1 Policy replica, since the episodes are too short to tune concurrency
