@@ -7,12 +7,14 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 ### Added
 
 - `roboscope build` builds MetaWorld, robomimic and RoboCasa365 from the installed package. Their build scripts read what they need from `roboscope_kit` in `KIT_PYTHON` (default `python3`) instead of the repository, so they need a Python with `roboscope-kit` installed, and the robomimic and MetaWorld builds always end with the self-test.
+- `roboscope build robodojo` builds RoboDojo from the installed package. Its simulator is under the NVIDIA Omniverse License Agreement: the build asks on a terminal, or takes `--accept-licenses` or `OMNI_KIT_ACCEPT_EULA=YES`, and records the acceptance in `<install-dir>/accepted-licenses.json`, so `roboscope eval robodojo` needs no `OMNI_KIT_ACCEPT_EULA`.
 
 ### Changed
 
 - The robomimic, MetaWorld, RoboCasa365, ManiSkill, RLBench and SimplerEnv build scripts and the ManiSkill Octo examples no longer require uv 0.11.14. When uv cannot install the CPython they need, the build scripts and the Octo environment builder say how to update it.
 - Decouple PyPI and GitHub Releases from merges to `main`: releases now publish from version tags (`vX.Y.Z` or pre-release `vX.Y.Z{a,b,rc}N`) after validating package metadata, `uv.lock`, and `CHANGELOG.md`, and attach the checked wheel, sdist, and `SHA256SUMS` to the GitHub Release.
 - `roboscope build` writes a `*` `.gitignore` into the runtime install directory when none exists (skipping Git repository roots), so building a runtime inside a Git checkout leaves `git status` clean.
+- The RoboDojo build no longer needs Debian or Ubuntu, `dpkg`, or preinstalled `gcc`, `cmake`, or `ffmpeg`: it installs `cmake` and an `ffmpeg` with libx264 from conda-forge into `<install-dir>/tools` (and a conda-forge C compiler into `<install-dir>/build-tools` when the host lacks `gcc`). It stops before prompting or downloading when the host has glibc older than 2.35 (Ubuntu 22.04 or later, required by Isaac Sim 5.1 wheels). The RoboDojo Worker imports the running kit via `PYTHONPATH`, automatically bypasses selective HTTP proxies that block NVIDIA's Omniverse extension registry when direct HTTPS works, and reports a clear root cause when Isaac Sim 5.1 hits its `librtx.scenedb.plugin.so` crash on Blackwell GPUs with NVIDIA 595.x drivers.
 
 ## 0.11.1b1 - 2026-12-01
 

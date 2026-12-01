@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -1929,6 +1930,141 @@ def test_robodojo_worker_renders_only_negotiated_cameras(tmp_path: Path) -> None
     for value in ("images.primary=224x224", "images.head=224", "images.head=0x224"):
         with pytest.raises(argparse.ArgumentTypeError):
             _camera_size(value)
+
+
+@pytest.fixture
+def robodojo_item(tmp_path, monkeypatch):
+    """Run one RoboDojo item with the simulator process replaced; returns its result and environment."""
+
+    from types import SimpleNamespace
+
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    root = tmp_path / "runtime" / "RoboDojo"
+    root.mkdir(parents=True)
+    for name in ("OMNI_KIT_ACCEPT_EULA", "ACCEPT_EULA"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PATH", "/host/bin")
+    environments = []
+
+    def simulator(command, cwd, env, **_):
+        environments.append(env)
+        output = root / "eval_result/RoboDojo/cover_blocks/RoboScopeKit/arx_x5/1_roboscope"
+        output = output / env["ROBODOJO_RUN_ID"]
+        output.mkdir(parents=True)
+        row = {"layout_id": 0, "success": False, "score": 0.0, "roboscope_steps": 3,
+               "roboscope_elapsed_s": 1.0}
+        (output / "_result.json").write_text(json.dumps({"eval_time": 1, "details": {"0": row}}))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(worker.subprocess, "run", simulator)
+    args = SimpleNamespace(
+        worker_id=0, gpu_id="0", policy_socket=tmp_path / "policy.sock", benchmark_root=root,
+        action_representation="robodojo.x5-joint-v1", benchmark_python=Path("/env/bin/python"),
+        output_dir=tmp_path / "output", step_observation_updates=False, observation_queue_size=0,
+        camera_size=[], async_video=False, unpaced_render=False, control_state_reuse=False,
+        physics_threads=None,
+    )
+    item = WorkItem(
+        ordinal=0, item_id="item", group_id="item", expected_results=1,
+        payload={"task": "cover_blocks", "seed": 1, "start": 0, "count": 1},
+    )
+    return SimpleNamespace(
+        runtime=root.parent, environments=environments, run=lambda: worker.run_item(args, item)
+    )
+
+
+def test_robodojo_worker_refuses_to_run_before_the_license_is_accepted(robodojo_item) -> None:
+    with pytest.raises(RuntimeError) as refused:
+        robodojo_item.run()
+    for text in ("NVIDIA_Omniverse_License_Agreement.html", "roboscope build robodojo", "--accept-licenses",
+                 "OMNI_KIT_ACCEPT_EULA=YES"):
+        assert text in str(refused.value)
+    assert not robodojo_item.environments
+
+
+@pytest.mark.parametrize("accepted", ["record", "YES", "y"])
+def test_robodojo_worker_environment(robodojo_item, monkeypatch, accepted: str) -> None:
+    from roboscope_kit.licenses import record_licenses
+    from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+
+    if accepted == "record":
+        record_licenses(roboscope_kit.BenchmarkName.ROBODOJO, robodojo_item.runtime)
+    else:
+        monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", accepted)
+    robodojo_item.run()
+    tools = robodojo_item.runtime / "tools" / "bin"
+    tools.mkdir(parents=True)
+    robodojo_item.run()
+    root = robodojo_item.runtime / "RoboDojo"
+    without_tools, with_tools = robodojo_item.environments
+    for env in (without_tools, with_tools):
+        assert env["OMNI_KIT_ACCEPT_EULA"] == "YES" and env["ACCEPT_EULA"] == "Y"
+        assert env["PYTHONPATH"].split(os.pathsep) == [
+            str(root), str(root / "XPolicyLab"), str(kit_import_root()),
+        ]
+    assert without_tools["PATH"] == "/host/bin"
+    assert with_tools["PATH"].split(os.pathsep) == [str(tools), "/host/bin"]
+
+
+def test_robodojo_worker_bypasses_proxy_when_proxy_blocks_omniverse_and_direct_works(capsys) -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    env = {"PATH": "/bin", "http_proxy": "http://10.0.0.1:12798", "https_proxy": "http://10.0.0.1:12798"}
+    cleaned = worker._omniverse_proxy_env(env, probe=lambda url, *, proxies: not proxies)
+    assert "http_proxy" not in cleaned and "https_proxy" not in cleaned and cleaned["PATH"] == "/bin"
+    assert "bypassing proxy" in capsys.readouterr().err
+
+    kept = worker._omniverse_proxy_env(env, probe=lambda url, *, proxies: True)
+    assert kept is env
+
+    offline = worker._omniverse_proxy_env(env, probe=lambda url, *, proxies: False)
+    assert offline is env
+
+
+def test_robodojo_worker_fails_fast_with_diagnosis_on_blackwell_595_scenedb_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from roboscope_kit.licenses import record_licenses
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    root = tmp_path / "runtime" / "RoboDojo"
+    root.mkdir(parents=True)
+    record_licenses(BenchmarkName.ROBODOJO, root.parent)
+    attempts = 0
+
+    def crashing_sim(command, cwd, env, stdout, stderr):
+        nonlocal attempts
+        attempts += 1
+        stdout.write("[Fatal] 001: librtx.scenedb.plugin.so!_M_realloc_insert+0x123ef\n")
+        return SimpleNamespace(returncode=-11)
+
+    monkeypatch.setattr(worker.subprocess, "run", crashing_sim)
+    monkeypatch.setattr(
+        worker, "_detect_blackwell_595_gpu",
+        lambda gpu_id: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0", "595.99.02"),
+    )
+    args = SimpleNamespace(
+        worker_id=0, gpu_id="0", policy_socket=tmp_path / "policy.sock", benchmark_root=root,
+        action_representation="robodojo.x5-joint-v1", benchmark_python=Path("/env/bin/python"),
+        output_dir=tmp_path / "output", step_observation_updates=False, observation_queue_size=0,
+        camera_size=[], async_video=False, unpaced_render=False, control_state_reuse=False,
+        physics_threads=None,
+    )
+    item = WorkItem(
+        ordinal=0, item_id="item", group_id="item", expected_results=1,
+        payload={"task": "align_blocks", "seed": 1, "start": 0, "count": 1},
+    )
+    with pytest.raises(RuntimeError) as exc:
+        worker.run_item(args, item)
+    assert attempts == 1  # Fail fast on first crash instead of retrying 4 times.
+    assert "librtx.scenedb.plugin.so" in str(exc.value)
+    assert "580.xx" in str(exc.value)
+    assert "595.99.02" in str(exc.value)
 
 
 ROBOTWIN_SIZED = {"negotiated_camera_sizes": True}

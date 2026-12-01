@@ -147,8 +147,14 @@ the same command runs again. A runtime records its own path, so to move one to a
 directory and leave a symbolic link at the old path. After the build
 it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
 and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, MetaWorld,
-RoboCasa GR-1 Tabletop, RoboCasa365, RoboInF, robomimic and RoboTwin; the other benchmarks build from a clone of this repository with
+RoboCasa GR-1 Tabletop, RoboCasa365, RoboDojo, RoboInF, robomimic and RoboTwin; the other benchmarks build from a clone of this repository with
 `bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
+
+RoboDojo's simulator is under the
+[NVIDIA Omniverse License Agreement](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html).
+The build shows the terms and asks before it downloads anything; `roboscope build robodojo --accept-licenses` or
+`OMNI_KIT_ACCEPT_EULA=YES` accepts them without asking, as a script needs. The runtime directory remembers the
+answer in `accepted-licenses.json`, so later builds and evaluations need neither.
 
 Run the evaluation with `roboscope eval BENCHMARK [SUITE ...]`:
 

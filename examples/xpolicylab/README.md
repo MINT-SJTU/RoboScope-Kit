@@ -48,11 +48,10 @@ authors. The paths below are placeholders.
 
 1. Build the simulator. Read the
    [Isaac Sim license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html)
-   first:
+   first (the command prompts interactively to confirm, or pass `--accept-licenses` in non-interactive shells):
 
    ```bash
-   export OMNI_KIT_ACCEPT_EULA=YES
-   benchmarks/robodojo/build-runtime.sh ./runtimes/robodojo
+   roboscope build robodojo ./runtimes/robodojo
    ```
 
 2. Create the policy environment with the policy's own installer, using the build's Conda, and add
@@ -62,7 +61,7 @@ authors. The paths below are placeholders.
    RT="$PWD/runtimes/robodojo"
    cd "$RT/RoboDojo/XPolicyLab/policy/Simate_beta"
    CONDA_EXE="$RT/miniforge/bin/conda" bash install.sh simate-beta-eval
-   "$RT/miniforge/envs/simate-beta-eval/bin/python" -m pip install /path/to/RoboScope-Kit/packages/roboscope-kit
+   "$RT/miniforge/envs/simate-beta-eval/bin/python" -m pip install roboscope-kit
    ```
 
    The build's Conda uses `conda-forge`. Where that is slow or unreachable, set `CONDA_CHANNELS` to a reachable
