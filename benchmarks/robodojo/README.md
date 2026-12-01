@@ -3,13 +3,18 @@
 `roboscope build robodojo` builds the pinned Linux x86-64 simulator, downloads the benchmark assets, and
 writes `benchmark-manifest.json` under the install directory; `build-runtime.sh <install-dir>` does the same
 from a clone with a `KIT_PYTHON` (default `python3`) that has `roboscope-kit`. It requires `git`, `curl`,
-`sha256sum`, `gcc`, glibc 2.35 or newer (Ubuntu 22.04 or later, which the Isaac Sim 5.1 wheels need) and a
+`sha256sum`, glibc 2.35 or newer (Ubuntu 22.04 or later, which the Isaac Sim 5.1 wheels need) and a
 compatible NVIDIA GPU; CUDA comes from pip wheels, so the host needs no `nvcc`. The builder installs an isolated Miniforge, runs RoboDojo's
 `scripts/install.sh --from conda`, which skips its system package step, then applies the Kit patches and checks the resulting
 environment. An existing `$HOME/miniconda3` is left alone. When the host has no `cmake`, or no `ffmpeg` with
 libx264, the build installs them from conda-forge into `<install-dir>/tools`, and the Worker uses them from
-there. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
-Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes.
+there; when the host has no `gcc`, the build installs a conda-forge C compiler into `<install-dir>/build-tools`
+for building CuRobo's `pyliblzfse` dependency. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
+Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes; if a selective HTTP
+proxy (such as a GitHub/Hugging Face-only proxy) blocks the Omniverse extension registry while direct HTTPS
+works, the Worker bypasses the proxy for the Isaac Sim subprocess automatically. On Blackwell GPUs (`sm_120`,
+such as RTX PRO 6000 or RTX 50-series), Isaac Sim 5.1 crashes in `librtx.scenedb.plugin.so` on NVIDIA `595.x`
+drivers; use NVIDIA driver `580.xx` or a non-Blackwell RTX GPU.
 
 Isaac Sim is licensed by NVIDIA; read its
 [license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html).

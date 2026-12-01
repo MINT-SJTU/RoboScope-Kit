@@ -21,12 +21,6 @@ fi
 for executable in git curl sha256sum; do
   command -v "${executable}" >/dev/null || { echo "Missing required executable: ${executable}" >&2; exit 3; }
 done
-# pip builds a C extension of a CuRobo dependency (pyliblzfse) with the gcc that
-# the environment's Python was configured with. CUDA comes from pip wheels.
-command -v gcc >/dev/null || {
-  echo "Missing required executable: gcc (a C compiler builds a CuRobo dependency; install gcc, e.g. build-essential)" >&2
-  exit 3
-}
 # Resolved now: the build puts Miniforge, which has its own python3, first on PATH.
 KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
 "${KIT_PYTHON}" -I -c 'import roboscope_kit.licenses' 2>/dev/null || {
@@ -40,6 +34,20 @@ if [[ ! "${libc}" =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] \
   echo "RoboDojo needs glibc 2.35 or newer for Isaac Sim 5.1 (Ubuntu 22.04 or later); this system has ${libc:-no glibc}" >&2
   exit 3
 fi
+# Isaac Sim 5.1 crashes in librtx.scenedb.plugin.so on Blackwell (sm_120) with NVIDIA 595.x drivers.
+if command -v nvidia-smi >/dev/null; then
+  while IFS=, read -r gpu_name compute_cap driver_ver; do
+    gpu_name="${gpu_name#"${gpu_name%%[![:space:]]*}"}"
+    compute_cap="${compute_cap// /}"
+    driver_ver="${driver_ver// /}"
+    if [[ "${compute_cap}" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 12 )) \
+      && [[ "${driver_ver}" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 595 )); then
+      echo "Warning: detected ${gpu_name} (compute capability ${compute_cap}) with NVIDIA driver ${driver_ver}." >&2
+      echo "Isaac Sim 5.1 has a known RTX rendering crash (librtx.scenedb.plugin.so) on Blackwell GPUs with 595.x drivers; use driver 580.xx or a non-Blackwell RTX GPU to run evaluations." >&2
+      break
+    fi
+  done < <(nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv,noheader 2>/dev/null || true)
+fi
 "${KIT_PYTHON}" -I -m roboscope_kit.licenses robodojo "$1" "${license_args[@]}"
 mkdir -p "$1"
 INSTALL_ROOT="$(cd -- "$1" && pwd -P)"
@@ -47,6 +55,7 @@ SOURCE_ROOT="${INSTALL_ROOT}/RoboDojo"
 CONDA_ROOT="${INSTALL_ROOT}/miniforge"
 ENV_ROOT="${CONDA_ROOT}/envs/RoboDojo"
 TOOLS_ROOT="${INSTALL_ROOT}/tools"
+BUILD_TOOLS_ROOT="${INSTALL_ROOT}/build-tools"
 SOURCE_URL="https://github.com/RoboDojo-Benchmark/RoboDojo.git"
 SOURCE_COMMIT="f57e1633ffed59761bc8e568cfe7530c4b33381c"
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/24.11.3-2/Miniforge3-24.11.3-2-Linux-x86_64.sh"
@@ -131,6 +140,22 @@ if [[ ${#tool_packages[@]} -gt 0 ]]; then
   # The classic solver needs many minutes for ffmpeg; libmamba is a Conda plugin.
   CONDA_NO_PLUGINS=false CONDA_SOLVER=libmamba \
     conda "${action}" -q -p "${TOOLS_ROOT}" "${tool_packages[@]}" -y
+fi
+
+# A CuRobo dependency (pyliblzfse) has no Linux wheel and builds one C extension with gcc.
+# Install conda-forge's gcc in a build-only prefix when the host has none (not added to
+# the runtime Worker's PATH).
+if ! command -v gcc >/dev/null; then
+  if [[ ! -x "${BUILD_TOOLS_ROOT}/bin/x86_64-conda-linux-gnu-gcc" ]]; then
+    echo "Installing C compiler from conda-forge into ${BUILD_TOOLS_ROOT}: gcc_linux-64"
+    CONDA_NO_PLUGINS=false CONDA_SOLVER=libmamba \
+      conda create -q -p "${BUILD_TOOLS_ROOT}" gcc_linux-64 -y
+  fi
+  ln -sf x86_64-conda-linux-gnu-gcc "${BUILD_TOOLS_ROOT}/bin/gcc"
+  ln -sf x86_64-conda-linux-gnu-gcc "${BUILD_TOOLS_ROOT}/bin/cc"
+  ln -sf x86_64-conda-linux-gnu-ar "${BUILD_TOOLS_ROOT}/bin/ar"
+  ln -sf x86_64-conda-linux-gnu-ld "${BUILD_TOOLS_ROOT}/bin/ld"
+  export PATH="${BUILD_TOOLS_ROOT}/bin:${PATH}"
 fi
 
 # IsaacLab briefly installs starlette 0.49.1 before upstream pins Isaac Sim's

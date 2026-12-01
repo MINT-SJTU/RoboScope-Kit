@@ -1039,6 +1039,23 @@ def registered_runtime_environment() -> dict[str, str]:
     }
 
 
+def _check_build_host(benchmark: BenchmarkName) -> None:
+    """Stop before prompting for licenses when the host cannot install ``benchmark``."""
+
+    if benchmark is not BenchmarkName.ROBODOJO or sys.platform != "linux":
+        return
+    try:
+        libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
+    except (AttributeError, OSError, ValueError):
+        libc = ""
+    match = re.match(r"^glibc (\d+)\.(\d+)", libc)
+    if match is None or (int(match.group(1)), int(match.group(2))) < (2, 35):
+        raise UsageError(
+            f"RoboDojo needs glibc 2.35 or newer for Isaac Sim 5.1 (Ubuntu 22.04 or later); "
+            f"this system has {libc or 'no glibc'}. Nothing was downloaded."
+        )
+
+
 def confirm_licenses(
     benchmark: BenchmarkName, install_dir: Path, accepted: bool, *, explicit_dir: bool = True,
 ) -> None:
@@ -1076,6 +1093,7 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
     check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
+    _check_build_host(benchmark)
     confirm_licenses(benchmark, install_dir, args.accept_licenses, explicit_dir=args.install_dir is not None)
     options = [ACCEPT_OPTION] if benchmark in BENCHMARK_LICENSES else []
     env = {

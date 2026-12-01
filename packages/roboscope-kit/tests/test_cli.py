@@ -1309,10 +1309,23 @@ def test_robodojo_build_script_continues_to_the_terms_on_a_new_glibc(tmp_path, l
     assert f"license step: -I -m roboscope_kit.licenses robodojo {target} --accept-licenses" in result.stdout
 
 
-def test_robodojo_build_script_stops_at_once_without_gcc(tmp_path):
+def test_robodojo_build_script_proceeds_without_host_gcc(tmp_path):
     result, target = _run_robodojo_preflight(tmp_path, "glibc 2.35", tools=("git", "curl", "sha256sum"))
-    assert result.returncode == 3 and "Missing required executable: gcc" in result.stderr
-    assert "license step" not in result.stdout and not target.exists()
+    assert result.returncode == 7, result.stderr
+    assert f"license step: -I -m roboscope_kit.licenses robodojo {target} --accept-licenses" in result.stdout
+
+
+def test_build_robodojo_refuses_old_glibc_before_license_prompt(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.os, "confstr", lambda name: "glibc 2.31")
+    stdin = io.StringIO("y\n")
+    stdin.isatty = lambda: True
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError, match="glibc 2.35 or newer"):
+        cli.command_build(_parse("build", "robodojo", str(home / "rd")), run=lambda *a, **kw: pytest.fail())
+    assert "Accept these terms?" not in capsys.readouterr().err
+    assert not (home / "rd").exists()
 
 
 def test_accept_licenses_changes_nothing_for_a_benchmark_without_terms(home, monkeypatch):
