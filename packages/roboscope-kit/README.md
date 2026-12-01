@@ -141,7 +141,8 @@ roboscope build libero
 The runtime is built into `~/.roboscope/benchmarks/<benchmark>`. Runtimes take several GB to tens of GB, so the command
 refuses a first build, before it downloads anything, when the disk has less free space than the benchmark
 needs. To build elsewhere, give the directory (`roboscope build libero <dir>`) or set `ROBOSCOPE_HOME` to
-build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`. A failed build continues from its finished steps when
+build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`; `roboscope build` writes a `*` `.gitignore`
+into the install directory when none exists, so builds inside a Git checkout stay untracked. A failed build continues from its finished steps when
 the same command runs again. A runtime records its own path, so to move one to another disk, move the
 directory and leave a symbolic link at the old path. After the build
 it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`

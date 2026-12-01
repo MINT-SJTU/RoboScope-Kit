@@ -924,6 +924,113 @@ def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
     assert failed == cli.EXIT_FAILED
 
 
+def test_build_writes_gitignore_in_install_dir_without_clobbering_existing(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+
+    def mk_run(returncode=0):
+        def _run(command, env, check):
+            Path(command[2]).mkdir(parents=True, exist_ok=True)
+            return SimpleNamespace(returncode=returncode)
+
+        return _run
+
+    target = home / "libero"
+    assert cli.command_build(_parse("build", "libero", str(target)), run=mk_run(0)) == cli.EXIT_OK
+    assert (target / ".gitignore").read_text(encoding="utf-8") == cli.RUNTIME_GITIGNORE_TEXT
+
+    # Rebuild preserves an existing custom .gitignore.
+    (target / ".gitignore").write_text("custom\n", encoding="utf-8")
+    assert cli.command_build(_parse("build", "libero", str(target)), run=mk_run(0)) == cli.EXIT_OK
+    assert (target / ".gitignore").read_text(encoding="utf-8") == "custom\n"
+
+    # Existing .gitignore symlink (even broken) is also left untouched.
+    symlinked = home / "symlinked"
+    symlinked.mkdir()
+    (symlinked / ".gitignore").symlink_to(home / "missing-gitignore")
+    assert cli.command_build(_parse("build", "libero", str(symlinked)), run=mk_run(0)) == cli.EXIT_OK
+    assert (symlinked / ".gitignore").is_symlink()
+
+    # Partial builds (failure or Ctrl-C) still get .gitignore once install_dir exists.
+    partial = home / "partial"
+    assert cli.command_build(_parse("build", "libero", str(partial)), run=mk_run(1)) == cli.EXIT_FAILED
+    assert (partial / ".gitignore").read_text(encoding="utf-8") == cli.RUNTIME_GITIGNORE_TEXT
+
+    interrupted = home / "interrupted"
+
+    def interrupt(command, env, check):
+        Path(command[2]).mkdir(parents=True, exist_ok=True)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.command_build(_parse("build", "libero", str(interrupted)), run=interrupt)
+    assert (interrupted / ".gitignore").read_text(encoding="utf-8") == cli.RUNTIME_GITIGNORE_TEXT
+
+    # If the build script never created install_dir, no empty directory is left behind.
+    uncreated = home / "uncreated"
+    failed = cli.command_build(
+        _parse("build", "libero", str(uncreated)),
+        run=lambda *a, **k: SimpleNamespace(returncode=1),
+    )
+    assert failed == cli.EXIT_FAILED and not uncreated.exists()
+
+    # Never drop a '*' .gitignore at the root of an existing Git repository or worktree.
+    git_dir_root = home / "repo-root"
+    (git_dir_root / ".git").mkdir(parents=True)
+    assert cli.command_build(_parse("build", "libero", str(git_dir_root)), run=mk_run(0)) == cli.EXIT_OK
+    assert not (git_dir_root / ".gitignore").exists()
+
+    git_file_root = home / "worktree-root"
+    git_file_root.mkdir()
+    (git_file_root / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+    assert cli.command_build(_parse("build", "libero", str(git_file_root)), run=mk_run(0)) == cli.EXIT_OK
+    assert not (git_file_root / ".gitignore").exists()
+
+    # An unwritable directory does not mask the build failure.
+    readonly = home / "readonly"
+    readonly.mkdir()
+    orig_write_text = Path.write_text
+
+    def fail_gitignore(self, *a, **k):
+        if self == readonly / ".gitignore":
+            raise PermissionError("read-only")
+        return orig_write_text(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", fail_gitignore)
+    assert cli.command_build(_parse("build", "libero", str(readonly)), run=mk_run(2)) == cli.EXIT_FAILED
+    assert "could not write" in capsys.readouterr().err
+
+
+def test_build_gitignore_keeps_parent_git_repo_clean_and_nested_repo_unaffected(home, monkeypatch):
+    if cli.shutil.which("git") is None:
+        pytest.skip("git not installed")
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    repo = home / "outer-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+
+    target = repo / "libero"
+
+    def run(command, env, check):
+        install_dir = Path(command[2])
+        (install_dir / "env").mkdir(parents=True, exist_ok=True)
+        (install_dir / "benchmark-manifest.json").write_text("{}\n", encoding="utf-8")
+        nested = install_dir / "LIBERO"
+        nested.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        (nested / "probe.txt").write_text("hi\n", encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    assert cli.command_build(_parse("build", "libero", str(target)), run=run) == cli.EXIT_OK
+    outer_status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout
+    assert outer_status == ""
+    nested_status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=target / "LIBERO", check=True, capture_output=True, text=True
+    ).stdout
+    assert "?? probe.txt" in nested_status
+
+
 def test_build_roboinf_runs_its_script_without_user_supplied_assets(home, monkeypatch):
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
     monkeypatch.delenv("ROBOINF_ASSETS", raising=False)

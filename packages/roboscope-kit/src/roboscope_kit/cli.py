@@ -43,6 +43,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 MANIFEST_NAME = "benchmark-manifest.json"
+RUNTIME_GITIGNORE_TEXT = "# Created by roboscope build.\n*\n"
 REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 
 # Benchmarks whose build script reads only the shipped ``benchmarks/`` tree, so the copy in the wheel can run
@@ -960,6 +961,23 @@ def check_disk(benchmark: BenchmarkName, install_dir: Path, required_gb: int) ->
         )
 
 
+def ensure_runtime_gitignore(install_dir: Path) -> None:
+    """Write a ``*`` ``.gitignore`` in ``install_dir`` so builds inside a Git tree stay untracked.
+
+    Existing ``.gitignore`` files and Git repository roots (directories holding ``.git``) are untouched.
+    """
+
+    if not install_dir.is_dir() or (install_dir / ".git").exists():
+        return
+    gitignore = install_dir / ".gitignore"
+    if gitignore.exists() or gitignore.is_symlink():
+        return
+    try:
+        gitignore.write_text(RUNTIME_GITIGNORE_TEXT, encoding="utf-8")
+    except OSError as exc:
+        print(f"{PROG} build: could not write {gitignore}: {exc}", file=sys.stderr)
+
+
 def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     """Install a built-in benchmark's runtime: copy what the package ships and register the directory.
 
@@ -981,6 +999,7 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
         source, install_dir, dirs_exist_ok=True,
         ignore=lambda directory, names: kept & set(names) if Path(directory) == source else (),
     )
+    ensure_runtime_gitignore(install_dir)
     registry = register_runtime(benchmark, install_dir)
     print(f"{PROG} build {benchmark.value}: built {install_dir}; registered in {registry}")
     for policy in sorted(install_dir.glob("*_policy.py")):
@@ -1019,7 +1038,10 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
         "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
     }
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
-    result = run(["bash", str(script), str(install_dir)], env=env, check=False)
+    try:
+        result = run(["bash", str(script), str(install_dir)], env=env, check=False)
+    finally:
+        ensure_runtime_gitignore(install_dir)
     if result.returncode != 0:
         print(
             f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}. Run the same "
