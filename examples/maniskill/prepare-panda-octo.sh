@@ -7,8 +7,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 POLICY_PYTHON="$1"
 CHECKPOINT_DIR="$(cd -- "$2" && pwd -P)"
 UV_BIN="${UV_BIN:-uv}"
-[[ "$("$UV_BIN" --version | awk '{print $2}')" == 0.11.14 ]] || {
-  echo "uv 0.11.14 is required" >&2; exit 3;
+command -v "$UV_BIN" >/dev/null || {
+  echo "uv is required; set UV_BIN to its executable, or install it with: python -m pip install uv" >&2; exit 3;
 }
 "$POLICY_PYTHON" -c 'import sys; assert sys.version_info[:3] == (3, 11, 15), sys.version'
 DEPENDENCY_DIR="${PANDA_OCTO_DEPENDENCY_DIR:-$CHECKPOINT_DIR/python-deps}"

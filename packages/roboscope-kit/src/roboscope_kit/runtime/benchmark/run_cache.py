@@ -33,8 +33,9 @@ def cache_root() -> Path:
     explicit = os.environ.get("ROBOSCOPE_RUN_CACHE_DIR")
     if explicit:
         return Path(explicit)
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "roboscope-kit" / "run-cache"
+    home = os.environ.get("ROBOSCOPE_HOME", "").strip()
+    base = Path(os.path.abspath(Path(home).expanduser())) if home else Path.home() / ".roboscope"
+    return base / "cache" / "run-cache"
 
 
 def gpu_models(gpu_devices: Sequence[str]) -> list[str]:
@@ -91,7 +92,15 @@ class RunCache:
     called the default contract entry is used.
     """
 
-    def __init__(self, mode: str, key_fields: Mapping[str, Any], root: Path | None = None) -> None:
+    def __init__(
+        self,
+        mode: str,
+        key_fields: Mapping[str, Any],
+        root: Path | None = None,
+        full: RunCache | None = None,
+    ) -> None:
+        # The full evaluation's cache, which a reduced run only reads and only for its K/g.
+        self.full = full
         if mode not in CACHE_MODES:
             raise ValueError(f"run cache mode must be one of {CACHE_MODES}")
         self.mode = mode
@@ -123,12 +132,15 @@ class RunCache:
     def has_sized_entries(self) -> bool:
         """Whether any entry was recorded at negotiated (non-canonical) camera sizes."""
 
-        return any(key != DEFAULT_CONTRACT_KEY for key in self.contracts)
+        own = any(key != DEFAULT_CONTRACT_KEY for key in self.contracts)
+        return own or (self.full is not None and self.full.has_sized_entries)
 
     def bind(self, contract: Mapping[str, Any]) -> None:
         """Select the entry recorded for this execution contract's camera sizes."""
 
         self.contract_key = _contract_key(contract)
+        if self.full is not None:
+            self.full.bind(contract)
 
     def task_seconds_for(self, contract: Mapping[str, Any]) -> dict[str, float]:
         entry = self.contracts.get(_contract_key(contract), {})
@@ -143,6 +155,15 @@ class RunCache:
         selection = self._entry.get("selection")
         return dict(selection) if isinstance(selection, dict) else None
 
+    def reusable_selection(self) -> dict[str, Any] | None:
+        """The K/g to reuse: the full evaluation's, marked with its path, or else this entry's own."""
+
+        if self.mode == "use" and self.full is not None and not self._entry.get("keep_own_selection"):
+            selection = self.full.selection
+            if selection is not None:
+                return {**selection, "full_evaluation": str(self.full.path)}
+        return self.selection
+
     @property
     def task_seconds(self) -> dict[str, float]:
         return {str(task): float(seconds) for task, seconds in self._entry.get("task_seconds", {}).items()}
@@ -154,6 +175,9 @@ class RunCache:
         if self.mode == "refresh":
             # A refresh ignores this contract's old entry but keeps the other contracts' entries.
             self.contracts = {**self._load(), **self.contracts}
+        # After a refresh, or once the full evaluation's K/g failed, a reduced run keeps its own.
+        if self.full is not None and (self.mode == "refresh" or self._entry.get("keep_own_selection")):
+            entry["keep_own_selection"] = True
         self.contracts[self.contract_key] = entry
         self.path.parent.mkdir(parents=True, exist_ok=True)
         atomic_json(
@@ -176,12 +200,18 @@ class RunCache:
             }
         )
 
-    def forget_selection(self) -> None:
-        """Drop the stored ``K``/``g`` so the next evaluation searches again; task times stay."""
+    def forget_selection(self, *, borrowed: bool = False) -> None:
+        """Drop the stored ``K``/``g`` so the next evaluation searches again; task times stay.
+
+        ``borrowed``: they were the full evaluation's, which this entry stops using and leaves unchanged.
+        """
 
         if self.mode == "off":
             return
-        self._write({"selection": None, "task_seconds": self.task_seconds})
+        entry: dict[str, Any] = {"selection": None, "task_seconds": self.task_seconds}
+        if borrowed:
+            entry["keep_own_selection"] = True
+        self._write(entry)
 
 
 def task_seconds_from_queues(queue_dirs: Sequence[Path]) -> dict[str, float]:

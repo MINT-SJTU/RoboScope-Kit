@@ -5,6 +5,9 @@ benchmark. A draft can be reviewed at any point; acceptance requires all of the 
 partial run, an implementation-only PR, or a similar overall score does not by itself pass acceptance.
 The order of work is in the [`benchmark-integration` skill](../../.agents/skills/benchmark-integration/SKILL.md).
 
+The built-in `toy` benchmark is outside this standard. It has no upstream and reports no results: it is the
+NumPy task of the quick start, which checks an installation and a Policy's interface.
+
 ## 0. Open and publicly reproducible
 
 The Kit accepts a benchmark when anyone can reproduce every success metric it reports from public

@@ -1,21 +1,32 @@
 # RoboDojo simulation
 
-`build-runtime.sh <install-dir>` builds the pinned Linux x86-64 simulator, downloads the benchmark assets,
-and writes `benchmark-manifest.json` under the install directory. It requires `git`, `curl`, `sha256sum`,
-the Debian system packages `cmake`, `build-essential`, and `ffmpeg`, a working CUDA build toolchain, and a
-compatible NVIDIA GPU. The builder installs an isolated Miniforge, runs RoboDojo's `scripts/install.sh -i`,
-then applies the Kit patches and checks the resulting environment. An existing `$HOME/miniconda3` is left
-alone. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
-Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes. Isaac Sim is
-licensed by NVIDIA; read its
-[license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html)
-and set `OMNI_KIT_ACCEPT_EULA=YES` yourself before building or running it. The build does not set
-`PRIVACY_CONSENT`.
+`roboscope build robodojo` builds the pinned Linux x86-64 simulator, downloads the benchmark assets, and
+writes `benchmark-manifest.json` under the install directory; `build-runtime.sh <install-dir>` does the same
+from a clone with a `KIT_PYTHON` (default `python3`) that has `roboscope-kit`. It requires `git`, `curl`,
+`sha256sum`, glibc 2.35 or newer (Ubuntu 22.04 or later, which the Isaac Sim 5.1 wheels need) and a
+compatible NVIDIA GPU; CUDA comes from pip wheels, so the host needs no `nvcc`. The builder installs an isolated Miniforge, runs RoboDojo's
+`scripts/install.sh --from conda`, which skips its system package step, then applies the Kit patches and checks the resulting
+environment. An existing `$HOME/miniconda3` is left alone. When the host has no `cmake`, or no `ffmpeg` with
+libx264, the build installs them from conda-forge into `<install-dir>/tools`, and the Worker uses them from
+there; when the host has no `gcc`, the build installs a conda-forge C compiler into `<install-dir>/build-tools`
+for building CuRobo's `pyliblzfse` dependency. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
+Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes; if a selective HTTP
+proxy (such as a GitHub/Hugging Face-only proxy) blocks the Omniverse extension registry while direct HTTPS
+works, the Worker bypasses the proxy for the Isaac Sim subprocess automatically. On Blackwell GPUs (`sm_120`,
+such as RTX PRO 6000 or RTX 50-series), Isaac Sim 5.1 crashes in `librtx.scenedb.plugin.so` on NVIDIA `595.x`
+drivers; use NVIDIA driver `580.xx` or a non-Blackwell RTX GPU.
+
+Isaac Sim is licensed by NVIDIA; read its
+[license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html).
+The build asks whether you accept it. `--accept-licenses` or `OMNI_KIT_ACCEPT_EULA=YES` accepts it without
+asking, which a build without a terminal needs. The build records the acceptance in
+`<install-dir>/accepted-licenses.json` and evaluations read it there; a runtime built before the record
+existed needs `OMNI_KIT_ACCEPT_EULA=YES` or a rebuild. The build does not set `PRIVACY_CONSENT`.
 
 The `arx_x5` suite contains the 42 base simulation tasks at the pinned RoboDojo revision.
 `arx_x5_randomized` contains the 12 additional randomized variants. The manifest records each task's
-upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix;
-requests above an upstream task limit are rejected. Work is divided into non-overlapping fixed-layout
+upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix,
+and `--tasks` selects tasks; requests above a selected task's limit are rejected. Work is divided into non-overlapping fixed-layout
 shards. A shard missing a layout or returning incomplete results fails rather than reporting a partial run.
 
 The Policy receives `images.head`, `images.left_wrist`, and `images.right_wrist` as RGB uint8 arrays,
@@ -48,7 +59,7 @@ intended workload.
 The simulator source, IsaacLab, CuRobo, XPolicyLab, package constraints, and the asset dataset are pinned
 by the build script. Its submodule selections keep the upstream installer's `--remote` updates at those
 tested revisions.
-Model code and checkpoints are supplied separately through the standard Kit Policy configuration;
+Model code and checkpoints are supplied separately through `roboscope eval --policy`;
 [`examples/xpolicylab/`](../../examples/xpolicylab/README.md) serves XPolicyLab policies this way.
 The layout-sharding patch is adapted from @QLL-CCDD's RoboDojo work.
 

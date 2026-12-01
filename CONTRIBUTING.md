@@ -25,8 +25,10 @@ performance work all help, and questions are contributions too. If you are unsur
   in English. The type is one of `feat`, `fix`, `perf`, `docs`, `refactor`, `test`, `build`, `ci`, or
   `chore`; the scope is a benchmark or component, such as `robodojo`, `libero`, `sdk`, or `autotune`, or
   `repo` for repository-wide work. For example: `perf(robodojo): improve RoboDojo evaluation throughput`.
-- **Code changes bump the version** in `pyproject.toml` and `uv.lock` and add a `CHANGELOG.md` entry, as
-  described in [Releases](#releases). Documentation-only changes need no bump.
+- **User-visible code changes add a note under `## Unreleased`** in `packages/roboscope-kit/CHANGELOG.md`
+  (grouped under `### Added`, `### Changed`, `### Performance`, or `### Fixed`). Keep the development version
+  in `pyproject.toml` and `uv.lock` unchanged; maintainers bump the version when cutting a release, as
+  described in [Releases](#releases). Documentation-only changes need no changelog entry.
 - **Simulator environments change only through `benchmarks/<benchmark>/build-runtime.sh`** and its pin
   files, so a clean build reproduces them. Do not patch an installed environment by hand.
 - **Benchmark rules and scoring stay unchanged.** Keep each manifest consistent with its build script, and do
@@ -40,11 +42,14 @@ performance work all help, and questions are contributions too. If you are unsur
 
 ## Pull request merges
 
-- Maintainers squash and merge pull requests, using the PR title as the squash commit title.
+- Target `main` for regular pull requests (`release/*` only for maintainer backports).
+- Maintainers squash and merge pull requests once `SDK compatibility gate` passes, using the PR title as the
+  squash commit title.
 - Delete the head branch after its PR is merged. Contributors can delete branches in their own forks;
   automatic deletion for a fork depends on the fork's settings.
 - Before merging, check whether another open PR uses the head branch as its base. Deleting the branch can
-  retarget that PR, so check its base and diff afterwards. Keep long-lived branches such as `website-dist`.
+  retarget that PR, so check its base and diff afterwards. Keep long-lived branches such as `website-dist`
+  and active `release/*` branches.
 
 ## Coding agents are welcome
 
@@ -81,6 +86,26 @@ not help, with its measurements, saves others from repeating it.
 
 ## Development
 
+### Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `packages/roboscope-kit/` | The `roboscope-kit` package: public `Policy` API, protocol client and server, benchmark runtime, and the evaluation protocol documents |
+| `benchmarks/<benchmark>/` | For CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, ManiSkill, MetaWorld, RLBench, RoboCasa GR-1 Tabletop, RoboCasa365, RoboDojo, RoboInF, RoboTwin, robomimic, and SimplerEnv: the `benchmark-manifest.json` and `build-runtime.sh`, which builds the pinned simulator environment; RoboTwin also has its launcher and seed-cache tooling. `benchmarks/toy/` ships the built-in NumPy quick-start benchmark |
+| `examples/starvla/` | The StarVLA `Policy` and one demo per benchmark, including the configurations behind the RoboScope Kit technical report |
+| `examples/openvla/` | An OpenVLA `Policy` example for the four fine-tuned LIBERO suites, with an official native runner and episode-by-episode comparison |
+| `examples/xvla/` | An X-VLA `Policy` example: a stateful Policy serving several benchmarks |
+| `examples/xpolicylab/` | An XPolicyLab `Policy` example: serves any XPolicyLab policy on RoboDojo, validated with Simate-beta |
+| `examples/peract/` | A PerAct `Policy` example for RLBench, with PerAct's native `eval.py` runner and an episode-by-episode comparison |
+| `examples/robocasa365_diffusion/` | A RoboCasa365 multi-task Diffusion Policy example for `pretrain_human300`, with a native rollout comparison |
+| `examples/robomimic/` | A robomimic model-zoo `Policy` example: per-episode RNN and RNG state, with a native comparison script |
+| `examples/maniskill/` | ManiSkill PPO and visual Policy examples, pinned checkpoint catalogs, and native comparisons |
+| `examples/rt1/` | An RT-1-X `Policy` example for SimplerEnv, with a runner for SimplerEnv's official scripts and an episode-by-episode comparison |
+| `examples/roboinf/` | RoboInF `Policy` wrappers (GR00T N1.7, OpenPI, OpenWAM) |
+| `ci/` | Build, compatibility, and PyPI release scripts used by GitHub Actions |
+
+### Setup and checks
+
 Install from source and run the checks:
 
 ```bash
@@ -93,9 +118,9 @@ python -m ruff check src tests ../../benchmarks/robotwin
 To build a benchmark's simulator environment and check it against the kit:
 
 ```bash
-benchmarks/libero/build-runtime.sh /sim/libero
+benchmarks/libero/build-runtime.sh ./runtimes/libero
 SELF_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-self-test.XXXXXX")
-roboscope check libero /sim/libero/benchmark-manifest.json \
+roboscope check libero ./runtimes/libero/benchmark-manifest.json \
     --output-dir "$SELF_TEST_OUTPUT"
 ```
 
@@ -114,17 +139,26 @@ to build its test matrix and fails when it drifts from the official lifecycle.
 
 ## Releases
 
-Releases are automatic. GitHub Actions (`.github/workflows/sdk-compatibility.yml`) is the only publisher.
+Releases are published by GitHub Actions (`.github/workflows/sdk-compatibility.yml`) from version tags
+(`v<version>`). Pull requests and pushes to `main` or `release/*` run the full compatibility matrix without
+publishing.
 
-1. Bump the version in `packages/roboscope-kit/pyproject.toml` and `uv.lock`, and add a `CHANGELOG.md`
-   entry headed `## <version> - <YYYY-MM-DD>`.
-2. Merge the change to `main`.
-3. CI builds the wheel and sdist once, tests them on every supported Python version, uploads them to PyPI
-   with the `PYPI_API_TOKEN` repository secret, then checks the published hashes and a clean install.
+1. Open and merge a `chore(release): release <version>` PR that sets `<version>` in
+   `packages/roboscope-kit/pyproject.toml` and `uv.lock`, and dates the section
+   `## <version> - <YYYY-MM-DD>` in `packages/roboscope-kit/CHANGELOG.md`.
+2. Push the matching `v<version>` tag on the merged release commit.
+3. CI validates the tag, `uv.lock`, and changelog section, builds the wheel and sdist once, tests them on
+   every supported Python version, uploads them to PyPI with the `PYPI_API_TOKEN` repository secret, verifies
+   the published hashes and a clean install, and creates the GitHub Release with attached artifacts and
+   changelog notes.
+4. On `main`, follow the release by bumping `pyproject.toml` and `uv.lock` back to the next `.dev0` version.
 
-A version that is already on PyPI is never uploaded again; CI only re-checks the install. Pull requests run
-the tests but never publish. To retry a failed upload, run the `SDK compatibility` workflow manually on
-`main`.
+A version already on PyPI is skipped on upload while hash verification, install verification, and GitHub
+Release asset syncing still run. To retry a failed release, run the `SDK compatibility` workflow manually on
+the `v<version>` tag.
+
+For an urgent patch to an older minor release after `main` has moved on, maintainers branch `release/0.X` on
+demand from `v0.X.Y`, cherry-pick the fix via PR, prepare the patch release commit, and tag `v0.X.(Y+1)`.
 
 By contributing, you agree that your contributions are licensed under the project's
 [Apache License 2.0](LICENSE).

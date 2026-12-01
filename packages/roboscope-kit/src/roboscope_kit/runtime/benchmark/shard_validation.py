@@ -58,6 +58,8 @@ def validate_shard_set(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                         or any(character not in "0123456789abcdef" for character in value)):
                     raise ValueError(f"ManiSkill shard must record a valid {key} content identity")
     _require_one_build(metas)
+    if len({json.dumps(shard.get("selection"), sort_keys=True) for shard in shards}) != 1:
+        raise ValueError("shards ran different tasks or episode counts (selection)")
     eval_modes = {validate_eval_mode(str(shard.get("eval_mode", DEFAULT_EVAL_MODE))) for shard in shards}
     if len(eval_modes) != 1:
         raise ValueError(f"shards disagree on eval_mode: {sorted(eval_modes)}")

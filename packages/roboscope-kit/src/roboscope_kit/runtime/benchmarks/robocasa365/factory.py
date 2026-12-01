@@ -14,6 +14,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import RoboCasa365BenchmarkAdapter, RoboCasa365RuntimeConfig
 from .protocol import (
@@ -43,12 +44,18 @@ class RoboCasa365BenchmarkFactory:
     def create(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
     ) -> RoboCasa365BenchmarkAdapter:
+        selection = self.selection(request, manifest)
+        return self._create(request, manifest, selection.tasks, selection.episodes, NATIVE_ENVS)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
         self.validate_suite(request.suite)
-        tasks = SUITES[request.suite]
-        if request.quick_test:
-            return self._create(request, manifest, tasks[:1], NATIVE_ENVS, NATIVE_ENVS)
-        episodes = request.episodes or int(manifest.defaults.get("episodes", EPISODES_PER_TASK))
-        return self._create(request, manifest, tasks, episodes, NATIVE_ENVS)
+        return select(
+            request,
+            dict.fromkeys(SUITES[request.suite], EPISODES_PER_TASK),
+            default=manifest.defaults.get("episodes", EPISODES_PER_TASK),
+            quick_episodes=NATIVE_ENVS,
+            multiple=NATIVE_ENVS,
+        )
 
     def create_probe(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest, concurrency: int,

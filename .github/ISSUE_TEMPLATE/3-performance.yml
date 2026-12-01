@@ -72,4 +72,4 @@ body:
         - [ ] Before/after measured with the same hardware, checkpoint, precision, observations, tasks/episodes, horizon, and scoring.
         - [ ] Target reached: 
         - [ ] Per-episode or per-task results show no missing/duplicate episodes and no systematic regression.
-        - [ ] Code changes bump the version and add a CHANGELOG entry; simulator changes go through `build-runtime.sh`.
+        - [ ] User-visible changes add a `CHANGELOG.md` entry under `## Unreleased`; simulator changes go through `build-runtime.sh`.

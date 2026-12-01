@@ -15,6 +15,7 @@
   <a href="https://arxiv.org/abs/2611.03850">Paper</a> ·
   <a href="https://mint-sjtu.github.io/RoboScope-Kit/">Project page</a> ·
   <a href="packages/roboscope-kit/README.md">Package guide</a> ·
+  <a href="https://github.com/MINT-SJTU/RoboScope-Kit/releases">Releases</a> ·
   <a href="packages/roboscope-kit/CHANGELOG.md">Changelog</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -53,12 +54,76 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 - ♻️ **Recoverable runs:** Work Items are claimed from a durable queue. A failed Worker's item returns to the
   queue, and a finished item is scored exactly once.
 
-## Architecture
+## Quick start
 
-![Overview of the RoboScope Kit evaluation architecture](docs/architecture.png)
+Install `roboscope-kit` in a Python 3.11+ environment:
 
-*The example metrics are for 500 LIBERO-Long episodes with 12 Workers and 3 replicas on one RTX 4090. See the
-[interactive overview](https://mint-sjtu.github.io/RoboScope-Kit/#design).*
+```bash
+# With uv
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install roboscope-kit
+
+# Or with conda
+conda create -n roboscope python=3.12 -y && conda activate roboscope
+python -m pip install roboscope-kit
+```
+
+Verify the installation with the built-in `toy` benchmark (NumPy-only, no GPU needed):
+
+```bash
+roboscope build toy ./runtimes/toy
+roboscope check toy
+roboscope eval toy reach --policy ./runtimes/toy/reach_policy.py
+```
+
+To evaluate a model on a real benchmark (Linux x86_64 + GPU), build its simulator runtime once and pass your
+Policy command:
+
+```bash
+roboscope build libero
+roboscope eval libero libero_10 --policy user_policy.py --checkpoint ./models/my-checkpoint
+```
+
+See the [package guide](packages/roboscope-kit/README.md) for writing a `Policy`, a full GPU first run
+([robomimic](packages/roboscope-kit/README.md#quick-start)), `--policy` options, automatic concurrency tuning,
+CUDA MPS, and cross-instance sharding, and the [toy guide](benchmarks/toy/README.md) for `reach_policy.py`.
+
+## Supported benchmarks
+
+| Benchmark | Suites | Contract |
+| --- | --- | --- |
+| [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10`, `libero_90` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
+| [LIBERO-Plus](https://github.com/sylvestf/LIBERO-plus) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
+| [LIBERO-Pro](https://github.com/Zxy-MLlab/LIBERO-PRO) | `libero_{goal,spatial,10,object}_{object,swap,lan,task}` | [LIBERO protocol, section 11](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#11-libero-pro) |
+| [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) | `demo_clean`, `demo_randomized` | [Seed protocol](benchmarks/robotwin/SEED_PROTOCOL.md) |
+| [RoboDojo](https://github.com/RoboDojo-Benchmark/RoboDojo) | `arx_x5`, `arx_x5_randomized` | [RoboDojo guide](benchmarks/robodojo/README.md) |
+| [RoboInF](https://github.com/SJTU-DeepVisionLab/RoboInF) | `test`, `test_random` | [RoboInF guide](benchmarks/roboinf/README.md) |
+| [RoboCasa GR-1 Tabletop](https://github.com/robocasa/robocasa-gr1-tabletop-tasks) | `tabletop` | [Manifest](benchmarks/robocasa/benchmark-manifest.json) |
+| [RoboCasa365](https://github.com/robocasa/robocasa) | `target50`, `atomic_seen`, `composite_seen`, `composite_unseen` | [Protocol and validation scope](packages/roboscope-kit/docs/robocasa365-protocol.md) |
+| [CALVIN](https://github.com/mees/calvin) | `task_D_D`, `task_ABC_D`, `task_ABCD_D` | [CALVIN protocol](packages/roboscope-kit/CALVIN_EVALUATION_PROTOCOL.md) |
+| [MetaWorld](https://github.com/Farama-Foundation/Metaworld) | `mt50` | [MetaWorld protocol](packages/roboscope-kit/METAWORLD_EVALUATION_PROTOCOL.md) |
+| [RLBench](https://github.com/stepjam/RLBench) | `peract_18` | [RLBench protocol](packages/roboscope-kit/RLBENCH_EVALUATION_PROTOCOL.md) |
+| [robomimic](https://github.com/ARISE-Initiative/robomimic) | `ph_low_dim` | [robomimic protocol](packages/roboscope-kit/ROBOMIMIC_EVALUATION_PROTOCOL.md) |
+| [SimplerEnv](https://github.com/simpler-env/SimplerEnv) | `google_robot_visual_matching`, `google_robot_variant_aggregation`, `widowx_visual_matching` | [SimplerEnv protocol](packages/roboscope-kit/SIMPLER_ENV_EVALUATION_PROTOCOL.md) |
+
+The simulators, datasets, and assets are not dependencies of the PyPI package; `build-runtime.sh` builds them
+separately. Simulator builds, real episodes, and model loading need Linux x86_64, a GPU, and network access.
+
+## Ready-made policies
+
+Start from an existing `Policy` for these models and frameworks:
+
+| Model / Framework | Benchmarks | Example |
+| --- | --- | --- |
+| [StarVLA](https://github.com/starVLA/starVLA) Compatible | LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop, CALVIN, MetaWorld, SimplerEnv | [`examples/starvla/`](examples/starvla/README.md) |
+| [OpenVLA](https://github.com/openvla/openvla) | LIBERO | [`examples/openvla/`](examples/openvla/README.md) |
+| [X-VLA](https://github.com/2toINF/X-VLA) | LIBERO, LIBERO-Plus, RoboTwin, CALVIN | [`examples/xvla/`](examples/xvla/README.md) |
+| [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) Compatible | RoboDojo | [`examples/xpolicylab/`](examples/xpolicylab/README.md) |
+| [PerAct](https://github.com/peract/peract) | RLBench | [`examples/peract/`](examples/peract/README.md) |
+| [Official RoboCasa365 Diffusion Policy](https://github.com/robocasa-benchmark/diffusion_policy) | RoboCasa365 | [`examples/robocasa365_diffusion/`](examples/robocasa365_diffusion/README.md) |
+| [robomimic model zoo](https://robomimic.github.io/docs/model_zoo/robomimic_v0.1.html) | robomimic | [`examples/robomimic/`](examples/robomimic/README.md) |
+| [RT-1-X](https://github.com/google-deepmind/open_x_embodiment) | SimplerEnv | [`examples/rt1/`](examples/rt1/README.md) |
+| [GR00T N1.7](https://github.com/NVIDIA/Isaac-GR00T) | RoboInF | [`examples/roboinf/`](examples/roboinf/README.md) |
 
 ## Results
 
@@ -91,6 +156,14 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 | --- | --- | ---: | ---: | ---: | :---: |
 | [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
 
+### RoboInF
+
+16 episodes (8 tasks × `test` and `test_random`) on one A100 80 GB, matching every released prediction and outcome:
+
+| Model | Configuration | Baseline | Kit | Speedup | Details |
+| --- | --- | ---: | ---: | ---: | :---: |
+| [GR00T N1.7](https://huggingface.co/JGuo666/GR00T-N1.7-RoboInF-C2C-30K) | `K4/G1` | 59.9 min (Kit, `K1/G1`) | **8.0 min** | **7.53×** | [📊](docs/results.md#roboinf) |
+
 ### RoboCasa365
 
 250 episodes (`target50` × 5) on one RTX 4090, passing all native comparison checks:
@@ -107,134 +180,34 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 | --- | --- | ---: | ---: | ---: | :---: |
 | [Official PPO](https://huggingface.co/datasets/haosulab/ManiSkill_Demonstrations/tree/3558f72cf99d51d04a6ac4779e88b3da4bbf1628) | `K8/G1` (task-spread) | 7.1 min (Kit, `K1/G1`) | **3.0 min** | **2.33×** (182.7 s vs. 426.2 s) | [📊](docs/results.md#maniskill) |
 
-## Supported benchmarks
+### LIBERO-Pro
 
-| Benchmark | Suites | Contract |
-| --- | --- | --- |
-| [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10`, `libero_90` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
-| [LIBERO-Plus](https://github.com/sylvestf/LIBERO-plus) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
-| [LIBERO-Pro](https://github.com/Zxy-MLlab/LIBERO-PRO) | `libero_{goal,spatial,10,object}_{object,swap,lan,task}` | [LIBERO protocol, section 11](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#11-libero-pro) |
-| [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) | `demo_clean`, `demo_randomized` | [Seed protocol](benchmarks/robotwin/SEED_PROTOCOL.md) |
-| [RoboDojo](https://github.com/RoboDojo-Benchmark/RoboDojo) | `arx_x5`, `arx_x5_randomized` | [RoboDojo guide](benchmarks/robodojo/README.md) |
-| [RoboInF](https://github.com/SJTU-DeepVisionLab/RoboInF) | `test`, `test_random` | [RoboInF guide](benchmarks/roboinf/README.md) |
-| [RoboCasa GR-1 Tabletop](https://github.com/robocasa/robocasa-gr1-tabletop-tasks) | `tabletop` | [Manifest](benchmarks/robocasa/benchmark-manifest.json) |
-| [RoboCasa365](https://github.com/robocasa/robocasa) | `target50`, `atomic_seen`, `composite_seen`, `composite_unseen` | [Protocol and validation scope](packages/roboscope-kit/docs/robocasa365-protocol.md) |
-| [CALVIN](https://github.com/mees/calvin) | `task_D_D`, `task_ABC_D`, `task_ABCD_D` | [CALVIN protocol](packages/roboscope-kit/CALVIN_EVALUATION_PROTOCOL.md) |
-| [MetaWorld](https://github.com/Farama-Foundation/Metaworld) | `mt50` | [MetaWorld protocol](packages/roboscope-kit/METAWORLD_EVALUATION_PROTOCOL.md) |
-| [RLBench](https://github.com/stepjam/RLBench) | `peract_18` | [RLBench protocol](packages/roboscope-kit/RLBENCH_EVALUATION_PROTOCOL.md) |
-| [robomimic](https://github.com/ARISE-Initiative/robomimic) | `ph_low_dim` | [robomimic protocol](packages/roboscope-kit/ROBOMIMIC_EVALUATION_PROTOCOL.md) |
-| [SimplerEnv](https://github.com/simpler-env/SimplerEnv) | `google_robot_visual_matching`, `google_robot_variant_aggregation`, `widowx_visual_matching` | [SimplerEnv protocol](packages/roboscope-kit/SIMPLER_ENV_EVALUATION_PROTOCOL.md) |
+500 episodes on one 48 GiB RTX 4090 (`libero_goal_object`), with equivalent success rates (68.0% vs. 68.6%, 0/500 3-vs-3 opposite episodes):
 
-The simulators, datasets, and assets are not dependencies of the PyPI package; `build-runtime.sh` builds them
-separately. Simulator builds, real episodes, and model loading need Linux x86_64, a GPU, and network access.
+| Model | Configuration | Baseline | Kit | Speedup | Details |
+| --- | --- | ---: | ---: | ---: | :---: |
+| [StarVLA (`Qwen2.5-VL`)](https://huggingface.co/StarVLA/Qwen2.5-VL-OFT-LIBERO-4in1) | `K16/G4`, CUDA MPS | 5.1 min (Kit, `K16/G4`) | **4.6 min** | **1.10×** (277.7 s vs. 305.2 s) | [📊](docs/results.md#libero-pro) |
 
-## Ready-made policies
+## Architecture
 
-Start from an existing `Policy` for these models and frameworks:
+![Overview of the RoboScope Kit evaluation architecture](docs/architecture.png)
 
-| Model / Framework | Benchmarks | Example |
-| --- | --- | --- |
-| [StarVLA](https://github.com/starVLA/starVLA) Compatible | LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop, RoboCasa365, CALVIN, MetaWorld | [`examples/starvla/`](examples/starvla/README.md) |
-| [OpenVLA](https://github.com/openvla/openvla) | LIBERO | [`examples/openvla/`](examples/openvla/README.md) |
-| [X-VLA](https://github.com/2toINF/X-VLA) | LIBERO, LIBERO-Plus, RoboTwin, CALVIN | [`examples/xvla/`](examples/xvla/README.md) |
-| [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) Compatible | RoboDojo | [`examples/xpolicylab/`](examples/xpolicylab/README.md) |
-| [PerAct](https://github.com/peract/peract) | RLBench | [`examples/peract/`](examples/peract/README.md) |
-| [Official RoboCasa365 Diffusion Policy](https://github.com/robocasa-benchmark/diffusion_policy) | RoboCasa365 | [`examples/robocasa365_diffusion/`](examples/robocasa365_diffusion/README.md) |
-| [robomimic model zoo](https://robomimic.github.io/docs/model_zoo/robomimic_v0.1.html) | robomimic | [`examples/robomimic/`](examples/robomimic/README.md) |
-| [RT-1-X](https://github.com/google-deepmind/open_x_embodiment) | SimplerEnv | [`examples/rt1/`](examples/rt1/README.md) |
-| [GR00T N1.7](https://github.com/NVIDIA/Isaac-GR00T) | RoboInF | [`examples/roboinf/`](examples/roboinf/README.md) |
-
-## Quick start
-
-### 1. Install
-
-Python 3.11 or newer is required.
-
-```bash
-python -m pip install roboscope-kit
-```
-
-### 2. Write a Policy
-
-`load_model` stands for your own model code:
-
-```python
-import numpy as np
-
-from roboscope_kit import ActionChunk, BenchmarkName, Policy, PolicyCapabilities, run
-
-
-class UserPolicy(Policy):
-    def load(self, context):
-        self.model = load_model(context.checkpoint_path)
-        return PolicyCapabilities(
-            supported_benchmarks=(BenchmarkName.LIBERO,),
-            required_features=("images.primary", "state.proprioception"),
-            supported_suites={BenchmarkName.LIBERO: ("libero_10",)},
-            supported_action_chunk_sizes=(1,),
-        )
-
-    def act(self, observation):
-        return ActionChunk(np.asarray(self.model.predict(observation.features), dtype=np.float32))
-
-
-if __name__ == "__main__":
-    run(UserPolicy())
-```
-
-### 3. Build the simulator and evaluate
-
-```bash
-roboscope build libero /sim/libero
-
-roboscope eval libero libero_10 --policy user_policy.py --checkpoint-source /models/my-checkpoint
-```
-
-`--policy` runs `user_policy.py` with the Python that runs `roboscope`. When the Policy needs another
-environment, environment variables or arguments, describe it in a `roboscope-policy.json` and pass
-`--policy-config` instead:
-
-```json
-{
-  "schema_version": 2,
-  "command": ["/opt/my-policy/bin/python", "/opt/my-policy/user_policy.py"],
-  "cwd": "/opt/my-policy"
-}
-```
-
-Add `--quick-test` for a short real evaluation with one Worker and one Server. Results, progress, and logs are
-written under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`.
-Use a new or empty output directory for each run, including `roboscope check`. Only a directory containing
-`errors.jsonl` alone can be retried in place; existing run artifacts are never resumed or overwritten.
-Keep shell and scheduler logs outside the output directory.
-
-The [package guide](packages/roboscope-kit/README.md) covers the rest: how evaluation works, automatic
-tuning, writing a Policy, CUDA MPS, and cross-instance sharding.
-
-## Repository layout
-
-| Path | Contents |
-| --- | --- |
-| `packages/roboscope-kit/` | The `roboscope-kit` package: public `Policy` API, protocol client and server, benchmark runtime, and the evaluation protocol documents |
-| `benchmarks/<benchmark>/` | For CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, ManiSkill, MetaWorld, RLBench, RoboCasa GR-1 Tabletop, RoboCasa365, RoboDojo, RoboTwin, robomimic, and SimplerEnv: the `benchmark-manifest.json` and `build-runtime.sh`, which builds the pinned simulator environment; RoboTwin also has its launcher and seed-cache tooling |
-| `examples/starvla/` | The StarVLA `Policy` and one demo per benchmark, including the configurations behind the RoboScope Kit technical report |
-| `examples/openvla/` | An OpenVLA `Policy` example for the four fine-tuned LIBERO suites, with an official native runner and episode-by-episode comparison |
-| `examples/xvla/` | An X-VLA `Policy` example: a stateful Policy serving several benchmarks |
-| `examples/xpolicylab/` | An XPolicyLab `Policy` example: serves any XPolicyLab policy on RoboDojo, validated with Simate-beta |
-| `examples/peract/` | A PerAct `Policy` example for RLBench, with PerAct's native `eval.py` runner and an episode-by-episode comparison |
-| `examples/robocasa365_diffusion/` | A RoboCasa365 multi-task Diffusion Policy example for `pretrain_human300`, with a native rollout comparison |
-| `examples/robomimic/` | A robomimic model-zoo `Policy` example: per-episode RNN and RNG state, with a native comparison script |
-| `examples/maniskill/` | ManiSkill PPO and visual Policy examples, pinned checkpoint catalogs, and native comparisons |
-| `examples/rt1/` | An RT-1-X `Policy` example for SimplerEnv, with a runner for SimplerEnv's official scripts and an episode-by-episode comparison |
-| `ci/` | Build, compatibility, and PyPI release scripts used by GitHub Actions |
+*The example metrics are for 500 LIBERO-Long episodes with 12 Workers and 3 replicas on one RTX 4090. See the
+[interactive overview](https://mint-sjtu.github.io/RoboScope-Kit/#design).*
 
 ## Contributing
 
 Contributions are very welcome! 🎉 Bug reports, documentation fixes, new `Policy` examples, new benchmarks, and
 performance work all help, and questions are contributions too. Open an
 [Issue](https://github.com/MINT-SJTU/RoboScope-Kit/issues) to report a bug or propose a change, and read
-[`CONTRIBUTING.md`](CONTRIBUTING.md) for how to set up a checkout, run the checks, and what a pull request
-needs. Performance pull requests need a same-machine A/B measurement.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) for the repository layout, how to set up a checkout, run the checks, and
+what a pull request needs. Performance pull requests need a same-machine A/B measurement.
+
+## Contributors
+
+<a href="https://github.com/MINT-SJTU/RoboScope-Kit/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=MINT-SJTU/RoboScope-Kit" alt="RoboScope Kit contributors" />
+</a>
 
 ## Citation
 

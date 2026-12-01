@@ -25,6 +25,7 @@ class WorkerLoop:
         poll_interval_s: float = 0.05,
         recycle_after_records: int | None = None,
         recycle_on_context_change: bool = False,
+        prefer_previous_group: bool = True,
     ) -> None:
         if worker_id < 0:
             raise ValueError("worker_id must be non-negative")
@@ -38,6 +39,7 @@ class WorkerLoop:
         self.poll_interval_s = poll_interval_s
         self.recycle_after_records = recycle_after_records
         self.recycle_on_context_change = recycle_on_context_change
+        self.prefer_previous_group = prefer_previous_group
         self.state_path = state_dir / f"worker-{worker_id:03d}.json"
 
     def run(self, evaluate: Callable[[WorkItem], WorkResult]) -> None:
@@ -51,7 +53,8 @@ class WorkerLoop:
             # A Worker recycled on every group change spreads over groups instead of following
             # the others into the next one.
             claimed = self.queue.claim(
-                self.worker_id, preferred_group, spread_groups=self.recycle_on_context_change,
+                self.worker_id, preferred_group if self.prefer_previous_group else None,
+                spread_groups=self.recycle_on_context_change,
             )
             if claimed is None:
                 if (self.queue.root / "stop").exists():

@@ -62,4 +62,4 @@ body:
         - [ ] Real-policy `--quick-test` and the full evaluation cover every task and claimed profile, with no missing, duplicate, unknown or substituted records.
         - [ ] Each task is compared with the pinned native evaluator under matched inputs, with per-task metrics, repeatability and explained differences.
         - [ ] Exact-head CI passes; durable raw records, logs, commands, configuration and a reproducible performance baseline are linked from the PR.
-        - [ ] Version bump, CHANGELOG entry, package README and protocol document are updated for the validated scope.
+        - [ ] `CHANGELOG.md` (`## Unreleased`), package README and protocol document are updated for the validated scope.

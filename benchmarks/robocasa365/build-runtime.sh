@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # The optional mode prepares imports while assets are being downloaded; it does
 # not install a benchmark manifest or claim that a usable runtime was built.
 # Normal builds require all committed asset checksums and finish with `roboscope check`.
-# KIT_PYTHON selects a Python containing this Kit checkout (default: python3).
+# KIT_PYTHON selects a Python with roboscope-kit installed (default: python3).
 # ROBOSCOPE_ROBOCASA365_ASSETS_DIR selects the persistent ZIP download cache.
 # ROBOSCOPE_ROBOCASA365_SOURCE_CACHE selects the verified source archive cache.
 # ROBOSCOPE_ROBOCASA365_PYTHON may select an existing absolute Python 3.11
@@ -29,13 +29,9 @@ fi
   exit 3
 }
 command -v uv >/dev/null 2>&1 || {
-  echo "uv is required" >&2; exit 3;
+  echo "uv is required to build the RoboCasa365 runtime; install it with: python -m pip install uv" >&2; exit 3;
 }
 UV_BIN="$(command -v uv)"
-[[ "$("${UV_BIN}" --version)" == "uv 0.11.14 "* ]] || {
-  echo "uv 0.11.14 is required" >&2
-  exit 3
-}
 install -d -m 0755 "$1"
 INSTALL_DIR="$(cd -- "$1" && pwd -P)"
 PYTHON="${INSTALL_DIR}/env/bin/python"
@@ -49,19 +45,10 @@ export PYTHONNOUSERSITE=1
 export PYTHONDONTWRITEBYTECODE=1
 
 if [[ "${ENVIRONMENT_ONLY}" -eq 0 ]]; then
-  "${KIT_PYTHON}" -I - "${SCRIPT_DIR}/../../packages/roboscope-kit/pyproject.toml" <<'PY'
-import sys
-import tomllib
-from importlib.metadata import version
-from pathlib import Path
-
-from roboscope_kit.benchmark_specs import BenchmarkName
-
-expected = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["project"]["version"]
-actual = version("roboscope-kit")
-if actual != expected or BenchmarkName.ROBOCASA365.value != "robocasa365":
-    raise SystemExit(f"KIT_PYTHON must contain this Kit version ({expected}), found {actual}; reinstall the package")
-PY
+  "${KIT_PYTHON}" -I -c 'from roboscope_kit import BenchmarkName; assert BenchmarkName.ROBOCASA365.value == "robocasa365"' 2>/dev/null || {
+    echo "KIT_PYTHON=${KIT_PYTHON} has no roboscope-kit with RoboCasa365; install or update roboscope-kit in it, or set KIT_PYTHON" >&2
+    exit 3
+  }
   "${KIT_PYTHON}" - "${SCRIPT_DIR}/asset-inputs.json" <<'PY'
 import json
 import re
@@ -92,7 +79,11 @@ if [[ -n "${EXISTING_PYTHON}" ]]; then
       --relocatable "${INSTALL_DIR}/env"
   fi
 else
-  "${UV_BIN}" python install --no-bin --no-progress 3.11
+  export UV_PYTHON_INSTALL_BIN=0
+  "${UV_BIN}" python install --managed-python --no-progress 3.11 || {
+    echo "uv could not install CPython 3.11 (found $("${UV_BIN}" --version)). If it does not know the option or the version above, update it with: uv self update (or: python -m pip install --upgrade uv)" >&2
+    exit 3
+  }
   if [[ ! -x "${PYTHON}" ]]; then
     "${UV_BIN}" venv --python 3.11 --managed-python --no-python-downloads \
       --relocatable "${INSTALL_DIR}/env"

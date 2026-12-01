@@ -159,9 +159,15 @@ class PolicyCapabilities:
     # accepts the benchmark's canonical size. A list applies to every image feature, a dict to the
     # named features. ``None`` accepts the canonical size everywhere.
     image_sizes: SizePreferences | dict[str, SizePreferences] | None = None
+    # Optional provenance label. This is not a checkpoint identity.
+    policy_name: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "image_sizes", normalize_image_sizes(self.image_sizes))
+        if self.policy_name is not None and (
+            not isinstance(self.policy_name, str) or not self.policy_name.strip()
+        ):
+            raise ValueError("policy_name must be a non-empty string when specified")
         if not self.supported_benchmarks:
             raise ValueError("supported_benchmarks cannot be empty")
         if len(self.supported_benchmarks) != len(set(self.supported_benchmarks)):
@@ -221,6 +227,7 @@ class PolicyCapabilities:
             step_observation_updates=tuple(str(item) for item in value.get("step_observation_updates", ())),
             image_sizes=value.get("image_sizes"),
             coalesce_action_requests=value.get("coalesce_action_requests") is True,
+            policy_name=value.get("policy_name"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -241,6 +248,7 @@ class PolicyCapabilities:
                 else {}
             ),
             "coalesce_action_requests": self.coalesce_action_requests,
+            **({"policy_name": self.policy_name} if self.policy_name is not None else {}),
         }
 
 
@@ -256,6 +264,7 @@ class PolicyExecutionContract:
     active_fast_optimizations: tuple[str, ...] = ()
     # Image features rendered at a size other than the benchmark's canonical one, as (height, width).
     image_sizes: dict[str, ImageSize] = field(default_factory=dict)
+    policy_name: str | None = None
 
     @property
     def canonical_observations(self) -> bool:
@@ -273,6 +282,7 @@ class PolicyExecutionContract:
             "active_fast_optimizations": list(self.active_fast_optimizations),
             "image_sizes": {feature: list(size) for feature, size in sorted(self.image_sizes.items())},
             "canonical_observations": self.canonical_observations,
+            **({"policy_name": self.policy_name} if self.policy_name is not None else {}),
         }
 
 
@@ -318,6 +328,7 @@ def negotiate_policy_action_contract(
         eval_mode=eval_mode,
         active_fast_optimizations=active_fast_optimizations,
         image_sizes=negotiate_image_sizes(benchmark, capabilities.image_sizes, camera_support),
+        policy_name=capabilities.policy_name,
     )
 
 

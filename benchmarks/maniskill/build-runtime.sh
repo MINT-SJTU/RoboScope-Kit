@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 # Build the pinned ManiSkill multi-task runtime at any chosen install prefix.
-# Needs Linux x86_64, NVIDIA GPU/driver, Vulkan loader, uv 0.11.14, curl and tar.
+# Needs Linux x86_64, NVIDIA GPU/driver, Vulkan loader, uv, curl and tar.
 # Rebuild at a new prefix to change location; an existing Python env is not relocatable.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 [[ $# -eq 1 ]] || { echo "usage: $0 <install-dir>" >&2; exit 2; }
@@ -25,8 +25,8 @@ PHYSX_LIBRARY="$PHYSX_PARENT/libPhysXGpu_64.so"
 PHYSX_URL="https://github.com/sapien-sim/physx-precompiled/releases/download/$PHYSX_VERSION/linux-so.zip"
 KIT_SOURCE="$(cd -- "$SCRIPT_DIR/../../packages/roboscope-kit" && pwd -P)"
 UV_BIN="${UV_BIN:-uv}"
-[[ "$("$UV_BIN" --version | awk '{print $2}')" == 0.11.14 ]] || {
-  echo "uv 0.11.14 is required; set UV_BIN to its executable" >&2; exit 3;
+command -v "$UV_BIN" >/dev/null || {
+  echo "uv is required; set UV_BIN to its executable, or install it with: python -m pip install uv" >&2; exit 3;
 }
 export UV_PYTHON_INSTALL_DIR="$INSTALL_DIR/python"
 export UV_NO_PROGRESS=1
@@ -81,7 +81,10 @@ else
       echo "existing source has no matching provenance; use a fresh install directory" >&2; exit 4;
     }
 fi
-"$UV_BIN" python install 3.11.15
+"$UV_BIN" python install 3.11.15 || {
+  echo "uv could not install CPython 3.11.15 (found $("$UV_BIN" --version)). If it does not know the option or the version above, update it with: uv self update (or: python -m pip install --upgrade uv)" >&2
+  exit 3
+}
 PYTHON_BIN="$("$UV_BIN" python find --managed-python 3.11.15)"
 "$PYTHON_BIN" -c 'import sys; assert sys.version_info[:3] == (3, 11, 15), sys.version'
 if [[ ! -x "$ENV_PYTHON" ]]; then

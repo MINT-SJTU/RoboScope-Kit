@@ -16,7 +16,6 @@ reports this Policy's Kit and native results on all three suites, with times and
 | `run_native.py` | Runs SimplerEnv's official RT-1-X scripts with their unmodified `main_inference.py` and logs every episode |
 | `native_hooks.py` | The read-only logging hooks `run_native.py` installs in `main_inference.py` |
 | `compare_native.py` | Checks the native invocations against the frozen Kit variants and pairs the episodes |
-| `roboscope-policy.json` | Policy process contract template |
 
 ## What the Policy keeps from upstream
 
@@ -48,43 +47,42 @@ too, but reuses the SavedModel and encoder the first instance loaded. The return
    `VK_ICD_FILENAMES=<dir>/nvidia_icd.json` first, for the build and every run below:
 
    ```bash
-   benchmarks/simpler_env/build-runtime.sh /sim/simpler-env
+   benchmarks/simpler_env/build-runtime.sh ./runtimes/simpler-env
    ```
 
 2. Download the checkpoint (775 MB zip) and the Universal Sentence Encoder (550 MB). Neither ships a license
    file of its own; check the Open X-Embodiment and TF Hub terms before you use them:
 
    ```bash
-   python examples/rt1/download_assets.py /models/rt1
+   python examples/rt1/download_assets.py ./models/rt1
    ```
 
-3. Copy `roboscope-policy.json` and replace the paths. The command runs the runtime's own Python with the kit
-   source on `PYTHONPATH`, so the Policy uses exactly the TensorFlow and SimplerEnv of the native comparison and
-   nothing is installed into the runtime.
-
-4. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed:
+3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy` runs
+   the runtime's own Python and `roboscope` puts the kit on its `PYTHONPATH`, so the Policy uses exactly the
+   TensorFlow and SimplerEnv of the native comparison and nothing is installed into the runtime:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 roboscope eval simpler_env google_robot_visual_matching \
        --quick-test \
-       --checkpoint-source /models/rt1 \
-       --benchmark-manifest /sim/simpler-env/benchmark-manifest.json \
-       --policy-config /path/to/roboscope-policy.json \
-       --output-dir /runs/rt1x-quick
+       --checkpoint ./models/rt1 \
+       --runtime ./runtimes/simpler-env \
+       --policy "ROBOSCOPE_RT1_TF_MEMORY_MB=3072 TF_CPP_MIN_LOG_LEVEL=2 \
+           ./runtimes/simpler-env/env/bin/python examples/rt1/rt1_policy.py" \
+       --output-dir ./runs/rt1x-quick
    ```
 
    Drop `--quick-test` for the full suite; add `--concurrency K --replicas G` to skip autotuning. The other
    suites are `google_robot_variant_aggregation` and `widowx_visual_matching`.
 
-5. Run SimplerEnv's own scripts on the same suite and compare them with the full Kit run (here in
-   `/runs/rt1x-vm`):
+4. Run SimplerEnv's own scripts on the same suite and compare them with the full Kit run (here in
+   `./runs/rt1x-vm`):
 
    ```bash
-   python examples/rt1/run_native.py --runtime /sim/simpler-env --checkpoint-source /models/rt1 \
-       --suite google_robot_visual_matching --output /runs/native-vm --jobs 2
-   PYTHONPATH=packages/roboscope-kit/src /sim/simpler-env/env/bin/python examples/rt1/compare_native.py \
-       --suite google_robot_visual_matching --kit-run /runs/rt1x-vm --native-run /runs/native-vm \
-       --output /runs/compare-vm.json --strict
+   python examples/rt1/run_native.py --runtime ./runtimes/simpler-env --checkpoint-source ./models/rt1 \
+       --suite google_robot_visual_matching --output ./runs/native-vm --jobs 2
+   PYTHONPATH=packages/roboscope-kit/src ./runtimes/simpler-env/env/bin/python examples/rt1/compare_native.py \
+       --suite google_robot_visual_matching --kit-run ./runs/rt1x-vm --native-run ./runs/native-vm \
+       --output ./runs/compare-vm.json --strict
    ```
 
    `run_native.py` first executes the official scripts with a `python` shim that only records their

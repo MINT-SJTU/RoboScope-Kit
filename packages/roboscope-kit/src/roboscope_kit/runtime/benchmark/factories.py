@@ -7,12 +7,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from roboscope_kit.benchmark_specs import BenchmarkName
 
 from .adapters import BenchmarkAdapter
 from .manifest import BenchmarkManifest
+
+if TYPE_CHECKING:
+    from .selection import Selection
 
 
 @dataclass(frozen=True)
@@ -24,10 +27,19 @@ class BenchmarkRunRequest:
     episodes: int | None
     quick_test: bool
     evaluation_config_path: Path | None = None
+    tasks: tuple[str, ...] | None = None
 
 
 class BenchmarkFactory(Protocol):
     def validate_suite(self, suite: str) -> None: ...
+
+    def selection(
+        self,
+        request: BenchmarkRunRequest,
+        manifest: BenchmarkManifest,
+    ) -> Selection:
+        """The tasks and episodes ``create`` evaluates; raises ``ValueError`` for an invalid request."""
+        ...
 
     def create(
         self,

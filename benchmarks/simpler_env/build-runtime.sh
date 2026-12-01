@@ -12,9 +12,9 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  roboscope eval simpler_env google_robot_visual_matching --benchmark-manifest <install-dir> ...
+# Then:  roboscope eval simpler_env google_robot_visual_matching --runtime <install-dir> ...
 #
-# Host prerequisites: git, uv 0.11.14, and an NVIDIA GPU with a working Vulkan driver
+# Host prerequisites: git, uv, and an NVIDIA GPU with a working Vulkan driver
 # (SAPIEN 2.2 renders through Vulkan; the build renders one reset per check). When any Vulkan
 # ICD besides the NVIDIA one is installed, the loader loads it too, and SAPIEN 2.2 breaks:
 # with NVIDIA's Vulkan SC ICD (nvidia_icd_vksc.json) every renderer teardown segfaults, and
@@ -71,14 +71,10 @@ command -v git >/dev/null 2>&1 || {
   exit 3
 }
 command -v uv >/dev/null 2>&1 || {
-  echo "uv 0.11.14 is required to build the SimplerEnv runtime" >&2
+  echo "uv is required to build the SimplerEnv runtime; install it with: python -m pip install uv" >&2
   exit 3
 }
 UV_BIN="$(command -v uv)"
-if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the SimplerEnv runtime" >&2
-  exit 3
-fi
 
 if [[ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ]]; then
   nvidia_icd=""
@@ -130,7 +126,11 @@ done
 # Keep the interpreter inside <install-dir> so the environment does not depend
 # on the user's uv cache.
 export UV_PYTHON_INSTALL_DIR="${PYTHON_INSTALL_DIR}"
-"${UV_BIN}" python install --no-bin --no-progress "${PYTHON_VERSION}"
+export UV_PYTHON_INSTALL_BIN=0
+"${UV_BIN}" python install --managed-python --no-progress "${PYTHON_VERSION}" || {
+  echo "uv could not install CPython ${PYTHON_VERSION} (found $("${UV_BIN}" --version)). If it does not know the option or the version above, update it with: uv self update (or: python -m pip install --upgrade uv)" >&2
+  exit 3
+}
 if [[ ! -x "${PYTHON}" ]]; then
   "${UV_BIN}" venv \
     --python "${PYTHON_VERSION}" \

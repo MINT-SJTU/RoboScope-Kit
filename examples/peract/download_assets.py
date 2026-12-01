@@ -3,9 +3,9 @@
 
 """Download the pinned PerAct 600k checkpoint and CLIP RN50 into one directory and verify them.
 
-    python examples/peract/download_assets.py /models/peract
+    python examples/peract/download_assets.py ./models/peract
 
-The directory is then the Policy's ``--checkpoint-source``. Every file is checked against the
+The directory is then the Policy's ``--checkpoint``. Every file is checked against the
 SHA-256 pinned in ``assets.py``; an existing verified file is not downloaded again.
 """
 
@@ -52,7 +52,7 @@ def main() -> int:
     parser.add_argument(
         "root",
         type=Path,
-        help="directory to fill; it becomes the Policy's --checkpoint-source; files already there are not "
+        help="directory to fill; it becomes the Policy's --checkpoint; files already there are not "
         "downloaded again (the CLIP file only if its SHA-256 matches) and all are verified at the end",
     )
     args = parser.parse_args()

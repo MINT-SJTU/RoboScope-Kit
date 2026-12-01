@@ -5,11 +5,11 @@
 
 Usage::
 
-    python examples/rt1/download_assets.py /models/rt1 [--archives-dir DIR]
+    python examples/rt1/download_assets.py ./models/rt1 [--archives-dir DIR]
 
 Writes ``<root>/rt_1_x_tf_trained_for_002272480_step/`` and
 ``<root>/universal-sentence-encoder-large-5/``, the directory the Policy takes as
-``--checkpoint-source``. ``--archives-dir`` reuses archives that are already downloaded;
+``--checkpoint``. ``--archives-dir`` reuses archives that are already downloaded;
 every archive is checked against its pinned size and SHA-256 before it is extracted, and
 every extracted file the Policy loads is checked again. Needs only the standard library.
 """
@@ -85,7 +85,7 @@ def main() -> int:
         extract(archive, path, root)
         verify_directory(root, archive)
         print(f"{archive.name}: verified {path.name} and extracted {root / archive.directory}")
-    print(f"--checkpoint-source {root}  (RT-1-X in {root / RT1X.directory})")
+    print(f"--checkpoint {root}  (RT-1-X in {root / RT1X.directory})")
     return 0
 
 
