@@ -182,8 +182,10 @@ logs and commands remain available. This native-reference strategy is not a Kit 
 
 ## Assets and build provenance
 
-`benchmarks/maniskill/build-runtime.sh <install-dir>` builds the simulator into a fresh directory.
-`MANISKILL_ASSET_SUITES` selects comma-separated named suites. `MANISKILL_ASSET_DIR` selects
+`roboscope build maniskill` (or `benchmarks/maniskill/build-runtime.sh <install-dir>`) builds the simulator into a fresh directory.
+`MANISKILL_ASSET_SUITES` selects comma-separated named suites ahead of time; when `roboscope eval maniskill`
+runs a suite whose task assets are not yet installed, the adapter runs `<install-dir>/prepare-assets.py --download`
+automatically for the selected tasks. `MANISKILL_ASSET_DIR` selects
 shared asset storage. `MANISKILL_ASSET_TASKS` adds comma-separated task IDs, and
 `MANISKILL_ASSET_ARCHIVE_DIR` selects an archive cache. The asset helper
 accepts repeated `--suite` and `--task-id`, estimates transfer size with `--estimate`, and records

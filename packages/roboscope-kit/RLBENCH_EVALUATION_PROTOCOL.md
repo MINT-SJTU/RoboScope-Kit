@@ -63,9 +63,9 @@ RLBench table only for the same test split and the same aggregation (section 7).
 
 ## 2. Environment, versions, and licence gates
 
-The RLBench simulator is not a dependency of `roboscope-kit`. Build it with
-[`benchmarks/rlbench/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/rlbench/build-runtime.sh) `--accept-licenses <install-dir>`
-(Linux x86_64, uv, git, curl, `tar` with xz, network access, and an Xvfb server; no GPU is needed
+The RLBench simulator is not a dependency of `roboscope-kit`. Build it with `roboscope build rlbench` (which runs
+[`benchmarks/rlbench/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/rlbench/build-runtime.sh),
+requiring Linux x86_64, uv, git, curl, `tar` with xz, and network access; no GPU is needed
 for the simulator). It installs a uv-managed CPython 3.11.15 under `<install-dir>/python` and a venv under
 `<install-dir>/env`:
 
@@ -99,7 +99,9 @@ an X display even in headless mode (`-h`); Qt's `offscreen` and `minimalegl` pla
 `CVisionSensorGlStuff`. Each worker therefore starts its own Xvfb server (`-displayfd`, so concurrent
 workers never collide), and CoppeliaSim renders with Mesa's llvmpipe in the worker process
 (`LP_NUM_THREADS` = the manifest's `client_cpu_threads`). The build links the host's Xvfb into
-`<install-dir>/bin/Xvfb`; install it from the distribution (Ubuntu: `xvfb`) or point `XVFB` at a binary.
+`<install-dir>/bin/Xvfb` when found on `PATH` (or in `XVFB`), and otherwise installs pinned
+`xorg-xvfb-server` and `mesalib` (for `swrast_dri.so` GLX) from conda-forge into `<install-dir>/tools`
+without root (CoppeliaSim still uses the host's client `libGL`/Mesa libraries).
 PerAct's test split was rendered by its authors on their own OpenGL stack, so the RGB images a worker renders
 are not bit-identical to the recorded ones; the Kit and PerAct's `eval.py` render with the same stack here,
 so the comparison in section 9 is paired.
@@ -117,8 +119,10 @@ so the comparison in section 9 is paired.
   which are under the ARM licence it ships (Imperial College London, non-commercial research use like
   RLBench's). OpenAI CLIP is MIT, torch is BSD-3-Clause.
 
-**Running `build-runtime.sh --accept-licenses` means that you have read the CoppeliaSim Edu and RLBench
-licences above and accept them.** Without `--accept-licenses` the build stops before downloading anything.
+**Accepting the interactive prompt on `roboscope build rlbench`, or passing `--accept-licenses` to
+`roboscope build rlbench` / `build-runtime.sh`, means that you have read the CoppeliaSim Edu and RLBench
+licences above and accept them.** Without prior acceptance in `<install-dir>/accepted-licenses.json` or
+`--accept-licenses`, the build stops before downloading anything.
 Nothing licensed is committed to this repository:
 CoppeliaSim, the RLBench sources, and the test split are downloaded from their official sources and checked
 against the pinned digests and commits. The model (the PerAct checkpoint and CLIP RN50) is not part of the
@@ -456,11 +460,9 @@ With eight concurrent processes on the host, a formal Kit run took 6,946–7,140
 Build and run on a suitable authorized Linux machine. `--accept-licenses` accepts the CoppeliaSim Edu and RLBench licences (section 2).
 
 ```bash
-XVFB=/path/to/Xvfb KIT_PYTHON=/path/to/kit/python \
-    benchmarks/rlbench/build-runtime.sh --accept-licenses ./runtimes/rlbench
+roboscope build rlbench --accept-licenses ./runtimes/rlbench
 python examples/peract/download_assets.py ./models/peract
-roboscope check rlbench ./runtimes/rlbench/benchmark-manifest.json \
-    --output-dir ./runs/rlbench-self-test
+roboscope check rlbench ./runtimes/rlbench --output-dir ./runs/rlbench-self-test
 roboscope eval rlbench peract_18 --quick-test \
     --checkpoint ./models/peract --runtime ./runtimes/rlbench \
     --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \

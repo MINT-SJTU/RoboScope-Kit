@@ -75,6 +75,40 @@ printf '\\n' >> "$ROBOSCOPE_NATIVE_PLAN"
 """
 
 
+VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d")
+NVIDIA_ICDS = ("nvidia_icd.json", "nvidia_icd.x86_64.json")
+
+
+def _vulkan_env(environ: dict[str, str]) -> dict[str, str]:
+    """Select the NVIDIA Vulkan ICD when other ICDs would break SAPIEN 2.2."""
+    if environ.get("VK_ICD_FILENAMES") or environ.get("VK_DRIVER_FILES"):
+        return {}
+    icds: list[Path] = []
+    for directory in VULKAN_ICD_DIRS:
+        root = Path(directory)
+        if not root.is_dir():
+            continue
+        for path in sorted(root.glob("*.json"), key=lambda entry: entry.name):
+            if path.name.startswith("."):
+                continue
+            try:
+                if path.is_file() and path.stat().st_size > 0:
+                    icds.append(path)
+            except OSError:
+                continue
+    others = [str(path) for path in icds if path.name not in NVIDIA_ICDS]
+    if not others:
+        return {}
+    nvidia = next((str(path) for path in icds if path.name in NVIDIA_ICDS), None)
+    if nvidia is not None:
+        return {"VK_ICD_FILENAMES": nvidia}
+    raise RuntimeError(
+        f"Vulkan ICDs besides the NVIDIA one are installed ({', '.join(others)}), and no "
+        f"nvidia_icd.json was found in {', '.join(VULKAN_ICD_DIRS)}; SAPIEN 2.2 requires the "
+        "NVIDIA Vulkan driver. Install it or export VK_ICD_FILENAMES=<dir>/nvidia_icd.json"
+    )
+
+
 def link(path: Path, target: Path) -> None:
     if path.is_symlink() or path.exists():
         if path.resolve() == target.resolve():
@@ -274,6 +308,7 @@ def run_invocation(entry: dict, args: argparse.Namespace, root: Path, output: Pa
         command.append("--write-videos")
     command += ["--", "simpler_env/main_inference.py", *argv]
     started = time.time()
+    vulkan_env = _vulkan_env(dict(os.environ))
     with (logs / f"{name}.log").open("w", encoding="utf-8") as log:
         log.write(shlex.join(command) + "\n")
         log.flush()
@@ -282,6 +317,7 @@ def run_invocation(entry: dict, args: argparse.Namespace, root: Path, output: Pa
             cwd=root,
             env={
                 **os.environ,
+                **vulkan_env,
                 "CUDA_VISIBLE_DEVICES": args.gpu,
                 "TFHUB_CACHE_DIR": str(output / "tfhub-cache"),
                 "TF_CPP_MIN_LOG_LEVEL": "2",

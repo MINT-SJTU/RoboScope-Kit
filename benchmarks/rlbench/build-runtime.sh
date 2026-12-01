@@ -10,24 +10,28 @@ set -Eeuo pipefail
 #     env/                      venv: runtime-requirements.txt, PyRep, RLBench and YARR
 #     src/                      PyRep, the PerAct RLBench and YARR forks, and PerAct, at pinned commits
 #     peract-test/test/         PerAct's released RLBench test split (18 tasks x 25 episodes)
-#     bin/Xvfb                  link to the host's Xvfb, used for headless rendering
+#     bin/Xvfb                  link to the host or bundled conda-forge Xvfb, used for headless rendering
 #     pip-freeze.txt            what env/ actually contains
 #     initial-scenes.json       every test episode's single-reset scene against its recorded one
 #
-# Usage: build-runtime.sh --accept-licenses <install-dir>
+# Usage: build-runtime.sh [--accept-licenses] <install-dir>
 # Then:  roboscope eval rlbench peract_18 --runtime <install-dir> ...
 #
 # Licences. CoppeliaSim Edu is free only for educational entities (hobbyists, students,
 # teachers, schools and universities) and non-commercial use; RLBench is licensed by Imperial
 # College London for non-commercial, internal or academic research only, and the PerAct test
 # set was generated with it. Passing --accept-licenses means that you have read both licences
-# and accept them; without it the build stops before downloading anything.
+# and accept them; the build records acceptance in <install-dir>/accepted-licenses.json so
+# later rebuilds remember it. Without prior acceptance or --accept-licenses the build stops
+# before downloading anything.
 # Nothing licensed is committed to the repository: everything is downloaded from its
 # official source and checked against the SHA-256 or commit pinned here.
 #
-# Host prerequisites: git, curl, sha256sum, tar with xz, uv, and an Xvfb server on
-# PATH or in XVFB (for example Ubuntu's xvfb package). CoppeliaSim renders the cameras with
-# Mesa's llvmpipe on a private Xvfb display per worker; no GPU is used by the simulator.
+# Host prerequisites: git, curl, sha256sum, tar with xz, and uv. If Xvfb is not on PATH (or
+# set via XVFB), the build installs pinned xorg-xvfb-server and mesalib from conda-forge into
+# <install-dir>/tools without root. CoppeliaSim renders the cameras with Mesa's llvmpipe on a
+# private Xvfb display per worker (using the host client libGL/Mesa libraries); no GPU is used
+# by the simulator.
 #
 # The test set is about 15 GB of zip files. Set RLBENCH_PERACT_TEST_ZIPS to a directory that
 # already holds verified <task>.zip files to skip their download; otherwise they are
@@ -35,9 +39,8 @@ set -Eeuo pipefail
 # on an existing <install-dir> reuses what is already verified.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-KIT_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 usage() {
-  echo "usage: $0 --accept-licenses <install-dir>" >&2
+  echo "usage: $0 [--accept-licenses] <install-dir>" >&2
   exit 2
 }
 ACCEPT_LICENSES=0
@@ -59,30 +62,18 @@ if [[ "$(uname -s):$(uname -m)" != "Linux:x86_64" ]]; then
   echo "RLBench runtime builds require Linux x86_64" >&2
   exit 3
 fi
-if [[ "${ACCEPT_LICENSES}" != 1 ]]; then
-  echo "The RLBench runtime uses CoppeliaSim Edu and RLBench, which have non-commercial licences:" >&2
-  echo "  https://www.coppeliarobotics.com/helpFiles/en/licensing.htm" >&2
-  echo "  https://github.com/stepjam/RLBench/blob/master/LICENSE" >&2
-  echo "Read them, then rerun with --accept-licenses; passing it means that you accept both." >&2
-  exit 3
-fi
 
 MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 LOCK="${SCRIPT_DIR}/runtime-requirements.txt"
 TEST_SET_PINS="${SCRIPT_DIR}/peract-test-set.txt"
 INITIAL_SCENE_PINS="${SCRIPT_DIR}/peract-initial-scenes.json"
 PERACT_PATCH="${SCRIPT_DIR}/patches/peract-python311.patch"
-KIT_SOURCE="${KIT_ROOT}/packages/roboscope-kit/src"
 for input in "${MANIFEST}" "${LOCK}" "${TEST_SET_PINS}" "${INITIAL_SCENE_PINS}" "${PERACT_PATCH}"; do
   [[ -f "${input}" ]] || {
     echo "RLBench build input is missing: ${input}" >&2
     exit 3
   }
 done
-[[ -d "${KIT_SOURCE}/roboscope_kit" ]] || {
-  echo "roboscope-kit source is missing: ${KIT_SOURCE}" >&2
-  exit 3
-}
 for executable in git curl sha256sum tar xz; do
   command -v "${executable}" >/dev/null 2>&1 || {
     echo "Missing required executable: ${executable}" >&2
@@ -94,11 +85,27 @@ command -v uv >/dev/null 2>&1 || {
   exit 3
 }
 UV_BIN="$(command -v uv)"
-XVFB_BIN="${XVFB:-$(command -v Xvfb || true)}"
-if [[ -z "${XVFB_BIN}" || ! -x "${XVFB_BIN}" ]]; then
-  echo "Xvfb is required for headless rendering: install it (Ubuntu: xvfb) or set XVFB=/path/to/Xvfb" >&2
+KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
+KIT_IMPORT_ROOT="$("${KIT_PYTHON}" -c 'from roboscope_kit.runtime.benchmark.kit_path import kit_import_root; print(kit_import_root())' 2>/dev/null || true)"
+if [[ -z "${KIT_IMPORT_ROOT}" || ! -d "${KIT_IMPORT_ROOT}/roboscope_kit" ]]; then
+  echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it or set KIT_PYTHON" >&2
   exit 3
 fi
+if ! "${KIT_PYTHON}" -c 'import roboscope_kit.licenses' >/dev/null 2>&1; then
+  echo "KIT_PYTHON=${KIT_PYTHON} has an older roboscope-kit without roboscope_kit.licenses; upgrade roboscope-kit" >&2
+  exit 3
+fi
+if [[ -n "${XVFB:-}" && ! -x "${XVFB}" ]]; then
+  echo "XVFB=${XVFB} is not executable" >&2
+  exit 3
+fi
+XVFB_BIN="${XVFB:-$(command -v Xvfb || true)}"
+
+license_args=()
+if [[ "${ACCEPT_LICENSES}" == 1 ]]; then
+  license_args=(--accept-licenses)
+fi
+"${KIT_PYTHON}" -m roboscope_kit.licenses rlbench "$1" "${license_args[@]}"
 
 install -d -m 0755 "$1"
 INSTALL_DIR="$(cd -- "$1" && pwd -P)"
@@ -109,7 +116,10 @@ PYTHON_VERSION="3.11.15"
 COPPELIASIM_ROOT="${INSTALL_DIR}/coppeliasim"
 SOURCE_ROOT="${INSTALL_DIR}/src"
 DOWNLOADS="${INSTALL_DIR}/downloads"
+TOOLS_ROOT="${INSTALL_DIR}/tools"
 TEST_SET="${INSTALL_DIR}/peract-test/test"
+MICROMAMBA_URL="https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-linux-64"
+MICROMAMBA_SHA256="701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd"
 
 # CoppeliaSim Edu 4.1.0, the version PyRep 4.1 requires, from Coppelia Robotics' archive.
 COPPELIASIM_URL="https://downloads.coppeliarobotics.com/V4_1_0/CoppeliaSim_Edu_V4_1_0_Ubuntu20_04.tar.xz"
@@ -200,6 +210,50 @@ checkout() {
   }
 }
 
+# Xvfb: use host Xvfb when available, otherwise install pinned xorg-xvfb-server and mesalib
+# (providing lib/dri/swrast_dri.so for GLX) from conda-forge into <install-dir>/tools without
+# root. Conda embeds the install prefix into the Xvfb binary (xkbcomp / share/X11/xkb / lib/dri),
+# so install directly at TOOLS_ROOT instead of staging in a temporary path and renaming.
+XVFB_CONDA_SPEC=(xorg-xvfb-server=21.1.26 mesalib=26.3.1)
+if [[ -z "${XVFB_BIN}" ]]; then
+  xvfb_spec_str="${XVFB_CONDA_SPEC[*]}"
+  if [[ ! -f "${TOOLS_ROOT}/.xvfb-ready" || "$(cat -- "${TOOLS_ROOT}/.xvfb-ready" 2>/dev/null)" != "${xvfb_spec_str}" || ! -x "${TOOLS_ROOT}/bin/Xvfb" || ! -f "${TOOLS_ROOT}/lib/dri/swrast_dri.so" ]]; then
+    if [[ -e "${TOOLS_ROOT}" && ! -d "${TOOLS_ROOT}/conda-meta" && ! -f "${TOOLS_ROOT}/.xvfb-ready" ]]; then
+      echo "${TOOLS_ROOT} already exists and is not a RoboScope conda tools directory; remove it or use a clean install directory" >&2
+      exit 5
+    fi
+    mamba_bin="$(command -v micromamba || command -v mamba || command -v conda || true)"
+    downloaded_mamba=0
+    if [[ -z "${mamba_bin}" ]]; then
+      mamba_bin="${DOWNLOADS}/micromamba"
+      fetch "${MICROMAMBA_URL}" "${MICROMAMBA_SHA256}" "${mamba_bin}"
+      chmod 0755 "${mamba_bin}"
+      downloaded_mamba=1
+    fi
+    rm -rf -- "${TOOLS_ROOT}" "${INSTALL_DIR}/mamba-root"
+    mkdir -p "${INSTALL_DIR}/mamba-root/home"
+    if [[ "$(basename -- "${mamba_bin}")" == "micromamba" ]]; then
+      HOME="${INSTALL_DIR}/mamba-root/home" MAMBA_ROOT_PREFIX="${INSTALL_DIR}/mamba-root" \
+        "${mamba_bin}" create -y -p "${TOOLS_ROOT}" -c conda-forge --override-channels \
+        "${XVFB_CONDA_SPEC[@]}"
+    else
+      HOME="${INSTALL_DIR}/mamba-root/home" CONDA_PKGS_DIRS="${INSTALL_DIR}/mamba-root/pkgs" \
+        "${mamba_bin}" create -y -p "${TOOLS_ROOT}" -c conda-forge --override-channels \
+        "${XVFB_CONDA_SPEC[@]}"
+    fi
+    [[ -x "${TOOLS_ROOT}/bin/Xvfb" && -f "${TOOLS_ROOT}/lib/dri/swrast_dri.so" ]] || {
+      echo "conda-forge ${xvfb_spec_str} install did not produce Xvfb and lib/dri/swrast_dri.so in ${TOOLS_ROOT}" >&2
+      exit 5
+    }
+    rm -rf -- "${INSTALL_DIR}/mamba-root"
+    if [[ "${downloaded_mamba}" == 1 ]]; then
+      rm -f -- "${mamba_bin}"
+    fi
+    printf '%s\n' "${xvfb_spec_str}" > "${TOOLS_ROOT}/.xvfb-ready"
+  fi
+  XVFB_BIN="${TOOLS_ROOT}/bin/Xvfb"
+fi
+
 # CoppeliaSim.
 if [[ ! -x "${COPPELIASIM_ROOT}/coppeliaSim" ]]; then
   fetch "${COPPELIASIM_URL}" "${COPPELIASIM_SHA256}" "${DOWNLOADS}/$(basename -- "${COPPELIASIM_URL}")"
@@ -244,7 +298,7 @@ fi
 "${UV_BIN}" pip install \
   --python "${PYTHON}" \
   --no-progress \
-  --index-url https://pypi.org/simple \
+  --index-url "${ROBOSCOPE_PYPI_INDEX_URL:-https://pypi.org/simple}" \
   --requirements "${LOCK}"
 # PyRep compiles its CFFI bindings against this CoppeliaSim and adds allowOldEduRelease to its
 # system/usrset.txt. RLBench and YARR are installed in development mode, as PerAct's README
@@ -290,6 +344,37 @@ if not Path(pyrep.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 print("RLBench runtime versions verified")
 PY
 
+install -d -m 0755 "${INSTALL_DIR}/bin"
+ln -sfn "$(readlink -f -- "${XVFB_BIN}")" "${INSTALL_DIR}/bin/Xvfb"
+
+# Verify headless Xvfb + CoppeliaSim GLX rendering before downloading the 15 GB test set.
+"${runtime_env[@]}" PYTHONPATH="${KIT_IMPORT_ROOT}" LP_NUM_THREADS=2 \
+  "${PYTHON}" - "${INSTALL_DIR}/bin/Xvfb" "${INSTALL_DIR}" <<'PY'
+import sys
+from pathlib import Path
+
+import numpy as np
+from roboscope_kit.runtime.benchmarks.rlbench.tasks import CAMERAS, IMAGE_SIZE
+from roboscope_kit.runtime.benchmarks.rlbench.worker import create_environment, start_xvfb, task_class
+
+xvfb, root = Path(sys.argv[1]), Path(sys.argv[2])
+start_xvfb(xvfb)
+environment = create_environment(root)
+try:
+    task = environment.get_task(task_class("open_drawer"))
+    _, obs = task.reset()
+    for camera in CAMERAS:
+        rgb = np.asarray(getattr(obs, f"{camera}_rgb"))
+        point_cloud = np.asarray(getattr(obs, f"{camera}_point_cloud"))
+        if rgb.shape != (*IMAGE_SIZE, 3) or not rgb.any():
+            raise SystemExit(f"camera {camera} rendered an empty {rgb.shape} image")
+        if point_cloud.shape != (*IMAGE_SIZE, 3) or not np.isfinite(point_cloud).all():
+            raise SystemExit(f"camera {camera} returned an invalid point cloud")
+finally:
+    environment.shutdown()
+print("RLBench headless Xvfb/GLX render check passed")
+PY
+
 # PerAct test set: download or reuse each pinned zip, verify it, and extract it once.
 mkdir -p "${TEST_SET}"
 zip_dir="${RLBENCH_PERACT_TEST_ZIPS:-${DOWNLOADS}/peract-test}"
@@ -326,12 +411,9 @@ PY
   fi
 done < "${TEST_SET_PINS}"
 
-install -d -m 0755 "${INSTALL_DIR}/bin"
-ln -sfn "$(readlink -f -- "${XVFB_BIN}")" "${INSTALL_DIR}/bin/Xvfb"
-
 # Every task's 25 test episodes against the frozen digests, then a headless launch and one
 # rendered reset through the kit worker's own code.
-"${runtime_env[@]}" PYTHONPATH="${KIT_SOURCE}" LP_NUM_THREADS=2 \
+"${runtime_env[@]}" PYTHONPATH="${KIT_IMPORT_ROOT}" LP_NUM_THREADS=2 \
   "${PYTHON}" -m roboscope_kit.runtime.benchmarks.rlbench.check \
   --test-set "${TEST_SET}" --xvfb "${INSTALL_DIR}/bin/Xvfb"
 
@@ -340,7 +422,7 @@ ln -sfn "$(readlink -f -- "${XVFB_BIN}")" "${INSTALL_DIR}/bin/Xvfb"
 # more than 1 cm off (peract-initial-scenes.json). RLBENCH_CHECK_JOBS CoppeliaSim processes
 # (default: half the CPUs, at most 6) share the work; initial-scenes.json keeps every episode.
 check_jobs="${RLBENCH_CHECK_JOBS:-$(($(nproc) / 2 > 6 ? 6 : $(nproc) / 2))}"
-"${runtime_env[@]}" PYTHONPATH="${KIT_SOURCE}" LP_NUM_THREADS=2 \
+"${runtime_env[@]}" PYTHONPATH="${KIT_IMPORT_ROOT}" LP_NUM_THREADS=2 \
   "${PYTHON}" -m roboscope_kit.runtime.benchmarks.rlbench.initial_scenes \
   --test-set "${TEST_SET}" --xvfb "${INSTALL_DIR}/bin/Xvfb" --pins "${INITIAL_SCENE_PINS}" \
   --jobs "$((check_jobs > 0 ? check_jobs : 1))" --report "${INSTALL_DIR}/initial-scenes.json"
@@ -348,17 +430,6 @@ check_jobs="${RLBENCH_CHECK_JOBS:-$(($(nproc) / 2 > 6 ? 6 : $(nproc) / 2))}"
 install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 echo "Built RLBench peract_18 in ${INSTALL_DIR}"
 
-# The kit runs its own check against the installed manifest. It needs a Python with
-# roboscope-kit installed; the RLBench environment does not need it.
-if [[ -n "${KIT_PYTHON:-}" ]] || python3 -c 'import roboscope_kit' >/dev/null 2>&1; then
-  KIT_PYTHON="${KIT_PYTHON:-python3}"
-  "${KIT_PYTHON}" -c 'import roboscope_kit' || {
-    echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it" >&2
-    exit 6
-  }
-  rm -rf -- "${INSTALL_DIR}/self-test"
-  "${KIT_PYTHON}" -m roboscope_kit check rlbench "${INSTALL_DIR}" \
-    --output-dir "${INSTALL_DIR}/self-test"
-else
-  echo "Skipped the kit self-test: python3 cannot import roboscope_kit; set KIT_PYTHON to run it" >&2
-fi
+rm -rf -- "${INSTALL_DIR}/self-test"
+"${KIT_PYTHON}" -m roboscope_kit check rlbench "${INSTALL_DIR}" \
+  --output-dir "${INSTALL_DIR}/self-test"

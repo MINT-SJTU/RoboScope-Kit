@@ -872,11 +872,14 @@ def test_eval_runs_through_the_runtime_with_a_generated_policy_config(home, monk
     assert not list((Path.cwd() / "a").glob("*policy*"))
 
 
-def test_build_refuses_benchmarks_whose_script_needs_a_checkout(home, capsys):
-    assert cli.main(["build", "rlbench", str(home / "rl")]) == cli.EXIT_USAGE
-    error = capsys.readouterr().err
-    assert "git clone https://github.com/MINT-SJTU/RoboScope-Kit" in error
-    assert f"bash RoboScope-Kit/benchmarks/rlbench/build-runtime.sh {home / 'rl'}" in error
+def test_every_benchmark_is_buildable_or_builtin():
+    assert set(cli.BUILDABLE_BENCHMARKS) | cli.BUILTIN_BENCHMARKS == set(BenchmarkName)
+
+
+def test_unsupported_build_message_names_the_clone_command(home):
+    message = cli.unsupported_build_message(BenchmarkName.RLBENCH, str(home / "rl"))
+    assert "git clone https://github.com/MINT-SJTU/RoboScope-Kit" in message
+    assert f"bash RoboScope-Kit/benchmarks/rlbench/build-runtime.sh {home / 'rl'}" in message
 
 
 def test_build_defaults_to_the_roboscope_directory_in_the_home(home, monkeypatch):
@@ -1100,7 +1103,7 @@ def test_buildable_benchmarks_do_not_read_the_kit_source_tree(benchmark):
         assert "../.." not in text, path
 
 
-@pytest.mark.parametrize("benchmark", ["metaworld", "robomimic", "robocasa365"])
+@pytest.mark.parametrize("benchmark", ["metaworld", "robomimic", "robocasa365", "simpler_env", "maniskill"])
 def test_build_runs_the_shipped_script_with_this_python(home, monkeypatch, benchmark):
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
     monkeypatch.delenv("KIT_PYTHON", raising=False)
@@ -1263,6 +1266,48 @@ def test_build_script_license_step_refuses_without_acceptance(home, monkeypatch,
     assert not target.exists()
 
 
+COPPELIASIM_URL = "https://www.coppeliarobotics.com/helpFiles/en/licensing.htm"
+RLBENCH_LICENSE_URL = "https://github.com/stepjam/RLBench/blob/master/LICENSE"
+
+
+def test_build_rlbench_licenses_prompt_accept_and_remember(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    target = home / "rl"
+    calls = []
+
+    def run(command, env, check):
+        assert Path(command[1]).parts[-2:] == ("rlbench", "build-runtime.sh")
+        calls.append(command[2:])
+        assert licenses.main(["rlbench", command[-1], *command[2:-1]]) == 0
+        return SimpleNamespace(returncode=0)
+
+    # Non-interactive refusal names both licenses and --accept-licenses.
+    stdin = io.StringIO("")
+    stdin.isatty = lambda: False
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError) as refused:
+        cli.command_build(_parse("build", "rlbench", str(target)), run=run)
+    message = str(refused.value)
+    assert COPPELIASIM_URL in message and RLBENCH_LICENSE_URL in message
+    assert f"roboscope build rlbench --accept-licenses {target}" in message
+    assert not calls and not target.exists()
+
+    # Interactive confirmation accepts, records both licenses, and subsequent rebuilds remember them.
+    tty = io.StringIO("y\n")
+    tty.isatty = lambda: True
+    monkeypatch.setattr(cli.sys, "stdin", tty)
+    assert cli.command_build(_parse("build", "rlbench", str(target)), run=run) == cli.EXIT_OK
+    assert calls == [["--accept-licenses", str(target)]]
+    recorded = json.loads((target / "accepted-licenses.json").read_text(encoding="utf-8"))["licenses"]
+    records = {item["id"]: item["url"] for item in recorded}
+    assert records == {"coppeliasim-edu": COPPELIASIM_URL, "rlbench": RLBENCH_LICENSE_URL}
+
+    # Rebuilding in non-interactive mode without --accept-licenses succeeds from the saved record.
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    assert cli.command_build(_parse("build", "rlbench", str(target)), run=run) == cli.EXIT_OK
+    assert len(calls) == 2
+
+
 def _run_robodojo_preflight(tmp_path, libc, *, tools=("git", "curl", "sha256sum", "gcc")):
     """Run the RoboDojo build script up to its license step on a fake host with the given glibc."""
 
@@ -1313,6 +1358,64 @@ def test_robodojo_build_script_proceeds_without_host_gcc(tmp_path):
     result, target = _run_robodojo_preflight(tmp_path, "glibc 2.35", tools=("git", "curl", "sha256sum"))
     assert result.returncode == 7, result.stderr
     assert f"license step: -I -m roboscope_kit.licenses robodojo {target} --accept-licenses" in result.stdout
+
+
+def test_rlbench_build_script_license_preflight_and_tools_guard(tmp_path):
+    """Run the real RLBench build script through its license check and tools guard."""
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    # Build a clean fake PATH that has all required tools (including stubbed uv) and no Xvfb.
+    host = tmp_path / "host"
+    host.mkdir()
+    for tool in ("dirname", "install", "grep", "cat", "rm", "mkdir", "chmod", "basename", "printf"):
+        found = shutil.which(tool)
+        if found is not None:
+            (host / tool).symlink_to(found)
+    for stub_name, body in (
+        ("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac'),
+        ("git", "exit 0"),
+        ("curl", "exit 0"),
+        ("sha256sum", "exit 0"),
+        ("tar", "exit 0"),
+        ("xz", "exit 0"),
+        ("uv", "exit 0"),
+    ):
+        stub = host / stub_name
+        stub.write_text(f"#!{bash}\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+
+    target = tmp_path / "rlb"
+    env = {
+        "PATH": str(host),
+        "HOME": str(tmp_path),
+        "KIT_PYTHON": sys.executable,
+        "XVFB": "",
+    }
+    src = Path(__file__).resolve().parents[1] / "src"
+    if src.is_dir():
+        env["PYTHONPATH"] = str(src)
+    # Without --accept-licenses on non-interactive stdin: exits non-zero and creates nothing.
+    refused = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target)],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    assert refused.returncode == 3, refused.stderr
+    assert "coppeliarobotics.com" in refused.stderr and not target.exists()
+
+    # Pre-existing non-conda tools/ directory is never deleted by the Xvfb installer.
+    (target / "tools").mkdir(parents=True)
+    sentinel = target / "tools" / "keep.txt"
+    sentinel.write_text("user-data", encoding="utf-8")
+    guarded = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target), "--accept-licenses"],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    assert guarded.returncode == 5, guarded.stderr
+    assert "not a RoboScope conda tools directory" in guarded.stderr
+    assert sentinel.read_text(encoding="utf-8") == "user-data"
+    assert (target / "accepted-licenses.json").is_file()
 
 
 def test_build_robodojo_refuses_old_glibc_before_license_prompt(home, monkeypatch, capsys):

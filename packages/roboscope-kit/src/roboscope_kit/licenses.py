@@ -36,6 +36,18 @@ class License:
 
 
 BENCHMARK_LICENSES: dict[BenchmarkName, tuple[License, ...]] = {
+    BenchmarkName.RLBENCH: (
+        License(
+            id="coppeliasim-edu",
+            name="CoppeliaSim Edu License (educational and non-commercial use)",
+            url="https://www.coppeliarobotics.com/helpFiles/en/licensing.htm",
+        ),
+        License(
+            id="rlbench",
+            name="RLBench License (Imperial College London, non-commercial research)",
+            url="https://github.com/stepjam/RLBench/blob/master/LICENSE",
+        ),
+    ),
     BenchmarkName.ROBODOJO: (
         License(
             id="nvidia-omniverse",

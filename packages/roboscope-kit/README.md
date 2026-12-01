@@ -146,15 +146,16 @@ into the install directory when none exists, so builds inside a Git checkout sta
 the same command runs again. A runtime records its own path, so to move one to another disk, move the
 directory and leave a symbolic link at the old path. After the build
 it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
-and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, MetaWorld,
-RoboCasa GR-1 Tabletop, RoboCasa365, RoboDojo, RoboInF, robomimic and RoboTwin; the other benchmarks build from a clone of this repository with
-`bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
+and `roboscope check` find it. `roboscope build` covers every benchmark in this package.
 
-RoboDojo's simulator is under the
-[NVIDIA Omniverse License Agreement](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html).
-The build shows the terms and asks before it downloads anything; `roboscope build robodojo --accept-licenses` or
-`OMNI_KIT_ACCEPT_EULA=YES` accepts them without asking, as a script needs. The runtime directory remembers the
-answer in `accepted-licenses.json`, so later builds and evaluations need neither.
+RoboDojo (under the
+[NVIDIA Omniverse License Agreement](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html))
+and RLBench (under the
+[CoppeliaSim Edu](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm) and
+[RLBench](https://github.com/stepjam/RLBench/blob/master/LICENSE) non-commercial licenses)
+show their terms and ask before downloading anything; `roboscope build <benchmark> --accept-licenses`
+(or `OMNI_KIT_ACCEPT_EULA=YES` for RoboDojo) accepts them without asking, as a script needs. The runtime
+directory remembers the answer in `accepted-licenses.json`, so later builds and evaluations need neither.
 
 Run the evaluation with `roboscope eval BENCHMARK [SUITE ...]`:
 
@@ -700,8 +701,9 @@ shows which tasks are validated. The ready-made checkpoint catalog covers eleven
 checkpoints, two G1 tasks with the task authors' PPO checkpoints, and eight tasks with NEWT (the actor prior,
 without the original MPC planner). A visual Octo example covers the Bridge digital-twin tasks.
 
-Build with `benchmarks/maniskill/build-runtime.sh <install-dir>` and choose asset suites with
-`MANISKILL_ASSET_SUITES`. See the
+Build with `roboscope build maniskill` (optional asset suites can be pre-downloaded with
+`MANISKILL_ASSET_SUITES`; missing assets for selected tasks are downloaded and verified automatically
+before evaluation). See the
 [build guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/maniskill/README.md),
 [protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/MANISKILL_EVALUATION_PROTOCOL.md),
 [task inventory](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/maniskill/TASK_INVENTORY.md),

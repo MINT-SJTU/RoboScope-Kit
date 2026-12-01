@@ -15,9 +15,35 @@
 # The evaluator runs with the SimplerEnv runtime's Python (SIM_PYTHON, default
 # <install dir>/env/bin/python) and imports StarVLA's client, which also needs websockets and torch;
 # install them into a separate directory (pip install --target) and pass it as SIM_PYTHONPATH.
-# Export VK_ICD_FILENAMES as for every SimplerEnv run. SEED (default 0) seeds the server and the
-# evaluator; PORT defaults to 10093.
+# If VK_ICD_FILENAMES and VK_DRIVER_FILES are unset on a host with non-NVIDIA Vulkan ICDs,
+# this script selects nvidia_icd.json automatically (set VK_ICD_FILENAMES to override).
+# SEED (default 0) seeds the server and the evaluator; PORT defaults to 10093.
 set -euo pipefail
+
+if [[ -z "${VK_ICD_FILENAMES:-}${VK_DRIVER_FILES:-}" ]]; then
+  nvidia_icd=""
+  other_icds=()
+  for dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do
+    [[ -d "$dir" ]] || continue
+    for icd in "$dir"/*.json; do
+      [[ -f "$icd" && -s "$icd" ]] || continue
+      base="$(basename -- "$icd")"
+      if [[ "$base" == "nvidia_icd.json" || "$base" == "nvidia_icd.x86_64.json" ]]; then
+        nvidia_icd="${nvidia_icd:-$icd}"
+      else
+        other_icds+=("$icd")
+      fi
+    done
+  done
+  if (( ${#other_icds[@]} )); then
+    if [[ -n "$nvidia_icd" ]]; then
+      export VK_ICD_FILENAMES="$nvidia_icd"
+    else
+      echo "Vulkan ICDs besides nvidia_icd.json are installed (${other_icds[*]}); export VK_ICD_FILENAMES=<dir>/nvidia_icd.json" >&2
+      exit 3
+    fi
+  fi
+fi
 
 if [[ $# -ne 3 ]]; then
   echo "usage: $0 <checkpoint .pt> <simpler_env install dir> <new output dir>" >&2

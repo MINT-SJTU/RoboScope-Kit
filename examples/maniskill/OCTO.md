@@ -18,7 +18,7 @@ Select `bridge_rgb_v1` with the simulator runtime's manifest, and start the Poli
 environment's Python.
 
 ```bash
-/path/to/simulator/env/bin/python -m roboscope_kit eval maniskill bridge_rgb_v1 \
+roboscope eval maniskill bridge_rgb_v1 \
   --runtime /path/to/simulator \
   --checkpoint /path/to/octo-model \
   --policy "/path/to/octo-policy-runtime/env/bin/python examples/maniskill/octo_policy.py" \
@@ -74,6 +74,7 @@ transport. This keeps JAX/TF dependencies out of the simulator environment. Nati
 that reference transport and is used for correctness validation.
 
 ```bash
+PYTHONPATH=packages/roboscope-kit/src \
 /path/to/simulator/env/bin/python examples/maniskill/native_eval_octo.py \
   --checkpoint /path/to/octo-model --policy-python /path/to/octo-policy-runtime/env/bin/python \
   --benchmark-manifest /path/to/simulator/benchmark-manifest.json \
