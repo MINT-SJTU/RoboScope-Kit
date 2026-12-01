@@ -25,9 +25,10 @@ performance work all help, and questions are contributions too. If you are unsur
   in English. The type is one of `feat`, `fix`, `perf`, `docs`, `refactor`, `test`, `build`, `ci`, or
   `chore`; the scope is a benchmark or component, such as `robodojo`, `libero`, `sdk`, or `autotune`, or
   `repo` for repository-wide work. For example: `perf(robodojo): improve RoboDojo evaluation throughput`.
-- **User-visible code changes add a note under `## Unreleased`** in `packages/roboscope-kit/CHANGELOG.md`.
-  Keep the development version in `pyproject.toml` and `uv.lock` unchanged; maintainers bump the version when
-  cutting a release, as described in [Releases](#releases). Documentation-only changes need no changelog entry.
+- **User-visible code changes add a note under `## Unreleased`** in `packages/roboscope-kit/CHANGELOG.md`
+  (grouped under `### Added`, `### Changed`, `### Performance`, or `### Fixed`). Keep the development version
+  in `pyproject.toml` and `uv.lock` unchanged; maintainers bump the version when cutting a release, as
+  described in [Releases](#releases). Documentation-only changes need no changelog entry.
 - **Simulator environments change only through `benchmarks/<benchmark>/build-runtime.sh`** and its pin
   files, so a clean build reproduces them. Do not patch an installed environment by hand.
 - **Benchmark rules and scoring stay unchanged.** Keep each manifest consistent with its build script, and do

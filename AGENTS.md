@@ -53,7 +53,8 @@ partial and do not claim full acceptance while tasks or native comparisons are m
 `main` is the active development branch and keeps a `.dev0` development version (for example `0.12.0.dev0`)
 in `packages/roboscope-kit/pyproject.toml` and `packages/roboscope-kit/uv.lock`. Regular pull requests keep
 that version unchanged and record user-visible changes under `## Unreleased` in
-`packages/roboscope-kit/CHANGELOG.md`.
+`packages/roboscope-kit/CHANGELOG.md`, grouped under `### Added`, `### Changed`, `### Performance`, or
+`### Fixed` (Keep a Changelog format).
 
 Versioning follows Semantic Versioning (`0.x.y` during Beta):
 
@@ -72,7 +73,9 @@ To cut a release:
    benchmarks).
 2. Open and merge a `chore(release): release <version>` PR that sets `<version>` in
    `packages/roboscope-kit/pyproject.toml` and `packages/roboscope-kit/uv.lock`, and moves the released notes
-   in `packages/roboscope-kit/CHANGELOG.md` under `## <version> - <YYYY-MM-DD>`.
+   from `## Unreleased` in `packages/roboscope-kit/CHANGELOG.md` into one categorized
+   `## <version> - <YYYY-MM-DD>` section (`### Added`, `### Changed`, `### Performance`, `### Fixed`),
+   leaving older published sections unchanged.
 3. Push the matching `v<version>` tag on the merged release commit. GitHub Actions validates the tag,
    `uv.lock`, and changelog section, builds the wheel and sdist, runs the full Python compatibility matrix,
    uploads to PyPI with `PYPI_API_TOKEN`, verifies hashes and a clean install, and creates the GitHub Release
