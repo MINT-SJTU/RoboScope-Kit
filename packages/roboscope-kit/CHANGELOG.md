@@ -2,6 +2,10 @@
 
 Platform-only release notes from earlier versions are omitted; other changes relevant to the Kit are retained.
 
+## 0.11.0 - 2026-12-01
+
+- Promote `0.11.0b1` to the stable `0.11.0` release (no code changes from `0.11.0b1`).
+
 ## 0.11.0b1 - 2026-11-30
 
 - `roboscope eval BENCHMARK [SUITE ...]` runs several suites one after another, and the benchmark's default
