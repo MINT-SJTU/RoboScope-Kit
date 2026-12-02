@@ -59,6 +59,7 @@ REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 # it. The values are the free space, in GB, a first build needs: rough upper bounds from the asset sizes the
 # scripts state plus their environments.
 BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
+    BenchmarkName.BEHAVIOR: 95,
     BenchmarkName.CALVIN: 10,
     BenchmarkName.LIBERO: 10,
     BenchmarkName.LIBERO_PLUS: 25,
@@ -1045,7 +1046,7 @@ def registered_runtime_environment() -> dict[str, str]:
 def _check_build_host(benchmark: BenchmarkName) -> None:
     """Stop before prompting for licenses when the host cannot install ``benchmark``."""
 
-    if benchmark is not BenchmarkName.ROBODOJO or sys.platform != "linux":
+    if benchmark not in (BenchmarkName.ROBODOJO, BenchmarkName.BEHAVIOR) or sys.platform != "linux":
         return
     try:
         libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
@@ -1053,8 +1054,9 @@ def _check_build_host(benchmark: BenchmarkName) -> None:
         libc = ""
     match = re.match(r"^glibc (\d+)\.(\d+)", libc)
     if match is None or (int(match.group(1)), int(match.group(2))) < (2, 35):
+        label = "RoboDojo" if benchmark is BenchmarkName.ROBODOJO else "BEHAVIOR"
         raise UsageError(
-            f"RoboDojo needs glibc 2.35 or newer for Isaac Sim 5.1 (Ubuntu 22.04 or later); "
+            f"{label} needs glibc 2.35 or newer for Isaac Sim 5.1 (Ubuntu 22.04 or later); "
             f"this system has {libc or 'no glibc'}. Nothing was downloaded."
         )
 
