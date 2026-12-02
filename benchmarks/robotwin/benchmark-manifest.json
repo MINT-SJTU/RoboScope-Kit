@@ -11,12 +11,12 @@
     "render_service_path": "roboscope_robotwin_render.py",
     "seed_scanner_path": "roboscope_robotwin_seed_scan.py",
     "seed_cache_dir": "seed-cache",
-    "seed_cache_archive_path": "seed-cache-v2.tar.gz",
-    "seed_cache_archive_sha256": "61a94edca4b2d9a7a75a9888ecc5df903e6ff956b2dada303c8eb6c38f1e5b80",
+    "seed_cache_archive_path": "seed-cache-v3.tar.gz",
+    "seed_cache_archive_sha256": "fcf53b772ab56fb689d041a2ab67b1ad28c42b219fc241e370b72e440aa073bc",
     "seed_generation_root": "seed-generations",
     "seed_generations": {
-      "demo_clean": "7b6622f7e8dc2272b53ea30bb5fef9acede91a6d5270b5487c10232a4250781d",
-      "demo_randomized": "6def2325fa12b2e932aab080ac5a218a38e5857b7ebf40c50aeab8811ce35892"
+      "demo_clean": "19a8bf12194614fd5639ce9db87c02927a33b86869f2bd2d6cbfbd721349d6e9",
+      "demo_randomized": "3c5b56f12474b4e0fce07eea31a4fa1b5a2c2c0b109af0cf3e0ca84b35750492"
     }
   },
   "defaults": {
@@ -34,7 +34,7 @@
   },
   "benchmark_protocols": {
     "robotwin": {
-      "protocol_id": "robotwin2-native-step-lim-v2",
+      "protocol_id": "robotwin2-native-step-lim-v3",
       "robotwin_runtime_base_commit": "c3ddfa8b97d5519efa828b075999bd0006778e5e",
       "robotwin_runtime_commit": "0fe7d15a86ae19d9411a52520683039cfc81d9ff",
       "tasks": [
@@ -72,8 +72,8 @@
           "task_config_path": "task_config/demo_randomized.yml",
           "seed_selection": {
             "algorithm": "ascending-first-expert-valid-v1",
-            "candidate_start": 0,
-            "candidate_assignment": "shared-zero-based-sequence-per-task",
+            "candidate_start": 100000,
+            "candidate_assignment": "upstream-eval-seed-0-per-task",
             "instruction_seed_limit": 100
           },
           "episodes_per_task": 100,
