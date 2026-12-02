@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-02
+
+Promotes `0.12.0rc1` to the stable `0.12.0` release (see `0.12.0rc1` below for full `roboscope build` coverage across all benchmarks, LIBERO-Pro performance defaults, and ManiSkill/RoboDojo improvements), and adds the RoboTwin `demo_randomized` v3 seed regeneration and long-run worker fixes:
+
 ### Changed
 
 - Regenerate RoboTwin `demo_randomized` fixed evaluation seeds starting from upstream evaluation seed `100000` (`st_seed = 100000 * (1 + seed)` for `seed=0`, 0 / 5,000 overlap with official `aloha-agilex_randomized_500` training demonstrations) under frozen protocol `robotwin2-native-step-lim-v3` and archive `seed-cache-v3.tar.gz`, keeping all 50 `demo_clean` `.pkl` files byte-for-byte unchanged. `RoboTwinBenchmarkFactory` explicitly refuses existing runtimes still pointing to the retired v2 `demo_randomized` generation (`6def2325…`) and directs users to refresh in place with `roboscope build robotwin <install-dir>`.
