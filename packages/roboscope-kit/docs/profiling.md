@@ -92,6 +92,7 @@ these timers do not establish verified Nsight hardware coverage.
 | CALVIN | Yes | Not yet |
 | RoboTwin | No; its launcher writes the same ranges through Kit's helper, loaded from `ROBOSCOPE_PROFILING_MODULE` | Not yet |
 | RoboInF | Yes, during rollout; the live checker records every physics step | A100 process wall profiles for the previous replay-based worker; Nsight GPU capture not verified |
+| BEHAVIOR | Yes | Worker CPU/GPU/sync timing breakdown recorded in `BEHAVIOR_EVALUATION_PROTOCOL.md`; Nsight GPU capture not yet verified |
 
 ## How it works
 
@@ -109,6 +110,13 @@ these timers do not establish verified Nsight hardware coverage.
 Each benchmark keeps its profiling findings in its own documentation, newest first, with the date, machine,
 configuration, and Kit version:
 
+- [BEHAVIOR](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/BEHAVIOR_EVALUATION_PROTOCOL.md):
+  worker timing, cgroup CPU throttling, CUDA stream-sync counts, and VRAM traces on one RTX 4090 48 GB
+  (2026-11-24 to 2026-12-02, `BEHAVIOR2026VLA`, Kit `0.12.0.dev0`) isolated simulator step/render
+  (66.3%), scene load (16.4%), Kit/PhysX thread oversubscription, per-step `OgnSdPostRenderVarToHost`
+  RGB copies, and redundant PhysX host-to-GPU syncs; lossless optimizations raised paired 8-task
+  `BEHAVIOR2026VLA` throughput from `13.84` to `29.97 act/s` (`2.17x` at `K=4, G=1`, `0%` CPU throttle)
+  and unlocked `K=5, G=1` (`+13.1%` same-host inside `43.92 GiB` VRAM).
 - [LIBERO-Pro](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md#profiling):
   Nsight Systems (`cuda-sw,nvtx,opengl`) on one dedicated RTX 4090 (2026-11-16 to 2026-11-18, StarVLA
   `Qwen2.5-VL-OFT-LIBERO-4in1`, `OMP_NUM_THREADS=1`) showed unconsumed RGB sensor renders within 8-step
