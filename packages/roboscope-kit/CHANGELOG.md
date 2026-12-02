@@ -4,6 +4,32 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- Add Evo-DexBench (`evo_dexbench`, suites `single_hand` and `bimanual`) with `roboscope build evo_dexbench`:
+  the standard `evaluation_v1` protocol of the pinned source (`03503ec`, including upstream PRs #3/#4/#5/#7;
+  30 tasks, 100 episodes per task over five conditions), run as upstream waves of four CPU environments
+  through the upstream evaluator with a Kit Policy session. Supports `roboscope eval` `--tasks` and
+  `--episodes` (multiples of 4) via `BenchmarkFactory.selection()`, automatically selects `nvidia_icd.json`
+  via `VK_ICD_FILENAMES` when other Vulkan ICDs are present, raises the open-file limit to the hard limit
+  for PartNet-heavy scenes, defaults `MALLOC_ARENA_MAX=4`, shares a `build_lock_dir` across Workers under
+  `worker-state/evodex-build-locks` (`EVO_DEXBENCH_CONCURRENT_BUILDS`, default `2`), and skips Policy
+  inference for already-finished wave slots (`EVO_DEXBENCH_SKIP_DONE_INFERENCE=0` to disable).
+  Optional centralized rendering (`render_mode: central`, `EVO_DEXBENCH_RENDER_MODE=central`,
+  `render_services_per_gpu`, default `1`) manages shared per-GPU upstream `dex_benchmark.evaluation.central_render`
+  services and passes `render_mode="central", render_service=...` to upstream `CPUParallelEnv`, keeping CPU
+  physics env children at `0 MiB` GPU VRAM and composing cleanly with `--cuda-mps` and multi-Worker scaling.
+  Shard results merge per task and per condition, for any episode count. Native logs share one directory, so
+  a wave retried on any Worker keeps the failed attempt's log as `.failed-N.jsonl`.
+- Add the DP-C / DP-T example (`examples/evo_dexbench_dp/`), which loads one upstream checkpoint per
+  task group through the upstream loader, groups mixed-task `act_batch` requests by checkpoint key, and
+  replays the 100-step DDPM loop on CUDA as a bit-identical CUDA graph (batch-4 median `435 -> 71 ms`,
+  `6.2×`). Across all 29 runnable tasks of the 30-task `evaluation_v1` matrix (100 episodes/task, 6,100
+  episodes total including 3 native repeat controls; the 30th task `b03_v1` fails identically in both Kit
+  and native on an upstream `physical` actor bug), every Kit-vs-Native SR difference is within `1.95`
+  standard errors (`max |z| = 1.95 < 2.0`; 29-task mean SR `11.17%` vs `12.10%`, StageScore `0.2636` vs
+  `0.2726`).
+
 ## 0.12.0 - 2026-12-02
 
 Promotes `0.12.0rc1` to the stable `0.12.0` release (see `0.12.0rc1` below for full `roboscope build` coverage across all benchmarks, LIBERO-Pro performance defaults, and ManiSkill/RoboDojo improvements), and adds the RoboTwin `demo_randomized` v3 seed regeneration and long-run worker fixes:

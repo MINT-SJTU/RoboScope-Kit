@@ -60,6 +60,7 @@ REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 # scripts state plus their environments.
 BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.CALVIN: 10,
+    BenchmarkName.EVO_DEXBENCH: 15,
     BenchmarkName.LIBERO: 10,
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
