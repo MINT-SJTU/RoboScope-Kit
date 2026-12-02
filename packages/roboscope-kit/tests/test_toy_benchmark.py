@@ -210,13 +210,16 @@ def test_build_installs_and_registers_the_runtime(isolated, capsys) -> None:
     assert (runtime / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
     assert (runtime / "checkpoint" / "controller.json").is_file()
     assert (runtime / "reach_policy.py").read_bytes() == EXAMPLE_POLICY.read_bytes()
+    assert (runtime / ".gitignore").read_text(encoding="utf-8") == cli.RUNTIME_GITIGNORE_TEXT
     assert f"eval toy reach --policy {runtime / 'reach_policy.py'}" in capsys.readouterr().out
     assert cli.registered_runtimes() == {"toy": str(runtime)}
-    # A rebuild refreshes the directory and keeps the Policy the user edited.
+    # A rebuild refreshes the directory and keeps the Policy and .gitignore the user edited.
     (runtime / "reach_policy.py").write_text("# edited\n", encoding="utf-8")
+    (runtime / ".gitignore").write_text("# custom\n", encoding="utf-8")
     (runtime / cli.MANIFEST_NAME).write_text("{}", encoding="utf-8")
     assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
     assert (runtime / "reach_policy.py").read_text(encoding="utf-8") == "# edited\n"
+    assert (runtime / ".gitignore").read_text(encoding="utf-8") == "# custom\n"
     assert (runtime / cli.MANIFEST_NAME).read_bytes() == MANIFEST.read_bytes()
     (runtime / "reach_policy.py").unlink()
     assert cli.main(["build", "toy", str(runtime)]) == cli.EXIT_OK
@@ -245,7 +248,7 @@ def test_built_policy_runs_from_the_install_directory(isolated) -> None:
 
 
 def test_readme_shows_the_shipped_policy() -> None:
-    readme = (REPOSITORY / "README.md").read_text(encoding="utf-8")
+    readme = (MANIFEST.parent / "README.md").read_text(encoding="utf-8")
     source = EXAMPLE_POLICY.read_text(encoding="utf-8")
     assert source[source.index("import json"):] in readme
 

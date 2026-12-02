@@ -354,6 +354,13 @@ class TaskEnvironment:
         self.task: Task | None = None
         self.env: Any = None
 
+    def _render_service(self) -> Path | None:
+        configured = getattr(self.args, "render_service", None)
+        if configured is not None:
+            return Path(configured)
+        raw = os.environ.get("EVO_DEXBENCH_RENDER_SERVICE")
+        return Path(raw) if raw else None
+
     def get(self, task: Task, initial_kwargs: dict[str, Any]) -> tuple[Any, float]:
         if self.task == task:
             return self.env, 0.0
@@ -361,11 +368,16 @@ class TaskEnvironment:
 
         self.close()
         started = time.perf_counter()
+        render_extra: dict[str, Any] = {}
+        render_service = self._render_service()
+        if render_service is not None:
+            render_extra = {"render_mode": "central", "render_service": render_service}
         self.env = CPUParallelEnv(
             task_id=task.task_id, env_kwargs=initial_kwargs, num_envs=NATIVE_ENVS,
             action_bounds_policy=ACTION_BOUNDS_POLICY, worker_timeout=self.args.worker_timeout,
             concurrent_builds=concurrent_build_slots(),
             build_lock_dir=self.args.worker_state_dir / "evodex-build-locks",
+            **render_extra,
         )
         self.task = task
         return self.env, time.perf_counter() - started
@@ -499,32 +511,9 @@ def check_runtime() -> None:
         env.close()
 
 
-def _configure_central_rendering(render_service: Path | None) -> bool:
-    """Configure forkserver preload so CPUParallelEnv children attach to the central render service."""
-    address = (
-        str(render_service)
-        if render_service is not None
-        else os.environ.get("EVO_DEXBENCH_RENDER_SERVICE")
-    )
-    if not address:
-        return False
-    import multiprocessing as mp
-
-    os.environ["EVO_DEXBENCH_RENDER_SERVICE"] = address
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    mp.get_context("forkserver").set_forkserver_preload(
-        ["roboscope_kit.runtime.benchmarks.evo_dexbench.central_render_hook"]
-    )
-    from .central_render import install_worker
-
-    install_worker(address)
-    return True
-
-
 def main() -> None:
     args = parse_args()
     raise_open_file_limit()
-    central_enabled = _configure_central_rendering(args.render_service)
     validate_upstream()
     environments = TaskEnvironment(args)
     with PolicyClient(args.policy_socket, timeout_s=600) as client:
@@ -535,10 +524,6 @@ def main() -> None:
             ).run(lambda item: run_wave(args, item, environments, client))
         finally:
             environments.close()
-            if central_enabled:
-                from .central_render import close_worker_client
-
-                close_worker_client()
 
 
 if __name__ == "__main__":

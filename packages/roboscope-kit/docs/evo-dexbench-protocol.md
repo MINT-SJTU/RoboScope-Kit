@@ -8,7 +8,9 @@ stepped on the CPU at 120 Hz and controlled at 30 Hz. It is tracked in
 ## Frozen workload
 
 Evo-DexBench is pinned to
-[`818ac28e42e9199f0cbccce8617cb686519d8abf`](https://github.com/MINT-SJTU/Evo-DexBench/tree/818ac28e42e9199f0cbccce8617cb686519d8abf)
+[`03503ec06eb22a20f07616420a2f48227ed969b0`](https://github.com/MINT-SJTU/Evo-DexBench/tree/03503ec06eb22a20f07616420a2f48227ed969b0)
+(which includes upstream PRs #3, #4, #5 and #7: glibc arena capping, in-place camera/lighting
+updates, shared CPU tactile contact scan, and upstream `dex_benchmark.evaluation.central_render`)
 and its public asset bundle to revision `09868871eafe6fffdbd8e37b053b6b1f7e9ea6ec`. The 30 tasks,
 their horizons (1,000 to 5,000 control steps) and splits are frozen in
 [`protocol.py`](../src/roboscope_kit/runtime/benchmarks/evo_dexbench/protocol.py); every Worker
@@ -151,9 +153,11 @@ native four-environment waves, CUDA-graph DDPM sampling). Each task uses its gro
 
 ### Centralized rendering (`render_mode: central`)
 
-Opt-in centralized rendering moves SAPIEN Vulkan rendering out of the four `CPUParallelEnv` child
-processes per Worker into one shared per-GPU service, deduplicating static scenes across slots and
-Workers by `scene_digest` via POSIX shared memory.
+Opt-in centralized rendering delegates directly to upstream Evo-DexBench's
+`dex_benchmark.evaluation.central_render` service and `CPUParallelEnv(render_mode="central", render_service=...)`:
+`EvoDexBenchRenderServices` runs one shared per-GPU Vulkan render service across Workers, moving
+SAPIEN Vulkan rendering out of the four `CPUParallelEnv` child processes per Worker and deduplicating
+static scenes across slots and Workers by `scene_digest` via POSIX shared memory.
 
 - **0-byte pixel parity** verified across 8 diverse tasks/conditions on one shared render service
   (`m04_v1` nominal/camera/lighting, `m01_v1` studio rectangular aperture + dynamic desk lamp,
@@ -169,3 +173,9 @@ Workers by `scene_digest` via POSIX shared memory.
 | `central` (`K=4, g=1, cb=4`) | **101.3 s (`2.58×`)** | **96.6 step/s (`2.08×`)** | **4.33 GiB (`5.08×`↓)** | 15.08 GiB |
 | `central` (`K=4, g=2, cb=4`, MPS) | **99.2 s (`2.63×`)** | **114.3 step/s (`2.46×`)** | **6.53 GiB (`3.37×`↓)** | 17.31 GiB |
 | `central` (`K=4, g=1`, 4-task mixed `m04+m01+m02+m08`) | 227.9 s (18,681 steps) | 82.0 step/s | **6.70 GiB** | 17.49 GiB |
+
+- **Post-upstream-merge (`03503ec`) 4-task sampled check (`m04_v1, m02_v1, m01_v1, m05_v1` × 8 ep = 32 ep, RTX 4090-48G)**:
+  - `roboscope check evo_dexbench`, `single_hand --quick-test` (`native` & `central`), and `bimanual` `b11_v1` (`central`) all passed with zero errors or leftover processes.
+  - `kit native` (`K=1, g=1`, `665.7 s`, `44.0 step/s`, `10.65 GiB` VRAM) and `kit central` (`K=1, g=1`, `559.9 s`, `52.3 step/s`, `5.93 GiB` VRAM) matched on **32/32 episodes** (`29,295` steps, `SR=0.500`, `Stage=0.6406`), confirming end-to-end equivalence when delegating to upstream `dex_benchmark.evaluation.central_render`.
+  - Against upstream `03503ec` `dexbench evaluate --render-mode central` (`1,092.9 s`, `30.3 step/s`, `2.61 GiB` VRAM, eager `dp_policy.server`), RoboScope-Kit with `render_mode: central` at `K=4, g=2` ran in `305.4 s` (`113.9 step/s`, `3.58×` wall / `3.76×` throughput, `10.10 GiB` VRAM) without MPS and `297.3 s` (`113.0 step/s`, `3.68×` wall / `3.73×` throughput, `9.57 GiB` VRAM) with `--cuda-mps`.
+  - **Autotune & MPS notes for stochastic DP-T**: `--cuda-mps` composes cleanly with `render_mode: central` (zero Vulkan-CUDA interop conflict), though throughput is nearly unchanged for lightweight CUDA-graph DP-T (`~35%` GPU util; CPU physics is the binding limit at `K=4`). Live `autotune` runs cleanly end-to-end (`0` worker failures, `0` OOMs), but because unseeded DP-T sampling has high small-sample variance on a 12-episode probe (`3/12` baseline), the default relative `autotune_maximum_success_rate_drop: 0.15` guard can reject healthy higher-`K` probes (`K=2, g=1` ran 16 ep in `343.5 s` vs `K=1` 12 ep in `409.1 s` but hit `1/12` on the matched subset); pass explicit `--concurrency K --replicas G` when evaluating unseeded stochastic diffusion policies.

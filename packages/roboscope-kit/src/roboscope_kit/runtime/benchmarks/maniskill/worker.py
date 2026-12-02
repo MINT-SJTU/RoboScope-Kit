@@ -618,3 +618,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    # Flush stdio and exit immediately after main() completes cleanly: SAPIEN 3 static
+    # teardown can race with NVIDIA's background [vkrt] Analysis thread and segfault at exit.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

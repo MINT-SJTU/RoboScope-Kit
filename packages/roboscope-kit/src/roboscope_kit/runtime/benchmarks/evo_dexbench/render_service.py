@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
 
 class EvoDexBenchRenderServices:
@@ -72,9 +72,10 @@ class EvoDexBenchRenderServices:
         env = {
             **os.environ,
             "PYTHONPATH": os.pathsep.join(
-                filter(None, (str(kit_import_root()), os.environ.get("PYTHONPATH")))
+                filter(None, (str(self.benchmark_root), os.environ.get("PYTHONPATH")))
             ),
             "CUDA_VISIBLE_DEVICES": gpu_device,
+            **nvidia_vulkan_icd_env(os.environ, benchmark="Evo-DexBench"),
             **self.asset_env,
             **self.allocator_env,
             "OMP_NUM_THREADS": "1",
@@ -88,7 +89,7 @@ class EvoDexBenchRenderServices:
                 (
                     str(self.python),
                     "-m",
-                    "roboscope_kit.runtime.benchmarks.evo_dexbench.central_render",
+                    "dex_benchmark.evaluation.central_render",
                     "--socket",
                     str(socket_path),
                     "--parent-pid",

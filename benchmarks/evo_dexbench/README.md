@@ -6,7 +6,7 @@ It is tracked in [issue #140](https://github.com/MINT-SJTU/RoboScope-Kit/issues/
 
 ## Build
 
-Use Linux x86_64, uv 0.11.14, curl, tar and an NVIDIA GPU whose driver provides Vulkan. Physics runs
+Use Linux x86_64, `uv`, `curl`, `tar` and an NVIDIA GPU whose driver provides Vulkan. Physics runs
 on the CPU, but ManiSkill hands rendered camera images to CUDA torch, so the environment installs
 torch 2.5.1 for CUDA 12.4 (`TORCH_INDEX_URL` selects another index with the same build). Allow about
 7 GB for the environment and 2 GB for the assets, about 14,000 files: check the filesystem's
@@ -17,16 +17,16 @@ your own download or a token of an account that accepted its terms; the rest of 
 public.
 
 ```bash
-python -m pip install ./packages/roboscope-kit
 EVO_DEXBENCH_PARTNET_DIR=/data/partnet-mobility \
-  bash benchmarks/evo_dexbench/build-runtime.sh /sim/evo-dexbench
-# or: HF_TOKEN=... bash benchmarks/evo_dexbench/build-runtime.sh /sim/evo-dexbench
+  roboscope build evo_dexbench /sim/evo-dexbench
+# or: HF_TOKEN=... roboscope build evo_dexbench /sim/evo-dexbench
 ```
 
 `EVO_DEXBENCH_ASSET_DIR` uses an existing, complete upstream asset root instead of downloading;
 `EVO_DEXBENCH_SOURCE_ARCHIVE` an already downloaded source tarball. The build checks the source
 checksum, installs the source editable with its revision marker, verifies the assets with upstream's
-`assets verify` and writes `/sim/evo-dexbench/benchmark-manifest.json`.
+`assets verify` and writes `/sim/evo-dexbench/benchmark-manifest.json`. The simulator venv does not
+install `roboscope-kit`; `roboscope check` and `roboscope eval` inject the running kit via `PYTHONPATH`.
 
 Containers often default to 1,024 open files. A PartNet-heavy scene opens more meshes than that while
 loading, so Workers raise their soft limit to the hard limit; raise the hard limit if it is lower.
@@ -61,7 +61,8 @@ lift the VRAM cap on concurrency, enable centralized rendering in `benchmark-man
 
 - CPU physics env children run with `CUDA_VISIBLE_DEVICES=""` (0 MiB VRAM) and record SAPIEN visual
   descriptions, lights and cameras.
-- Shared per-GPU render services (`roboscope_kit.runtime.benchmarks.evo_dexbench.central_render`)
+- Shared per-GPU render services (upstream `dex_benchmark.evaluation.central_render`, managed by
+  `EvoDexBenchRenderServices` and passed via `CPUParallelEnv(render_mode="central", render_service=...)`)
   hold one Vulkan renderer, deduplicate identical static scenes across env slots and Workers by
   `scene_digest`, apply differential pose/visibility/light/camera updates, and return bit-identical
   RGB frames through POSIX shared memory.

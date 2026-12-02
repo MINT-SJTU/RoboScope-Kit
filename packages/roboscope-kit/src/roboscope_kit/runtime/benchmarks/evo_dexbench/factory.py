@@ -15,6 +15,7 @@ from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, neste
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
+from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
 from .adapter import (
     EvoDexBenchBenchmarkAdapter,
@@ -92,6 +93,7 @@ class EvoDexBenchBenchmarkFactory:
             check=True, cwd=root,
             env={
                 **os.environ, "PYTHONPATH": str(kit_import_root()),
+                **nvidia_vulkan_icd_env(benchmark="Evo-DexBench"),
                 **asset_environment(assets), **allocator_environment(),
                 "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
             },

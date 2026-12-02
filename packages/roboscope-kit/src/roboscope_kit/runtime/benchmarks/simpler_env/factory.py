@@ -17,35 +17,18 @@ from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
+from roboscope_kit.runtime.benchmark.vulkan import VULKAN_ICD_DIRS, nvidia_vulkan_icd_env
 
 from .adapter import SimplerEnvBenchmarkAdapter, SimplerEnvRuntimeConfig
 from .tasks import QUICK_TEST_VARIANTS, SUITE_EPISODES, SUITE_TASKS, SUITES
 
-VULKAN_ICD_DIRS = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d")
-NVIDIA_ICD = "nvidia_icd.json"
 
+def vulkan_preflight(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """Select the regular NVIDIA Vulkan ICD when other ICDs would break SAPIEN 2.2."""
 
-def vulkan_preflight(environ: dict[str, str] | None = None) -> None:
-    """Reject a host whose Vulkan loader would load an ICD besides the regular NVIDIA one.
-
-    SAPIEN 2.2 breaks when it does: with NVIDIA's Vulkan SC ICD (``nvidia_icd_vksc.json``)
-    every renderer teardown (each episode drops its environment) segfaults inside
-    ``libnvidia-vksc-core.so``, and with Mesa's ICDs (lvp, intel, radeon, ...) creating the
-    renderer can fail with ``ErrorExtensionNotPresent``. Naming the NVIDIA ICD in
-    ``VK_ICD_FILENAMES`` avoids both.
-    """
-
-    environ = os.environ if environ is None else environ
-    if environ.get("VK_ICD_FILENAMES") or environ.get("VK_DRIVER_FILES"):
-        return
-    icds = sorted(path for directory in VULKAN_ICD_DIRS for path in Path(directory).glob("*.json"))
-    others = [str(path) for path in icds if path.name != NVIDIA_ICD]
-    if others:
-        nvidia = next((str(path) for path in icds if path.name == NVIDIA_ICD), f"<dir>/{NVIDIA_ICD}")
-        raise RuntimeError(
-            f"Vulkan ICDs besides the NVIDIA one are installed ({', '.join(others)}); SAPIEN 2.2 breaks "
-            f"with them. Export VK_ICD_FILENAMES={nvidia} before running simpler_env"
-        )
+    return nvidia_vulkan_icd_env(
+        environ, icd_dirs=VULKAN_ICD_DIRS, require_nvidia=True, benchmark="simpler_env"
+    )
 
 
 def formal_selection(suite: str, cap: int | None = None) -> tuple[tuple[str, tuple[int, ...]], ...]:
@@ -143,7 +126,7 @@ class SimplerEnvBenchmarkFactory:
         return self._adapter(request, manifest, _group(order[: min(count, len(order))]))
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
-        vulkan_preflight()
+        vulkan_env = vulkan_preflight()
         python = manifest.runtime_path("python")
         root = manifest.runtime_path("simpler_env")
         if not python.is_file():
@@ -160,6 +143,7 @@ class SimplerEnvBenchmarkFactory:
                 "PYTHONPATH": str(kit_import_root()),
                 "PYTHONDONTWRITEBYTECODE": "1",
                 "DISPLAY": "",
+                **vulkan_env,
             },
             capture_output=True,
             text=True,

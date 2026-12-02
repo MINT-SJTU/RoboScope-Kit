@@ -34,6 +34,15 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
+from roboscope_kit.licenses import (
+    ACCEPT_OPTION,
+    ACCEPTED_NAME,
+    BENCHMARK_LICENSES,
+    accept_environment,
+    describe,
+    how_to_accept,
+    pending_licenses,
+)
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
@@ -43,6 +52,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 MANIFEST_NAME = "benchmark-manifest.json"
+RUNTIME_GITIGNORE_TEXT = "# Created by roboscope build.\n*\n"
 REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 
 # Benchmarks whose build script reads only the shipped ``benchmarks/`` tree, so the copy in the wheel can run
@@ -50,12 +60,20 @@ REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 # scripts state plus their environments.
 BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.CALVIN: 10,
+    BenchmarkName.EVO_DEXBENCH: 15,
     BenchmarkName.LIBERO: 10,
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
+    BenchmarkName.MANISKILL: 15,
+    BenchmarkName.METAWORLD: 2,
+    BenchmarkName.RLBENCH: 40,
     BenchmarkName.ROBOCASA: 20,
+    BenchmarkName.ROBOCASA365: 45,
+    BenchmarkName.ROBODOJO: 100,
     BenchmarkName.ROBOINF: 45,
+    BenchmarkName.ROBOMIMIC: 12,
     BenchmarkName.ROBOTWIN: 45,
+    BenchmarkName.SIMPLER_ENV: 15,
 }
 
 # Benchmarks that ship complete in the package. ``build`` copies their runtime (the manifest and the files
@@ -92,12 +110,18 @@ class _ArgumentParser(argparse.ArgumentParser):
         super().__init__(**{**kwargs, "allow_abbrev": False})
 
     def parse_args(self, args=None, namespace=None):
-        """Also take the SUITEs of ``eval`` that argparse leaves over because an option precedes them."""
+        """Also take the SUITEs of ``eval`` and the INSTALL_DIR of ``build`` after an option."""
 
         namespace, extra = self.parse_known_args(args, namespace)
         left_over = [item for item in extra if item != "--"]
         if namespace.command == "eval" and not any(item.startswith("-") for item in left_over):
             namespace.suites = [*namespace.suites, *left_over]
+            left_over = []
+        if (
+            namespace.command == "build" and namespace.install_dir is None
+            and len(left_over) == 1 and not left_over[0].startswith("-")
+        ):
+            namespace.install_dir = Path(left_over[0])
             left_over = []
         if left_over:
             self.error(f"unrecognized arguments: {' '.join(extra)}")
@@ -957,6 +981,23 @@ def check_disk(benchmark: BenchmarkName, install_dir: Path, required_gb: int) ->
         )
 
 
+def ensure_runtime_gitignore(install_dir: Path) -> None:
+    """Write a ``*`` ``.gitignore`` in ``install_dir`` so builds inside a Git tree stay untracked.
+
+    Existing ``.gitignore`` files and Git repository roots (directories holding ``.git``) are untouched.
+    """
+
+    if not install_dir.is_dir() or (install_dir / ".git").exists():
+        return
+    gitignore = install_dir / ".gitignore"
+    if gitignore.exists() or gitignore.is_symlink():
+        return
+    try:
+        gitignore.write_text(RUNTIME_GITIGNORE_TEXT, encoding="utf-8")
+    except OSError as exc:
+        print(f"{PROG} build: could not write {gitignore}: {exc}", file=sys.stderr)
+
+
 def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
     """Install a built-in benchmark's runtime: copy what the package ships and register the directory.
 
@@ -978,6 +1019,7 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
         source, install_dir, dirs_exist_ok=True,
         ignore=lambda directory, names: kept & set(names) if Path(directory) == source else (),
     )
+    ensure_runtime_gitignore(install_dir)
     registry = register_runtime(benchmark, install_dir)
     print(f"{PROG} build {benchmark.value}: built {install_dir}; registered in {registry}")
     for policy in sorted(install_dir.glob("*_policy.py")):
@@ -1001,6 +1043,50 @@ def registered_runtime_environment() -> dict[str, str]:
     }
 
 
+def _check_build_host(benchmark: BenchmarkName) -> None:
+    """Stop before prompting for licenses when the host cannot install ``benchmark``."""
+
+    if benchmark is not BenchmarkName.ROBODOJO or sys.platform != "linux":
+        return
+    try:
+        libc = os.confstr("CS_GNU_LIBC_VERSION") or ""
+    except (AttributeError, OSError, ValueError):
+        libc = ""
+    match = re.match(r"^glibc (\d+)\.(\d+)", libc)
+    if match is None or (int(match.group(1)), int(match.group(2))) < (2, 35):
+        raise UsageError(
+            f"RoboDojo needs glibc 2.35 or newer for Isaac Sim 5.1 (Ubuntu 22.04 or later); "
+            f"this system has {libc or 'no glibc'}. Nothing was downloaded."
+        )
+
+
+def confirm_licenses(
+    benchmark: BenchmarkName, install_dir: Path, accepted: bool, *, explicit_dir: bool = True,
+) -> None:
+    """Refuse to build until the benchmark's licenses are accepted, asking on a terminal."""
+
+    pending = [] if accepted else pending_licenses(benchmark, install_dir)
+    if not pending:
+        return
+    if sys.stdin is None or not sys.stdin.isatty():
+        guidance = how_to_accept(
+            pending,
+            f"{PROG} build {benchmark.value}",
+            install_dir if explicit_dir else None,
+            interactive_hint=True,
+            accepted_file=install_dir / ACCEPTED_NAME,
+        )
+        raise UsageError(
+            f"building {benchmark.value} requires accepting third-party license terms, and stdin is not an "
+            f"interactive terminal so it cannot prompt for confirmation. Nothing was downloaded.\n{guidance}"
+        )
+    print(f"{PROG} build {benchmark.value}: read these license terms before building:\n{describe(pending)}",
+          file=sys.stderr)
+    print("Accept these terms? [y/N]: ", end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() not in {"y", "yes"}:
+        raise UsageError("the license terms were not accepted. Nothing was downloaded.")
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
@@ -1011,12 +1097,18 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     install_dir = install_dir_for(benchmark, args.install_dir)
     script = build_script(benchmark)
     check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
+    _check_build_host(benchmark)
+    confirm_licenses(benchmark, install_dir, args.accept_licenses, explicit_dir=args.install_dir is not None)
+    options = [ACCEPT_OPTION] if benchmark in BENCHMARK_LICENSES else []
     env = {
-        **registered_runtime_environment(), **os.environ,
+        **registered_runtime_environment(), **os.environ, **accept_environment(benchmark),
         "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
     }
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
-    result = run(["bash", str(script), str(install_dir)], env=env, check=False)
+    try:
+        result = run(["bash", str(script), *options, str(install_dir)], env=env, check=False)
+    finally:
+        ensure_runtime_gitignore(install_dir)
     if result.returncode != 0:
         print(
             f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}. Run the same "
@@ -1156,6 +1248,14 @@ def build_parser() -> argparse.ArgumentParser:
         "install_dir", type=Path, nargs="?", metavar="INSTALL_DIR",
         help="directory to build into (default: $ROBOSCOPE_HOME/benchmarks/<benchmark>, with ROBOSCOPE_HOME "
         "defaulting to ~/.roboscope)",
+    )
+    build.add_argument(
+        ACCEPT_OPTION, action="store_true",
+        help="accept the license terms the benchmark's simulator is under, without asking: "
+        + "; ".join(
+            f"{item.value}: {', '.join(f'{terms.name}, {terms.url}' for terms in licenses)}"
+            for item, licenses in BENCHMARK_LICENSES.items()
+        ),
     )
     build.set_defaults(handler=command_build)
 

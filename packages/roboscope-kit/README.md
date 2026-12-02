@@ -87,18 +87,16 @@ ships for its model zoo: a 6.4 GB simulator environment and five checkpoints of 
 
 ```bash
 git clone https://github.com/MINT-SJTU/RoboScope-Kit && cd RoboScope-Kit
-uv pip install uv==0.11.14
-bash benchmarks/robomimic/build-runtime.sh ./runtimes/robomimic
+roboscope build robomimic ./runtimes/robomimic
 python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
 
 roboscope eval robomimic ph_low_dim --quick-test \
-    --runtime ./runtimes/robomimic \
     --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
     --checkpoint ./models/robomimic-zoo
 ```
 
-Several build scripts, this one among them, run on uv 0.11.14; in a conda environment install it with
-`python -m pip install uv==0.11.14`. `--policy` starts the Policy with the simulator environment's
+The build needs `git` and `uv`; in a conda environment install uv with `python -m pip install uv`. The clone
+provides the example Policy and its checkpoint downloader. `--policy` starts the Policy with the simulator environment's
 Python, which holds the robomimic and torch the checkpoints need. The
 [robomimic example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/robomimic/README.md) has the comparison with upstream.
 
@@ -143,13 +141,21 @@ roboscope build libero
 The runtime is built into `~/.roboscope/benchmarks/<benchmark>`. Runtimes take several GB to tens of GB, so the command
 refuses a first build, before it downloads anything, when the disk has less free space than the benchmark
 needs. To build elsewhere, give the directory (`roboscope build libero <dir>`) or set `ROBOSCOPE_HOME` to
-build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`. A failed build continues from its finished steps when
+build every runtime into `$ROBOSCOPE_HOME/benchmarks/<benchmark>`; `roboscope build` writes a `*` `.gitignore`
+into the install directory when none exists, so builds inside a Git checkout stay untracked. A failed build continues from its finished steps when
 the same command runs again. A runtime records its own path, so to move one to another disk, move the
 directory and leave a symbolic link at the old path. After the build
 it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
-and `roboscope check` find it. `roboscope build` covers CALVIN, LIBERO, LIBERO-Plus, LIBERO-Pro, RoboCasa
-GR-1 Tabletop, RoboInF and RoboTwin; the other benchmarks build from a clone of this repository with
-`bash benchmarks/<benchmark>/build-runtime.sh <install-dir>`, which the command prints for them.
+and `roboscope check` find it. `roboscope build` covers every benchmark in this package.
+
+RoboDojo (under the
+[NVIDIA Omniverse License Agreement](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html))
+and RLBench (under the
+[CoppeliaSim Edu](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm) and
+[RLBench](https://github.com/stepjam/RLBench/blob/master/LICENSE) non-commercial licenses)
+show their terms and ask before downloading anything; `roboscope build <benchmark> --accept-licenses`
+(or `OMNI_KIT_ACCEPT_EULA=YES` for RoboDojo) accepts them without asking, as a script needs. The runtime
+directory remembers the answer in `accepted-licenses.json`, so later builds and evaluations need neither.
 
 Run the evaluation with `roboscope eval BENCHMARK [SUITE ...]`:
 
@@ -485,7 +491,7 @@ The exact contracts are in the protocol documents:
   `robocasa365` is isolated from GR1 `robocasa/tabletop`; Quick Tests are smoke subsets.
 - [Evo-DexBench](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/docs/evo-dexbench-protocol.md):
   the standard `evaluation_v1` protocol (100 episodes per task over five conditions), the Policy
-  interface, and the native comparison (partial: 10 of 30 tasks so far).
+  interface, centralized rendering (`render_mode: central`), and the 29-task native comparison.
 - [robomimic](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/ROBOMIMIC_EVALUATION_PROTOCOL.md):
   the `ph_low_dim` suite, supported and unsupported task/dataset/observation combinations, version and
   license gates, seeded initial states, upstream rollout semantics, the native comparison, and the baseline.
@@ -698,8 +704,9 @@ shows which tasks are validated. The ready-made checkpoint catalog covers eleven
 checkpoints, two G1 tasks with the task authors' PPO checkpoints, and eight tasks with NEWT (the actor prior,
 without the original MPC planner). A visual Octo example covers the Bridge digital-twin tasks.
 
-Build with `benchmarks/maniskill/build-runtime.sh <install-dir>` and choose asset suites with
-`MANISKILL_ASSET_SUITES`. See the
+Build with `roboscope build maniskill` (optional asset suites can be pre-downloaded with
+`MANISKILL_ASSET_SUITES`; missing assets for selected tasks are downloaded and verified automatically
+before evaluation). See the
 [build guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/maniskill/README.md),
 [protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/MANISKILL_EVALUATION_PROTOCOL.md),
 [task inventory](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/maniskill/TASK_INVENTORY.md),

@@ -98,6 +98,7 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
     shutil.rmtree(result_dir, ignore_errors=True)
     env = {
         **os.environ,
+        "OMNI_KIT_ACCEPT_EULA": "YES",
         "ACCEPT_EULA": "Y",
         "CUDA_VISIBLE_DEVICES": args.gpu,
         "PYTHONPATH": os.pathsep.join((str(checkout), str(checkout / "XPolicyLab"))),
@@ -105,6 +106,9 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
         "EVAL_NUM": str(episodes),
         "ROBODOJO_RUN_ID": run_name,
     }
+    tools = args.runtime / "tools" / "bin"  # The build's own ffmpeg, where the host has none.
+    if tools.is_dir():
+        env["PATH"] = os.pathsep.join((str(tools), env.get("PATH", os.defpath)))
     for name in ("ROBODOJO_LAYOUT_IDS", "ROBODOJO_ASYNC_VIDEO", "ROBODOJO_UNPACED_RENDER",
                  "ROBODOJO_CONTROL_STATE_REUSE", "ROBODOJO_PHYSICS_THREADS"):
         env.pop(name, None)
@@ -208,11 +212,21 @@ def main() -> int:
     parser.add_argument("--server-timeout", type=float, default=600.0)
     parser.add_argument("--task-timeout", type=float, default=4 * 3600.0)
     args = parser.parse_args()
-    if os.environ.get("OMNI_KIT_ACCEPT_EULA", "").upper() not in {"YES", "Y", "1", "TRUE"}:
-        raise SystemExit("Read the Isaac Sim license and set OMNI_KIT_ACCEPT_EULA=YES to accept it.")
-    args.output.mkdir(parents=True, exist_ok=True)
     args.runtime, args.policy_env, args.checkpoint = (
         args.runtime.resolve(), args.policy_env.resolve(), args.checkpoint.resolve())
+    try:
+        from roboscope_kit.benchmark_specs import BenchmarkName
+        from roboscope_kit.licenses import how_to_accept, pending_licenses
+    except ImportError:
+        if os.environ.get("OMNI_KIT_ACCEPT_EULA", "").upper() not in {"YES", "Y", "1", "TRUE"}:
+            raise SystemExit("Read the Isaac Sim license and set OMNI_KIT_ACCEPT_EULA=YES to accept it.")
+    else:
+        if pending := pending_licenses(BenchmarkName.ROBODOJO, args.runtime):
+            raise SystemExit(
+                "RoboDojo requires accepting third-party license terms.\n"
+                + how_to_accept(pending, "roboscope build robodojo", args.runtime)
+            )
+    args.output.mkdir(parents=True, exist_ok=True)
 
     kit = kit_records(args.kit_run)
     layouts: dict[str, list[int]] = {}

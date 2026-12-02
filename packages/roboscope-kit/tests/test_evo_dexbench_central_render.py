@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import signal
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -18,7 +20,6 @@ import roboscope_kit
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark import WorkerContext
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
-from roboscope_kit.runtime.benchmarks.evo_dexbench import central_render
 from roboscope_kit.runtime.benchmarks.evo_dexbench.adapter import (
     EvoDexBenchBenchmarkAdapter,
     EvoDexBenchRuntimeConfig,
@@ -37,6 +38,7 @@ from roboscope_kit.runtime.benchmarks.evo_dexbench.protocol import (
     SIM_FREQ_HZ,
     TASKS_BY_ID,
 )
+from roboscope_kit.runtime.benchmarks.evo_dexbench.worker import TaskEnvironment
 
 FAKE_SERVICE_MODULE = """
 import argparse, os, signal, socket, sys, time
@@ -58,8 +60,8 @@ finally:
 """
 
 
-def _config(tmp_path: Path, **overrides) -> EvoDexBenchRuntimeConfig:
-    values = {
+def _config(tmp_path: Path, **overrides: Any) -> EvoDexBenchRuntimeConfig:
+    values: dict[str, Any] = {
         "python": Path(sys.executable),
         "benchmark_root": tmp_path,
         "asset_root": tmp_path / "assets",
@@ -91,7 +93,7 @@ def _context(tmp_path: Path, worker_id: int = 0, gpu_slot: int = 0, gpu_device: 
     )
 
 
-def _manifest(tmp_path: Path, **defaults_overrides) -> BenchmarkManifest:
+def _manifest(tmp_path: Path, **defaults_overrides: Any) -> BenchmarkManifest:
     python = tmp_path / "env" / "bin" / "python"
     python.parent.mkdir(parents=True, exist_ok=True)
     python.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -140,7 +142,7 @@ def _manifest(tmp_path: Path, **defaults_overrides) -> BenchmarkManifest:
     ),
 )
 def test_central_config_rejects_invalid_render_settings(
-    tmp_path: Path, overrides: dict, message: str
+    tmp_path: Path, overrides: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
         _config(tmp_path, **overrides)
@@ -189,22 +191,12 @@ def test_native_worker_starts_no_render_service(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not hasattr(__import__("socket"), "AF_UNIX"), reason="AF_UNIX required")
-def test_central_worker_and_service_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pkg = tmp_path / "fake_pkg" / "roboscope_kit" / "runtime" / "benchmarks" / "evo_dexbench"
+def test_central_worker_and_service_lifecycle(tmp_path: Path) -> None:
+    pkg = tmp_path / "dex_benchmark" / "evaluation"
     pkg.mkdir(parents=True)
-    for parent in (
-        tmp_path / "fake_pkg" / "roboscope_kit",
-        tmp_path / "fake_pkg" / "roboscope_kit" / "runtime",
-        tmp_path / "fake_pkg" / "roboscope_kit" / "runtime" / "benchmarks",
-        pkg,
-    ):
+    for parent in (tmp_path / "dex_benchmark", pkg):
         (parent / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "central_render.py").write_text(FAKE_SERVICE_MODULE, encoding="utf-8")
-
-    monkeypatch.setattr(
-        "roboscope_kit.runtime.benchmarks.evo_dexbench.render_service.kit_import_root",
-        lambda: tmp_path / "fake_pkg",
-    )
 
     adapter = EvoDexBenchBenchmarkAdapter(_config(tmp_path, render_mode="central", render_services_per_gpu=2))
     try:
@@ -234,104 +226,64 @@ def test_central_worker_and_service_lifecycle(tmp_path: Path, monkeypatch: pytes
     assert not sock1.exists()
 
 
-# --------------------------------------------------------------------------- recorders, digest & realizer
+# --------------------------------------------------------------------------- worker delegation to upstream
 
 
-def test_recorder_part_material_and_realizer_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Pose:
-        def __init__(self, p=(0.0, 0.0, 0.0), q=(1.0, 0.0, 0.0, 0.0)) -> None:
-            self.p = np.asarray(p, dtype=np.float64)
-            self.q = np.asarray(q, dtype=np.float64)
+def test_task_environment_forwards_central_render_service_to_upstream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, Any]] = []
 
-    class Material:
-        def __init__(self, **kwargs) -> None:
-            self.kwargs = kwargs
-            self.calls = []
-            self.roughness = 0.5
-            self.metallic = 0.0
+    class _FakeCPUParallelEnv:
+        def __init__(self, **kwargs: Any) -> None:
+            calls.append(kwargs)
 
-        def set_base_color(self, color) -> None:
-            self.calls.append(("color", list(color)))
+        def close(self) -> None:
+            pass
 
-        def set_base_color_texture(self, tex) -> None:
-            self.calls.append(("tex", tex))
+    fake_pkg = types.ModuleType("dex_benchmark")
+    fake_eval = types.ModuleType("dex_benchmark.evaluation")
+    fake_mod = types.ModuleType("dex_benchmark.evaluation.cpu_parallel")
+    fake_mod.CPUParallelEnv = _FakeCPUParallelEnv  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "dex_benchmark", fake_pkg)
+    monkeypatch.setitem(sys.modules, "dex_benchmark.evaluation", fake_eval)
+    monkeypatch.setitem(sys.modules, "dex_benchmark.evaluation.cpu_parallel", fake_mod)
+    monkeypatch.delenv("EVO_DEXBENCH_RENDER_SERVICE", raising=False)
 
-    class Part:
-        def __init__(self) -> None:
-            self.material = Material()
-
-    class MeshShape:
-        def __init__(self, *args, **kwargs) -> None:
-            self.args = args
-            self.kwargs = kwargs
-            self.parts = [Part(), Part()]
-
-    fake_sapien = types.ModuleType("sapien")
-    fake_sapien.Pose = Pose  # type: ignore[attr-defined]
-    fake_sapien.render = types.SimpleNamespace(  # type: ignore[attr-defined]
-        RenderMaterial=Material,
-        RenderShapeTriangleMesh=MeshShape,
+    # Native mode: omits render_mode / render_service so upstream defaults apply.
+    native_env = TaskEnvironment(
+        argparse.Namespace(
+            worker_id=0, worker_state_dir=tmp_path / "state", worker_timeout=300.0, render_service=None
+        )
     )
-    monkeypatch.setitem(sys.modules, "sapien", fake_sapien)
+    native_env.get(TASKS_BY_ID["m04_v1"], {"obs_mode": "rgb"})
+    native_env.close()
+    assert "render_mode" not in calls[-1]
+    assert "render_service" not in calls[-1]
 
-    MeshRec = type("RenderShapeTriangleMesh", (central_render.Recorder,), {})
-    MatRec = type("RenderMaterial", (central_render.Recorder,), {})
+    # Explicit --render-service flag delegates to upstream CPUParallelEnv(render_mode="central", ...).
+    sock = tmp_path / "gpu0-0.sock"
+    central_env = TaskEnvironment(
+        argparse.Namespace(
+            worker_id=0, worker_state_dir=tmp_path / "state", worker_timeout=300.0, render_service=sock
+        )
+    )
+    central_env.get(TASKS_BY_ID["m04_v1"], {"obs_mode": "rgb"})
+    central_env.close()
+    assert calls[-1]["render_mode"] == "central"
+    assert calls[-1]["render_service"] == sock
 
-    verts = np.zeros((3, 3), dtype=np.float32)
-    tris = np.array([[0, 1, 2]], dtype=np.uint32)
-    mat = MatRec(base_color=[0.5, 0.5, 0.5, 1.0])
-    shape = MeshRec(vertices=verts, triangles=tris, material=mat)
-    for part in shape.parts:
-        part.material.set_base_color([0.12, 0.12, 0.12, 1.0])
-        part.material.set_base_color_texture(None)
-        part.material.roughness = 0.65
-
-    encoded = central_render.encode(shape)
-    digest1 = central_render.canonical_digest(encoded)
-    assert digest1 == central_render.canonical_digest(central_render.encode(shape))
-
-    realizer = central_render.Realizer()
-    built = realizer.decode(encoded)
-    assert isinstance(built, MeshShape)
-    assert np.array_equal(built.kwargs["vertices"], verts)
-    assert np.array_equal(built.kwargs["triangles"], tris)
-    assert all(p.material.calls == [("color", [0.12, 0.12, 0.12, 1.0]), ("tex", None)] for p in built.parts)
-    assert all(p.material.roughness == 0.65 for p in built.parts)
-    # Identical materials are deduplicated in Realizer cache
-    m_enc = central_render.encode(mat)
-    assert realizer.decode(m_enc) is realizer.decode(m_enc)
-
-
-def test_recorded_light_and_camera_dynamic_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Pose:
-        def __init__(self, p=(0.0, 0.0, 0.0), q=(1.0, 0.0, 0.0, 0.0)) -> None:
-            self.p = np.asarray(p, dtype=np.float32)
-            self.q = np.asarray(q, dtype=np.float32)
-
-        def __mul__(self, other):
-            return Pose(self.p + other.p, self.q)
-
-    fake_sapien = types.ModuleType("sapien")
-    fake_sapien.Pose = Pose  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "sapien", fake_sapien)
-
-    light = central_render._RecordedSpotLight()
-    light.inner_fov = 0.4
-    light.outer_fov = 0.9
-    light.color = [1.0, 0.5, 0.25]
-    light.disable()
-    static = light.encode_static()
-    assert static["kind"] == "spot" and static["inner_fov"] == 0.4 and static["outer_fov"] == 0.9
-    enabled, color, pose_arr = light.dynamic_state()
-    assert enabled is False and color == (1.0, 0.5, 0.25) and pose_arr.shape == (7,)
-
-    cam = central_render._RecordedCameraComponent(224, 224)
-    cam.name = "scene-0_context_camera"
-    cam.set_fovy(1.2, compute_x=True)
-    cam.set_local_pose(Pose((1.0, 2.0, 3.0), (1.0, 0.0, 0.0, 0.0)))
-    assert cam.get_intrinsic_matrix().shape == (3, 3)
-    dstate = cam.dynamic_state()
-    assert np.allclose(dstate[0][:3], [1.0, 2.0, 3.0]) and dstate[2] == pytest.approx(1.2)
+    # Environment variable fallback also delegates to upstream central mode.
+    monkeypatch.setenv("EVO_DEXBENCH_RENDER_SERVICE", str(sock))
+    env_var_env = TaskEnvironment(
+        argparse.Namespace(
+            worker_id=1, worker_state_dir=tmp_path / "state", worker_timeout=300.0, render_service=None
+        )
+    )
+    env_var_env.get(TASKS_BY_ID["m01_v1"], {"obs_mode": "rgb"})
+    env_var_env.close()
+    assert calls[-1]["render_mode"] == "central"
+    assert calls[-1]["render_service"] == sock
 
 
 def test_dp_policy_act_batch_groups_mixed_checkpoints_and_preserves_order(
@@ -355,7 +307,7 @@ def test_dp_policy_act_batch_groups_mixed_checkpoints_and_preserves_order(
             self.tag = tag
             self.seen_batches: list[int] = []
 
-        def predict_action(self, inputs: dict) -> dict:
+        def predict_action(self, inputs: dict[str, Any]) -> dict[str, Any]:
             state = inputs["state"]
             b = state.shape[0]
             self.seen_batches.append(b)

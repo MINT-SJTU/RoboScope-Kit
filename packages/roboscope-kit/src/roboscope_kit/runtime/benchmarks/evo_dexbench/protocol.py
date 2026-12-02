@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass
 
 PROTOCOL_VERSION = "evo-dexbench-evaluation-v1"
-EVO_DEXBENCH_REVISION = "818ac28e42e9199f0cbccce8617cb686519d8abf"
+EVO_DEXBENCH_REVISION = "03503ec06eb22a20f07616420a2f48227ed969b0"
 UPSTREAM_PROTOCOL = "evaluation_v1"
 CONDITIONS = ("nominal", "spatial", "camera", "lighting", "physical")
 EPISODES_PER_CONDITION = 20

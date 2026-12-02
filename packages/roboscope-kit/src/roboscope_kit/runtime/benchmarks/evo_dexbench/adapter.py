@@ -13,6 +13,7 @@ from typing import Any
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
 from .protocol import (
     ACTION_REPRESENTATION,
@@ -99,7 +100,10 @@ class EvoDexBenchBenchmarkAdapter:
     def worker_process(self, context: WorkerContext) -> ProcessSpec:
         threads = str(self.config.cpu_threads)
         render_args: tuple[str, ...] = ()
-        render_env: dict[str, str] = {"CUDA_VISIBLE_DEVICES": context.gpu_device}
+        render_env: dict[str, str] = {
+            "CUDA_VISIBLE_DEVICES": context.gpu_device,
+            **nvidia_vulkan_icd_env(benchmark="Evo-DexBench"),
+        }
         if self.config.render_mode == "central":
             if self.render_services is None:
                 self.render_services = EvoDexBenchRenderServices(

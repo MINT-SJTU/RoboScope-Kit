@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -18,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from roboscope_kit import cli
+from roboscope_kit import cli, licenses
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark import cli as runtime_cli
 
@@ -870,11 +872,14 @@ def test_eval_runs_through_the_runtime_with_a_generated_policy_config(home, monk
     assert not list((Path.cwd() / "a").glob("*policy*"))
 
 
-def test_build_refuses_benchmarks_whose_script_needs_a_checkout(home, capsys):
-    assert cli.main(["build", "robodojo", str(home / "rd")]) == cli.EXIT_USAGE
-    error = capsys.readouterr().err
-    assert "git clone https://github.com/MINT-SJTU/RoboScope-Kit" in error
-    assert f"bash RoboScope-Kit/benchmarks/robodojo/build-runtime.sh {home / 'rd'}" in error
+def test_every_benchmark_is_buildable_or_builtin():
+    assert set(cli.BUILDABLE_BENCHMARKS) | cli.BUILTIN_BENCHMARKS == set(BenchmarkName)
+
+
+def test_unsupported_build_message_names_the_clone_command(home):
+    message = cli.unsupported_build_message(BenchmarkName.RLBENCH, str(home / "rl"))
+    assert "git clone https://github.com/MINT-SJTU/RoboScope-Kit" in message
+    assert f"bash RoboScope-Kit/benchmarks/rlbench/build-runtime.sh {home / 'rl'}" in message
 
 
 def test_build_defaults_to_the_roboscope_directory_in_the_home(home, monkeypatch):
@@ -922,6 +927,113 @@ def test_build_runs_the_script_and_registers_the_runtime(home, monkeypatch):
     assert cli.registered_runtimes() == {"libero": str(expected)}
     failed = cli.command_build(args, run=lambda *a, **k: SimpleNamespace(returncode=4))
     assert failed == cli.EXIT_FAILED
+
+
+def test_build_writes_gitignore_in_install_dir_without_clobbering_existing(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+
+    def mk_run(returncode=0):
+        def _run(command, env, check):
+            Path(command[2]).mkdir(parents=True, exist_ok=True)
+            return SimpleNamespace(returncode=returncode)
+
+        return _run
+
+    target = home / "libero"
+    assert cli.command_build(_parse("build", "libero", str(target)), run=mk_run(0)) == cli.EXIT_OK
+    assert (target / ".gitignore").read_text(encoding="utf-8") == cli.RUNTIME_GITIGNORE_TEXT
+
+    # Rebuild preserves an existing custom .gitignore.
+    (target / ".gitignore").write_text("custom\n", encoding="utf-8")
+    assert cli.command_build(_parse("build", "libero", str(target)), run=mk_run(0)) == cli.EXIT_OK
+    assert (target / ".gitignore").read_text(encoding="utf-8") == "custom\n"
+
+    # Existing .gitignore symlink (even broken) is also left untouched.
+    symlinked = home / "symlinked"
+    symlinked.mkdir()
+    (symlinked / ".gitignore").symlink_to(home / "missing-gitignore")
+    assert cli.command_build(_parse("build", "libero", str(symlinked)), run=mk_run(0)) == cli.EXIT_OK
+    assert (symlinked / ".gitignore").is_symlink()
+
+    # Partial builds (failure or Ctrl-C) still get .gitignore once install_dir exists.
+    partial = home / "partial"
+    assert cli.command_build(_parse("build", "libero", str(partial)), run=mk_run(1)) == cli.EXIT_FAILED
+    assert (partial / ".gitignore").read_text(encoding="utf-8") == cli.RUNTIME_GITIGNORE_TEXT
+
+    interrupted = home / "interrupted"
+
+    def interrupt(command, env, check):
+        Path(command[2]).mkdir(parents=True, exist_ok=True)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.command_build(_parse("build", "libero", str(interrupted)), run=interrupt)
+    assert (interrupted / ".gitignore").read_text(encoding="utf-8") == cli.RUNTIME_GITIGNORE_TEXT
+
+    # If the build script never created install_dir, no empty directory is left behind.
+    uncreated = home / "uncreated"
+    failed = cli.command_build(
+        _parse("build", "libero", str(uncreated)),
+        run=lambda *a, **k: SimpleNamespace(returncode=1),
+    )
+    assert failed == cli.EXIT_FAILED and not uncreated.exists()
+
+    # Never drop a '*' .gitignore at the root of an existing Git repository or worktree.
+    git_dir_root = home / "repo-root"
+    (git_dir_root / ".git").mkdir(parents=True)
+    assert cli.command_build(_parse("build", "libero", str(git_dir_root)), run=mk_run(0)) == cli.EXIT_OK
+    assert not (git_dir_root / ".gitignore").exists()
+
+    git_file_root = home / "worktree-root"
+    git_file_root.mkdir()
+    (git_file_root / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+    assert cli.command_build(_parse("build", "libero", str(git_file_root)), run=mk_run(0)) == cli.EXIT_OK
+    assert not (git_file_root / ".gitignore").exists()
+
+    # An unwritable directory does not mask the build failure.
+    readonly = home / "readonly"
+    readonly.mkdir()
+    orig_write_text = Path.write_text
+
+    def fail_gitignore(self, *a, **k):
+        if self == readonly / ".gitignore":
+            raise PermissionError("read-only")
+        return orig_write_text(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", fail_gitignore)
+    assert cli.command_build(_parse("build", "libero", str(readonly)), run=mk_run(2)) == cli.EXIT_FAILED
+    assert "could not write" in capsys.readouterr().err
+
+
+def test_build_gitignore_keeps_parent_git_repo_clean_and_nested_repo_unaffected(home, monkeypatch):
+    if cli.shutil.which("git") is None:
+        pytest.skip("git not installed")
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    repo = home / "outer-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+
+    target = repo / "libero"
+
+    def run(command, env, check):
+        install_dir = Path(command[2])
+        (install_dir / "env").mkdir(parents=True, exist_ok=True)
+        (install_dir / "benchmark-manifest.json").write_text("{}\n", encoding="utf-8")
+        nested = install_dir / "LIBERO"
+        nested.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        (nested / "probe.txt").write_text("hi\n", encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    assert cli.command_build(_parse("build", "libero", str(target)), run=run) == cli.EXIT_OK
+    outer_status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout
+    assert outer_status == ""
+    nested_status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=target / "LIBERO", check=True, capture_output=True, text=True
+    ).stdout
+    assert "?? probe.txt" in nested_status
 
 
 def test_build_roboinf_runs_its_script_without_user_supplied_assets(home, monkeypatch):
@@ -976,6 +1088,362 @@ def test_build_scripts_read_only_the_shipped_benchmarks_tree():
 def test_every_buildable_benchmark_has_a_script():
     for benchmark in cli.BUILDABLE_BENCHMARKS:
         assert cli.build_script(benchmark).is_file()
+
+
+@pytest.mark.parametrize("benchmark", sorted(cli.BUILDABLE_BENCHMARKS))
+def test_buildable_benchmarks_do_not_read_the_kit_source_tree(benchmark):
+    """The wheel ships ``benchmarks/`` without the rest of the repository."""
+
+    script = cli.build_script(benchmark)
+    source = script.read_text(encoding="utf-8")
+    helpers = [path for path in script.parent.glob("*.py") if path.name in source]
+    for path in (script, *helpers):
+        text = path.read_text(encoding="utf-8")
+        assert "packages/roboscope-kit" not in text, path
+        assert "../.." not in text, path
+
+
+@pytest.mark.parametrize("benchmark", ["metaworld", "robomimic", "robocasa365", "simpler_env", "maniskill"])
+def test_build_runs_the_shipped_script_with_this_python(home, monkeypatch, benchmark):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("KIT_PYTHON", raising=False)
+    calls = []
+
+    def run(command, env, check):
+        calls.append((command, env["KIT_PYTHON"]))
+        return SimpleNamespace(returncode=0)
+
+    target = home / "runtime"
+    assert cli.command_build(_parse("build", benchmark, str(target)), run=run) == cli.EXIT_OK
+    command, kit_python = calls[0]
+    assert Path(command[1]).parts[-2:] == (benchmark, "build-runtime.sh")
+    assert command[2] == str(target) and kit_python == PYTHON
+    assert cli.registered_runtimes() == {benchmark: str(target)}
+
+
+@pytest.mark.parametrize("benchmark", sorted(set(BenchmarkName) - cli.BUILTIN_BENCHMARKS))
+def test_build_scripts_do_not_require_one_uv_version(benchmark):
+    text = cli.build_script(benchmark).read_text(encoding="utf-8")
+    assert not re.search(r"\buv(==|\s+)\d+\.\d+", text)
+    assert "== 0." not in text
+
+
+OMNIVERSE_URL = (
+    "https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html"
+)
+
+
+@pytest.fixture
+def robodojo_build(home, monkeypatch):
+    """Run ``roboscope build robodojo`` with its build script replaced by the license step it starts with."""
+
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
+    target = home / "rd"
+    calls = []
+
+    def run(command, env, check):
+        assert Path(command[1]).parts[-2:] == ("robodojo", "build-runtime.sh")
+        calls.append((command[2:], env.get("OMNI_KIT_ACCEPT_EULA")))
+        assert licenses.main(["robodojo", command[-1], *command[2:-1]]) == 0
+        return SimpleNamespace(returncode=0)
+
+    def build(*options, answer=None):
+        stdin = io.StringIO(answer or "")
+        stdin.isatty = lambda: answer is not None
+        monkeypatch.setattr(cli.sys, "stdin", stdin)
+        return cli.command_build(_parse("build", "robodojo", str(target), *options), run=run)
+
+    return SimpleNamespace(
+        build=build, target=target, calls=calls, record=target / "accepted-licenses.json",
+        accepted=[["--accept-licenses", str(target)], "YES"],
+    )
+
+
+@pytest.mark.parametrize("argv", [
+    ("--accept-licenses", "robodojo", "rt"), ("robodojo", "--accept-licenses", "rt"),
+    ("robodojo", "rt", "--accept-licenses"), ("--accept-licenses", "--", "robodojo", "rt"),
+])
+def test_accept_licenses_may_stand_anywhere(argv):
+    args = _parse("build", *argv)
+    assert (args.benchmark, args.install_dir, args.accept_licenses) == ("robodojo", Path("rt"), True)
+
+
+@pytest.mark.parametrize("argv", [
+    ("robodojo", "rt", "--accept-licenses", "other"), ("robodojo", "--accept-licenses", "rt", "other"),
+    ("robodojo", "--accept-licenses", "--accept"),
+])
+def test_build_refuses_arguments_it_does_not_take(argv):
+    with pytest.raises(cli._ParseError, match="unrecognized arguments"):
+        _parse("build", *argv)
+
+
+def test_build_robodojo_without_a_terminal_names_the_terms_and_downloads_nothing(robodojo_build):
+    with pytest.raises(cli.UsageError) as refused:
+        robodojo_build.build()
+    message = str(refused.value)
+    assert "not an interactive terminal" in message
+    assert OMNIVERSE_URL in message
+    assert f"roboscope build robodojo --accept-licenses {robodojo_build.target}" in message
+    assert "OMNI_KIT_ACCEPT_EULA=YES" in message
+    assert str(robodojo_build.record) in message
+    assert not robodojo_build.calls and not robodojo_build.target.exists()
+
+
+def test_build_robodojo_default_dir_without_a_terminal_omits_dir_in_command(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
+    stdin = io.StringIO("")
+    stdin.isatty = lambda: False
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError) as refused:
+        cli.command_build(_parse("build", "robodojo"), run=lambda *a, **kw: pytest.fail("should not run"))
+    message = str(refused.value)
+    assert "not an interactive terminal" in message
+    assert "  roboscope build robodojo --accept-licenses\n" in message
+    assert str(cli.benchmarks_dir() / "robodojo" / "accepted-licenses.json") in message
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n", "", "no\n", "yeah\n"])
+def test_build_robodojo_stops_when_the_terms_are_not_accepted(robodojo_build, capsys, answer):
+    with pytest.raises(cli.UsageError, match="not accepted"):
+        robodojo_build.build(answer=answer)
+    assert not robodojo_build.calls and not robodojo_build.target.exists()
+    captured = capsys.readouterr()
+    assert OMNIVERSE_URL in captured.err and "Accept these terms? [y/N]: " in captured.err
+
+
+@pytest.mark.parametrize("options,answer,variable", [
+    ((), "y\n", None),
+    ((), "YES\n", None),
+    (("--accept-licenses",), None, None),
+    ((), None, "YES"),
+    ((), None, "y"),
+])
+def test_build_robodojo_accepts_once_and_remembers(robodojo_build, monkeypatch, options, answer, variable):
+    if variable is not None:
+        monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", variable)
+    assert robodojo_build.build(*options, answer=answer) == cli.EXIT_OK
+    assert list(robodojo_build.calls[0]) == robodojo_build.accepted
+    (record,) = json.loads(robodojo_build.record.read_text(encoding="utf-8"))["licenses"]
+    assert (record["id"], record["url"]) == ("nvidia-omniverse", OMNIVERSE_URL)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", record["accepted_at"])
+    # A rebuild reads the record: no option, variable or terminal.
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
+    before = robodojo_build.record.read_text(encoding="utf-8")
+    assert robodojo_build.build() == cli.EXIT_OK
+    assert list(robodojo_build.calls[1]) == robodojo_build.accepted
+    assert robodojo_build.record.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("text", [
+    "", "[]", "{}", '{"licenses": [{}]}', '{"licenses": ["nvidia-omniverse"]}',
+    '{"licenses": [{"id": "nvidia-omniverse", "url": "https://example.com/other-terms"}]}',
+])
+def test_build_robodojo_does_not_take_another_file_for_acceptance(robodojo_build, text):
+    robodojo_build.target.mkdir()
+    robodojo_build.record.write_text(text, encoding="utf-8")
+    with pytest.raises(cli.UsageError):
+        robodojo_build.build()
+    assert not robodojo_build.calls
+
+
+@pytest.mark.parametrize("variable", ["", "NO", "0"])
+def test_build_robodojo_variable_must_say_yes(robodojo_build, monkeypatch, variable):
+    monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", variable)
+    with pytest.raises(cli.UsageError):
+        robodojo_build.build()
+
+
+def test_build_script_license_step_refuses_without_acceptance(home, monkeypatch, capsys):
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
+    target = home / "rd"
+    assert licenses.main(["robodojo", str(target)]) == 3
+    err = capsys.readouterr().err
+    assert "does not prompt interactively" in err
+    assert OMNIVERSE_URL in err
+    assert f"build-runtime.sh --accept-licenses {target}" in err
+    assert not target.exists()
+
+
+COPPELIASIM_URL = "https://www.coppeliarobotics.com/helpFiles/en/licensing.htm"
+RLBENCH_LICENSE_URL = "https://github.com/stepjam/RLBench/blob/master/LICENSE"
+
+
+def test_build_rlbench_licenses_prompt_accept_and_remember(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    target = home / "rl"
+    calls = []
+
+    def run(command, env, check):
+        assert Path(command[1]).parts[-2:] == ("rlbench", "build-runtime.sh")
+        calls.append(command[2:])
+        assert licenses.main(["rlbench", command[-1], *command[2:-1]]) == 0
+        return SimpleNamespace(returncode=0)
+
+    # Non-interactive refusal names both licenses and --accept-licenses.
+    stdin = io.StringIO("")
+    stdin.isatty = lambda: False
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError) as refused:
+        cli.command_build(_parse("build", "rlbench", str(target)), run=run)
+    message = str(refused.value)
+    assert COPPELIASIM_URL in message and RLBENCH_LICENSE_URL in message
+    assert f"roboscope build rlbench --accept-licenses {target}" in message
+    assert not calls and not target.exists()
+
+    # Interactive confirmation accepts, records both licenses, and subsequent rebuilds remember them.
+    tty = io.StringIO("y\n")
+    tty.isatty = lambda: True
+    monkeypatch.setattr(cli.sys, "stdin", tty)
+    assert cli.command_build(_parse("build", "rlbench", str(target)), run=run) == cli.EXIT_OK
+    assert calls == [["--accept-licenses", str(target)]]
+    recorded = json.loads((target / "accepted-licenses.json").read_text(encoding="utf-8"))["licenses"]
+    records = {item["id"]: item["url"] for item in recorded}
+    assert records == {"coppeliasim-edu": COPPELIASIM_URL, "rlbench": RLBENCH_LICENSE_URL}
+
+    # Rebuilding in non-interactive mode without --accept-licenses succeeds from the saved record.
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    assert cli.command_build(_parse("build", "rlbench", str(target)), run=run) == cli.EXIT_OK
+    assert len(calls) == 2
+
+
+def _run_robodojo_preflight(tmp_path, libc, *, tools=("git", "curl", "sha256sum", "gcc")):
+    """Run the RoboDojo build script up to its license step on a fake host with the given glibc."""
+
+    bash, dirname = shutil.which("bash"), shutil.which("dirname")
+    if bash is None or dirname is None:
+        pytest.skip("needs bash and dirname")
+    host = tmp_path / "host"
+    host.mkdir()
+    (host / "dirname").symlink_to(dirname)
+
+    def stub(name, body):
+        path = host / name
+        path.write_text(f"#!{bash}\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    stub("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac')
+    for tool in tools:
+        stub(tool, "exit 0")
+    stub("python3", f"""case "$*" in
+  *CS_GNU_LIBC_VERSION*) printf '%s\\n' '{libc}';;
+  *"import roboscope_kit.licenses"*) exit 0;;
+  *) echo "license step: $*"; exit 7;;
+esac""")
+    target = tmp_path / "rd"
+    result = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.ROBODOJO)), "--accept-licenses", str(target)],
+        env={"PATH": str(host), "HOME": str(tmp_path)}, capture_output=True, text=True, check=False,
+    )
+    return result, target
+
+
+@pytest.mark.parametrize("libc", ["glibc 2.31", "glibc 2.34", "glibc 1.99", "", "musl"])
+def test_robodojo_build_script_stops_before_the_terms_on_an_old_glibc(tmp_path, libc):
+    result, target = _run_robodojo_preflight(tmp_path, libc)
+    assert result.returncode == 3, result.stderr
+    assert "glibc 2.35 or newer" in result.stderr and "Ubuntu 22.04" in result.stderr
+    assert "license step" not in result.stdout and not target.exists()
+
+
+@pytest.mark.parametrize("libc", ["glibc 2.35", "glibc 2.39", "glibc 3.0"])
+def test_robodojo_build_script_continues_to_the_terms_on_a_new_glibc(tmp_path, libc):
+    result, target = _run_robodojo_preflight(tmp_path, libc)
+    assert result.returncode == 7, result.stderr
+    assert f"license step: -I -m roboscope_kit.licenses robodojo {target} --accept-licenses" in result.stdout
+
+
+def test_robodojo_build_script_proceeds_without_host_gcc(tmp_path):
+    result, target = _run_robodojo_preflight(tmp_path, "glibc 2.35", tools=("git", "curl", "sha256sum"))
+    assert result.returncode == 7, result.stderr
+    assert f"license step: -I -m roboscope_kit.licenses robodojo {target} --accept-licenses" in result.stdout
+
+
+def test_rlbench_build_script_license_preflight_and_tools_guard(tmp_path):
+    """Run the real RLBench build script through its license check and tools guard."""
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    # Build a clean fake PATH that has all required tools (including stubbed uv) and no Xvfb.
+    host = tmp_path / "host"
+    host.mkdir()
+    for tool in ("dirname", "install", "grep", "cat", "rm", "mkdir", "chmod", "basename", "printf"):
+        found = shutil.which(tool)
+        if found is not None:
+            (host / tool).symlink_to(found)
+    for stub_name, body in (
+        ("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac'),
+        ("git", "exit 0"),
+        ("curl", "exit 0"),
+        ("sha256sum", "exit 0"),
+        ("tar", "exit 0"),
+        ("xz", "exit 0"),
+        ("uv", "exit 0"),
+    ):
+        stub = host / stub_name
+        stub.write_text(f"#!{bash}\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+
+    target = tmp_path / "rlb"
+    env = {
+        "PATH": str(host),
+        "HOME": str(tmp_path),
+        "KIT_PYTHON": sys.executable,
+        "XVFB": "",
+    }
+    src = Path(__file__).resolve().parents[1] / "src"
+    if src.is_dir():
+        env["PYTHONPATH"] = str(src)
+    # Without --accept-licenses on non-interactive stdin: exits non-zero and creates nothing.
+    refused = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target)],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    assert refused.returncode == 3, refused.stderr
+    assert "coppeliarobotics.com" in refused.stderr and not target.exists()
+
+    # Pre-existing non-conda tools/ directory is never deleted by the Xvfb installer.
+    (target / "tools").mkdir(parents=True)
+    sentinel = target / "tools" / "keep.txt"
+    sentinel.write_text("user-data", encoding="utf-8")
+    guarded = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.RLBENCH)), str(target), "--accept-licenses"],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    assert guarded.returncode == 5, guarded.stderr
+    assert "not a RoboScope conda tools directory" in guarded.stderr
+    assert sentinel.read_text(encoding="utf-8") == "user-data"
+    assert (target / "accepted-licenses.json").is_file()
+
+
+def test_build_robodojo_refuses_old_glibc_before_license_prompt(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.os, "confstr", lambda name: "glibc 2.31")
+    stdin = io.StringIO("y\n")
+    stdin.isatty = lambda: True
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError, match="glibc 2.35 or newer"):
+        cli.command_build(_parse("build", "robodojo", str(home / "rd")), run=lambda *a, **kw: pytest.fail())
+    assert "Accept these terms?" not in capsys.readouterr().err
+    assert not (home / "rd").exists()
+
+
+def test_accept_licenses_changes_nothing_for_a_benchmark_without_terms(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
+    calls = []
+
+    def run(command, env, check):
+        calls.append(command[2:])
+        assert "OMNI_KIT_ACCEPT_EULA" not in env
+        return SimpleNamespace(returncode=0)
+
+    target = str(home / "libero")
+    assert cli.command_build(_parse("build", "libero", target, "--accept-licenses"), run=run) == cli.EXIT_OK
+    assert calls == [[target]]
 
 
 def test_merge_finds_the_runtime_and_defaults_the_output(home):

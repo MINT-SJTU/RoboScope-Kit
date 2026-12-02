@@ -182,8 +182,10 @@ logs and commands remain available. This native-reference strategy is not a Kit 
 
 ## Assets and build provenance
 
-`benchmarks/maniskill/build-runtime.sh <install-dir>` builds the simulator into a fresh directory.
-`MANISKILL_ASSET_SUITES` selects comma-separated named suites. `MANISKILL_ASSET_DIR` selects
+`roboscope build maniskill` (or `benchmarks/maniskill/build-runtime.sh <install-dir>`) builds the simulator into a fresh directory.
+`MANISKILL_ASSET_SUITES` selects comma-separated named suites ahead of time; when `roboscope eval maniskill`
+runs a suite whose task assets are not yet installed, the adapter runs `<install-dir>/prepare-assets.py --download`
+automatically for the selected tasks. `MANISKILL_ASSET_DIR` selects
 shared asset storage. `MANISKILL_ASSET_TASKS` adds comma-separated task IDs, and
 `MANISKILL_ASSET_ARCHIVE_DIR` selects an archive cache. The asset helper
 accepts repeated `--suite` and `--task-id`, estimates transfer size with `--estimate`, and records
@@ -197,7 +199,7 @@ Source-supplied checksums and immutable official archive overrides are verified 
 ```
 
 The source/library cache overrides are `MANISKILL_SOURCE_ARCHIVE` and
-`MANISKILL_PHYSX_GPU_LIBRARY`. The required uv version is `0.11.14`. Assets and models retain
+`MANISKILL_PHYSX_GPU_LIBRARY`. The build needs `uv`. Assets and models retain
 their upstream licenses and download requirements. Their technical availability is tracked
 separately from license permission and real-policy/native acceptance.
 

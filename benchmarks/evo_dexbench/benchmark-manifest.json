@@ -28,7 +28,7 @@
   },
   "benchmark_protocols": {
     "evo_dexbench": {
-      "evo_dexbench_revision": "818ac28e42e9199f0cbccce8617cb686519d8abf",
+      "evo_dexbench_revision": "03503ec06eb22a20f07616420a2f48227ed969b0",
       "native_envs": 4,
       "sim_freq_hz": 120,
       "control_freq_hz": 30,

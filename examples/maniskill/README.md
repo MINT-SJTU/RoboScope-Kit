@@ -96,6 +96,7 @@ current-source simulator competence or prescribed-count acceptance.
 Use the same `ppo_policy.py` configuration and the generic configured-policy diagnostic:
 
 ```bash
+PYTHONPATH=packages/roboscope-kit/src \
 /path/to/runtime/env/bin/python examples/maniskill/native_eval_policy.py \
   --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
   --suite reference_ppo_state_v1 --checkpoint /path/to/maniskill-reference-models \
@@ -121,27 +122,28 @@ paths. This PPO example consumes `state.proprioception`; separate visual Policie
 RGB references. The retained visual candidates and remaining model/asset gates are
 listed in the [validation status](../../benchmarks/maniskill/VALIDATION.md).
 
-Use the runtime's manifest so asset and PhysX locations resolve against that build directory. The Policy
-runs with the runtime's Python, which also runs `roboscope` below.
+Run `roboscope eval` from any Python 3.11+ environment with `roboscope-kit` installed; `--policy`
+runs `ppo_policy.py` with the runtime's Python and `roboscope` puts the kit on its `PYTHONPATH`
+so `roboscope-kit` does not need to be installed into the simulator runtime.
 
 Quick Test runs the first complete ten-lane vector group of the first selected profile.
 It uses the same initial-state grouping as the corresponding full run:
 
 ```bash
-/path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
+roboscope eval maniskill baseline_state_v1 \
   --runtime /path/to/runtime \
   --checkpoint /path/to/maniskill-models \
-  --policy examples/maniskill/ppo_policy.py \
+  --policy "/path/to/runtime/env/bin/python examples/maniskill/ppo_policy.py" \
   --quick-test --output-dir /path/to/new-quick-run
 ```
 
 For a representative multi-task run, fix K/G and request ten episodes per task:
 
 ```bash
-/path/to/runtime/env/bin/python -m roboscope_kit eval maniskill baseline_state_v1 \
+roboscope eval maniskill baseline_state_v1 \
   --runtime /path/to/runtime \
   --checkpoint /path/to/maniskill-models \
-  --policy examples/maniskill/ppo_policy.py \
+  --policy "/path/to/runtime/env/bin/python examples/maniskill/ppo_policy.py" \
   --episodes 10 --concurrency 1 --replicas 1 \
   --output-dir /path/to/new-three-task-run
 ```
@@ -164,6 +166,7 @@ Multi-task commands launch one child process per task before CUDA initialization
 child's logs, result and SHA-256 before validating and merging the complete task matrix.
 
 ```bash
+PYTHONPATH=packages/roboscope-kit/src \
 /path/to/runtime/env/bin/python examples/maniskill/native_eval.py \
   --benchmark-manifest /path/to/runtime/benchmark-manifest.json \
   --suite baseline_state_v1 --checkpoint /path/to/maniskill-models \
@@ -219,6 +222,7 @@ source blob, checkpoint and PhysX hashes and disables training, recording and mo
 Select a checkpoint from the bundle with `--task-id`:
 
 ```bash
+PYTHONPATH=packages/roboscope-kit/src \
 /path/to/runtime/env/bin/python examples/maniskill/run_upstream.py \
   --runtime /path/to/runtime --checkpoint /path/to/maniskill-models \
   --output-dir /path/to/new-upstream-smoke --task-id RollBall-v1 --num-eval-envs 10 --seed 0

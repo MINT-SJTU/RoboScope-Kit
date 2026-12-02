@@ -2,34 +2,60 @@
 set -Eeuo pipefail
 
 # Build the pinned RoboDojo simulation runtime with its upstream installer.
-# Usage: build-runtime.sh <install-dir>
+# Usage: build-runtime.sh [--accept-licenses] <install-dir>
+# Isaac Sim is under the NVIDIA Omniverse License Agreement. --accept-licenses or
+# OMNI_KIT_ACCEPT_EULA=YES accepts it; the build records that in
+# <install-dir>/accepted-licenses.json, which later builds and evaluations read.
+# KIT_PYTHON selects a Python with roboscope-kit installed (default: python3).
 BUILDER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-REPO_DIR="$(cd -- "${BUILDER_DIR}/../.." && pwd -P)"
-[[ $# -eq 1 ]] || { echo "usage: $0 <install-dir>" >&2; exit 2; }
+usage() { echo "usage: $0 [--accept-licenses] <install-dir>" >&2; exit 2; }
+license_args=()
+if [[ "${1:-}" == "--accept-licenses" ]]; then
+  license_args=(--accept-licenses)
+  shift
+fi
+[[ $# -eq 1 && -n "$1" && "$1" != -* ]] || usage
 [[ "$(uname -s):$(uname -m)" == "Linux:x86_64" ]] || {
   echo "RoboDojo runtime builds require Linux x86_64" >&2; exit 3;
 }
-case "${OMNI_KIT_ACCEPT_EULA:-}" in
-  Y|YES|y|yes) ;;
-  *)
-    echo "RoboDojo uses NVIDIA Isaac Sim. Read its license and set OMNI_KIT_ACCEPT_EULA=YES to accept it:" >&2
-    echo "https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html" >&2
-    exit 3 ;;
-esac
-for executable in git curl sha256sum dpkg cmake ffmpeg; do
+for executable in git curl sha256sum; do
   command -v "${executable}" >/dev/null || { echo "Missing required executable: ${executable}" >&2; exit 3; }
 done
-for package in cmake build-essential ffmpeg; do
-  dpkg -s "${package}" >/dev/null 2>&1 || {
-    echo "The upstream installer requires the system package ${package}; install it before building." >&2
-    exit 3
-  }
-done
+# Resolved now: the build puts Miniforge, which has its own python3, first on PATH.
+KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
+"${KIT_PYTHON}" -I -c 'import roboscope_kit.licenses' 2>/dev/null || {
+  echo "KIT_PYTHON=${KIT_PYTHON} has no roboscope-kit with roboscope_kit.licenses; install or update roboscope-kit in it, or set KIT_PYTHON" >&2
+  exit 3
+}
+# The isaacsim 5.1 wheels are manylinux_2_35: older systems fail only when pip reaches them.
+libc="$("${KIT_PYTHON}" -I -c 'import os; print(os.confstr("CS_GNU_LIBC_VERSION") or "")' 2>/dev/null || true)"
+if [[ ! "${libc}" =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] \
+  || (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 35) )); then
+  echo "RoboDojo needs glibc 2.35 or newer for Isaac Sim 5.1 (Ubuntu 22.04 or later); this system has ${libc:-no glibc}" >&2
+  exit 3
+fi
+# Isaac Sim 5.1 crashes in librtx.scenedb.plugin.so on Blackwell (sm_120) with NVIDIA 595.x drivers.
+if command -v nvidia-smi >/dev/null; then
+  while IFS=, read -r gpu_name compute_cap driver_ver; do
+    gpu_name="${gpu_name#"${gpu_name%%[![:space:]]*}"}"
+    compute_cap="${compute_cap// /}"
+    driver_ver="${driver_ver// /}"
+    if [[ "${compute_cap}" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 12 )) \
+      && [[ "${driver_ver}" =~ ^([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 595 )); then
+      echo "Warning: detected ${gpu_name} (compute capability ${compute_cap}) with NVIDIA driver ${driver_ver}." >&2
+      echo "Isaac Sim 5.1 has a known RTX rendering crash (librtx.scenedb.plugin.so) on Blackwell GPUs with 595.x drivers; use driver 580.xx or a non-Blackwell RTX GPU to run evaluations." >&2
+      break
+    fi
+  done < <(nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv,noheader 2>/dev/null || true)
+fi
+"${KIT_PYTHON}" -I -m roboscope_kit.licenses robodojo "$1" "${license_args[@]}"
 mkdir -p "$1"
 INSTALL_ROOT="$(cd -- "$1" && pwd -P)"
 SOURCE_ROOT="${INSTALL_ROOT}/RoboDojo"
 CONDA_ROOT="${INSTALL_ROOT}/miniforge"
 ENV_ROOT="${CONDA_ROOT}/envs/RoboDojo"
+TOOLS_ROOT="${INSTALL_ROOT}/tools"
+BUILD_TOOLS_ROOT="${INSTALL_ROOT}/build-tools"
 SOURCE_URL="https://github.com/RoboDojo-Benchmark/RoboDojo.git"
 SOURCE_COMMIT="f57e1633ffed59761bc8e568cfe7530c4b33381c"
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/24.11.3-2/Miniforge3-24.11.3-2-Linux-x86_64.sh"
@@ -99,6 +125,39 @@ if [[ ! -x "${ENV_ROOT}/bin/python" ]]; then
 fi
 "${ENV_ROOT}/bin/python" -c 'import sys; assert sys.version_info[:3] == (3, 11, 18), "RoboDojo needs Python 3.11.18"'
 
+# RoboDojo writes its videos with ffmpeg's libx264 and IsaacLab's installer needs
+# cmake. The ones the host lacks are installed in a prefix of their own, away from
+# the simulator's pinned environment; the Worker puts it on PATH too.
+# grep reads to the end: with -q it would close the pipe early and fail ffmpeg.
+tool_packages=()
+export PATH="${TOOLS_ROOT}/bin:${PATH}"
+command -v cmake >/dev/null || tool_packages+=('cmake=3.31')
+ffmpeg -hide_banner -encoders 2>/dev/null | grep libx264 >/dev/null || tool_packages+=('ffmpeg=7.1.1=gpl_*')
+if [[ ${#tool_packages[@]} -gt 0 ]]; then
+  echo "Installing from conda-forge into ${TOOLS_ROOT}: ${tool_packages[*]}"
+  action=create
+  [[ ! -d "${TOOLS_ROOT}/conda-meta" ]] || action=install
+  # The classic solver needs many minutes for ffmpeg; libmamba is a Conda plugin.
+  CONDA_NO_PLUGINS=false CONDA_SOLVER=libmamba \
+    conda "${action}" -q -p "${TOOLS_ROOT}" "${tool_packages[@]}" -y
+fi
+
+# A CuRobo dependency (pyliblzfse) has no Linux wheel and builds one C extension with gcc.
+# Install conda-forge's gcc in a build-only prefix when the host has none (not added to
+# the runtime Worker's PATH).
+if ! command -v gcc >/dev/null; then
+  if [[ ! -x "${BUILD_TOOLS_ROOT}/bin/x86_64-conda-linux-gnu-gcc" ]]; then
+    echo "Installing C compiler from conda-forge into ${BUILD_TOOLS_ROOT}: gcc_linux-64"
+    CONDA_NO_PLUGINS=false CONDA_SOLVER=libmamba \
+      conda create -q -p "${BUILD_TOOLS_ROOT}" gcc_linux-64 -y
+  fi
+  ln -sf x86_64-conda-linux-gnu-gcc "${BUILD_TOOLS_ROOT}/bin/gcc"
+  ln -sf x86_64-conda-linux-gnu-gcc "${BUILD_TOOLS_ROOT}/bin/cc"
+  ln -sf x86_64-conda-linux-gnu-ar "${BUILD_TOOLS_ROOT}/bin/ar"
+  ln -sf x86_64-conda-linux-gnu-ld "${BUILD_TOOLS_ROOT}/bin/ld"
+  export PATH="${BUILD_TOOLS_ROOT}/bin:${PATH}"
+fi
+
 # IsaacLab briefly installs starlette 0.49.1 before upstream pins Isaac Sim's
 # 0.45.3. Constrain all other packages during installation and fix IsaacLab's
 # metadata after the unchanged upstream script has completed.
@@ -108,7 +167,7 @@ export ACCEPT_EULA=Y
 # Upstream activates $HOME/miniconda3 before the Conda hook; use only the hook.
 # shellcheck disable=SC2016 # Match the literal variable in the upstream script.
 sed -i 's#source "$HOME/miniconda3/bin/activate" RoboDojo 2>/dev/null || ##' "${SOURCE_ROOT}/scripts/install.sh"
-( cd "${SOURCE_ROOT}" && bash scripts/install.sh -i )
+( cd "${SOURCE_ROOT}" && bash scripts/install.sh --from conda )
 for spec in \
   'third_party/IsaacLab:afca7b09d60d8beb9c1cb28b43066499940b969b' \
   'third_party/curobo:895c6517243f8cb091c73c018c8167192d39599a' \
@@ -145,7 +204,8 @@ python="${ENV_ROOT}/bin/python"
 # A previous unpinned upstream installation may have left these behind after
 # downgrading huggingface-hub; they conflict with Isaac Sim's pinned idna.
 "${python}" -m pip uninstall -y httpx2 httpcore2
-"${python}" -m pip install --no-deps "${REPO_DIR}/packages/roboscope-kit"
+# The Worker imports the kit that runs the evaluation; earlier builds installed a copy here.
+"${python}" -m pip uninstall -y roboscope-kit
 "${python}" -m pip check
 
 # Verify every asset against the immutable upstream inventory. The optional
@@ -162,5 +222,5 @@ fi
 ln -sfn "miniforge/envs/RoboDojo" "${INSTALL_ROOT}/env"
 install -m 0644 "${BUILDER_DIR}/benchmark-manifest.json" "${INSTALL_ROOT}/benchmark-manifest.json"
 rm -rf -- "${INSTALL_ROOT}/self-test"
-"${python}" -m roboscope_kit check robodojo "${INSTALL_ROOT}" --output-dir "${INSTALL_ROOT}/self-test"
+"${KIT_PYTHON}" -I -m roboscope_kit check robodojo "${INSTALL_ROOT}" --output-dir "${INSTALL_ROOT}/self-test"
 echo "RoboDojo runtime built at ${INSTALL_ROOT}"

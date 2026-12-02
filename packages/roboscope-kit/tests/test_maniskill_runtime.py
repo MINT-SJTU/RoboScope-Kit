@@ -664,3 +664,367 @@ def test_maniskill_bridge_cameras_keep_their_own_size(tmp_path: Path) -> None:
     assert with_image_sizes(carrot, {}) is carrot
     with pytest.raises(ValueError, match="renders only the task's own size"):
         with_image_sizes(carrot, {"images.primary": (224, 224)})
+
+
+def test_maniskill_worker_injects_kit_pythonpath_and_prepares_assets_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.policy import PolicyExecutionContract
+    from roboscope_kit.runtime.benchmark.adapters import WorkerContext
+    from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+    from roboscope_kit.runtime.benchmarks.maniskill import adapter as ms_adapter
+
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    python = runtime / "python"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    manifest = runtime / "benchmark-manifest.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    prepare = runtime / "prepare-assets.py"
+    prepare.write_text("# stub\n", encoding="utf-8")
+
+    calls: list[list[str]] = []
+
+    def fake_run(command, env, capture_output, text, check):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(ms_adapter.subprocess, "run", fake_run)
+    monkeypatch.setenv("MANISKILL_ASSET_ARCHIVE_DIR", str(tmp_path / "archives"))
+
+    adapter = ManiSkillBenchmarkAdapter(ManiSkillRuntimeConfig(
+        python=python, manifest_path=manifest, runtime_home=runtime / "home",
+        asset_dir=runtime / "assets", suite="mixed",
+        profiles=validate_profiles(_protocol(), "mixed"), envs_per_worker=2,
+    ))
+    context = WorkerContext(
+        worker_id=0, gpu_slot=0, replica_id=0, gpu_device="0", replica_port=0,
+        replica_socket=tmp_path / "replica.sock", queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state", output_dir=tmp_path,
+        execution_contract=PolicyExecutionContract(
+            benchmark="maniskill", action_representation="maniskill.native-controller-v1",
+        ),
+    )
+    spec = adapter.worker_process(context)
+    assert spec.command[1] == "-P"
+    assert str(kit_import_root()) in spec.env["PYTHONPATH"].split(":")
+    assert len(calls) == 1
+    assert "--download" in calls[0]
+    assert "--archive-dir" in calls[0] and str(tmp_path / "archives") in calls[0]
+    assert calls[0].count("--task-id") == 3
+
+    # Second worker reuses the prepared assets without re-invoking prepare-assets.py.
+    adapter.worker_process(context)
+    assert len(calls) == 1
+
+
+def test_maniskill_ensure_assets_raises_on_failure_and_does_not_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.policy import PolicyExecutionContract
+    from roboscope_kit.runtime.benchmark.adapters import WorkerContext
+    from roboscope_kit.runtime.benchmarks.maniskill import adapter as ms_adapter
+
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    python = runtime / "python"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    manifest = runtime / "benchmark-manifest.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    (runtime / "prepare-assets.py").write_text("# stub\n", encoding="utf-8")
+
+    attempts = 0
+
+    def failing_run(command, env, capture_output, text, check):
+        nonlocal attempts
+        attempts += 1
+        return SimpleNamespace(returncode=1, stdout="", stderr="network down")
+
+    monkeypatch.setattr(ms_adapter.subprocess, "run", failing_run)
+    adapter = ManiSkillBenchmarkAdapter(ManiSkillRuntimeConfig(
+        python=python, manifest_path=manifest, runtime_home=runtime / "home",
+        asset_dir=runtime / "assets", suite="mixed",
+        profiles=validate_profiles(_protocol(), "mixed"), envs_per_worker=2,
+    ))
+    context = WorkerContext(
+        worker_id=0, gpu_slot=0, replica_id=0, gpu_device="0", replica_port=0,
+        replica_socket=tmp_path / "replica.sock", queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state", output_dir=tmp_path,
+        execution_contract=PolicyExecutionContract(
+            benchmark="maniskill", action_representation="maniskill.native-controller-v1",
+        ),
+    )
+    with pytest.raises(RuntimeError, match="network down"):
+        adapter.worker_process(context)
+    # Failed attempt must not mark assets as prepared.
+    with pytest.raises(RuntimeError, match="network down"):
+        adapter.worker_process(context)
+    assert attempts == 2
+
+
+def test_maniskill_factory_prepare_runtime_and_self_test_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.benchmark_specs import BenchmarkName
+    from roboscope_kit.policy import PolicyExecutionContract
+    from roboscope_kit.runtime.benchmark.adapters import WorkerContext
+    from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
+    from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+    from roboscope_kit.runtime.benchmarks.maniskill import adapter as ms_adapter
+    from roboscope_kit.runtime.benchmarks.maniskill import factory as ms_factory
+
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    python = runtime / "python"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    manifest_path = runtime / "benchmark-manifest.json"
+    manifest_path.write_text("{}\n", encoding="utf-8")
+    (runtime / "prepare-assets.py").write_text("# stub\n", encoding="utf-8")
+    manifest = BenchmarkManifest(
+        path=manifest_path,
+        supported_benchmarks=(BenchmarkName.MANISKILL,),
+        protocol_versions={BenchmarkName.MANISKILL: "maniskill-v1"},
+        supported_suites={BenchmarkName.MANISKILL: ("mixed",)},
+        runtime={"python": "python", "home": "home", "asset_dir": "assets"},
+        defaults={},
+        benchmark_protocols={BenchmarkName.MANISKILL: _protocol()},
+    )
+    prepare_calls: list[list[str]] = []
+
+    def fake_prepare_run(command, env, **kwargs):
+        prepare_calls.append(command)
+        assert kwargs.get("stderr") is None
+        return SimpleNamespace(returncode=0, stdout="{}", stderr=None)
+
+    monkeypatch.setattr(ms_adapter.subprocess, "run", fake_prepare_run)
+    factory = ms_factory.ManiSkillBenchmarkFactory()
+    request = BenchmarkRunRequest(
+        benchmark=BenchmarkName.MANISKILL, suite="mixed", checkpoint_path=tmp_path,
+        output_dir=tmp_path / "out", episodes=None, quick_test=False,
+    )
+    factory.prepare_runtime(request, manifest, all_suite_profiles=True)
+    assert len(prepare_calls) == 1
+
+    # Adapters created after prepare_runtime skip prepare-assets.py in worker_process.
+    adapter = factory.create(request, manifest)
+    context = WorkerContext(
+        worker_id=0, gpu_slot=0, replica_id=0, gpu_device="0", replica_port=0,
+        replica_socket=tmp_path / "replica.sock", queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state", output_dir=tmp_path,
+        execution_contract=PolicyExecutionContract(
+            benchmark="maniskill", action_representation="maniskill.native-controller-v1",
+        ),
+    )
+    adapter.worker_process(context)
+    assert len(prepare_calls) == 1
+
+    # self_test passes -P and injects VK_ICD_FILENAMES.
+    seen: dict[str, object] = {}
+
+    def fake_self_test_run(command, capture_output, text, env, timeout, check):
+        seen["command"] = command
+        seen["env"] = env
+        out_path = Path(command[command.index("--self-test-output") + 1])
+        out_path.write_text('{"ok": true}\n', encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(ms_factory, "nvidia_vulkan_icd_env", lambda env: {"VK_ICD_FILENAMES": "/nv.json"})
+    monkeypatch.setattr(ms_factory.subprocess, "run", fake_self_test_run)
+    result = factory.self_test(manifest, tmp_path / "self-test")
+    assert result == {"ok": True}
+    assert seen["command"][1] == "-P"
+    assert seen["env"]["VK_ICD_FILENAMES"] == "/nv.json"
+
+
+def test_prepare_assets_atomic_staging_and_robot_uid(tmp_path: Path) -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    script_path = Path(__file__).resolve().parents[3] / "benchmarks" / "maniskill" / "prepare-assets.py"
+    spec = importlib.util.spec_from_file_location("prepare_assets_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Atomic staging handles both relative target_path and absolute target_path (like partnet).
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    rel_target = asset_dir / "robots" / "anymal_c"
+    abs_target = asset_dir / "data" / "partnet" / "model_1"
+
+    class FakeDownloader:
+        def download(self, source, non_interactive=True):
+            assert non_interactive is True
+            dest = Path(source.output_dir) / source.target_path
+            # Must write inside a staging directory, never directly to the final target.
+            assert ".prepare-stage-" in str(dest)
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "mesh.glb").write_bytes(b"ok")
+
+    src_rel = SimpleNamespace(output_dir=str(asset_dir), target_path="robots/anymal_c")
+    mod.download_atomically(FakeDownloader(), src_rel, asset_dir, rel_target)
+    assert (rel_target / "mesh.glb").read_bytes() == b"ok"
+
+    src_abs = SimpleNamespace(output_dir=str(asset_dir), target_path=str(abs_target))
+    mod.download_atomically(FakeDownloader(), src_abs, asset_dir, abs_target)
+    assert (abs_target / "mesh.glb").read_bytes() == b"ok"
+    assert not list(asset_dir.glob(".prepare-stage-*"))
+
+    # Failed download leaves target untouched and cleans up staging directory.
+    class CrashingDownloader:
+        def download(self, source, non_interactive=True):
+            dest = Path(source.output_dir) / source.target_path
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "partial.bin").write_bytes(b"half")
+            raise OSError("interrupted")
+
+    partial_target = asset_dir / "data" / "ycb"
+    with pytest.raises(OSError, match="interrupted"):
+        mod.download_atomically(
+            CrashingDownloader(),
+            SimpleNamespace(output_dir=str(asset_dir), target_path="data/ycb"),
+            asset_dir,
+            partial_target,
+        )
+    assert not partial_target.exists()
+    assert not list(asset_dir.glob(".prepare-stage-*"))
+
+
+def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import importlib.util
+    import sys
+    import types
+
+    script_path = Path(__file__).resolve().parents[3] / "benchmarks" / "maniskill" / "prepare-assets.py"
+    spec = importlib.util.spec_from_file_location("prepare_assets_main_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    manifest = tmp_path / "benchmark-manifest.json"
+    manifest.write_text(json.dumps({
+        "benchmark_protocols": {
+            "maniskill": {
+                "maniskill_source_commit": "abc",
+                "suites": {"s": ["anymal_reach"]},
+                "profiles": {
+                    "anymal_reach": {
+                        "task_id": "AnymalC-Reach-v1",
+                        "robot_uid": "anymal_c",
+                        "asset_download_ids": [],
+                    }
+                },
+            }
+        }
+    }), encoding="utf-8")
+
+    downloaded: list[str] = []
+
+    def fake_download(source, non_interactive=True):
+        downloaded.append(source.target_path)
+        dest = Path(source.output_dir) / source.target_path
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "robot.urdf").write_text("<robot/>", encoding="utf-8")
+
+    fake_source = SimpleNamespace(
+        url="https://example.invalid/anymal_c.zip",
+        checksum="0" * 64,
+        output_dir=str(asset_dir),
+        target_path="robots/anymal_c",
+        filename="anymal_c.zip",
+    )
+    ms_pkg = types.ModuleType("mani_skill")
+    ms_envs = types.ModuleType("mani_skill.envs")
+    ms_utils = types.ModuleType("mani_skill.utils")
+    ms_assets = types.ModuleType("mani_skill.utils.assets")
+    ms_assets.DATA_GROUPS = {"anymal_c": ["anymal_c_src"]}
+    ms_assets.DATA_SOURCES = {"anymal_c_src": fake_source}
+    ms_assets.expand_data_group_into_individual_data_source_ids = lambda uid: ["anymal_c_src"]
+    ms_dl = types.ModuleType("mani_skill.utils.download_asset")
+    ms_dl.download = fake_download
+    ms_reg = types.ModuleType("mani_skill.utils.registration")
+    ms_reg.REGISTERED_ENVS = {"AnymalC-Reach-v1": SimpleNamespace(asset_download_ids=[])}
+    ms_utils.assets = ms_assets
+    ms_utils.download_asset = ms_dl
+
+    for name, module in (
+        ("mani_skill", ms_pkg),
+        ("mani_skill.envs", ms_envs),
+        ("mani_skill.utils", ms_utils),
+        ("mani_skill.utils.assets", ms_assets),
+        ("mani_skill.utils.download_asset", ms_dl),
+        ("mani_skill.utils.registration", ms_reg),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    monkeypatch.setattr(sys, "argv", [
+        "prepare-assets.py",
+        "--benchmark-manifest", str(manifest),
+        "--asset-dir", str(asset_dir),
+        "--task-id", "AnymalC-Reach-v1",
+        "--download",
+    ])
+    mod.main()
+    first = json.loads(capsys.readouterr().out)
+    assert downloaded == ["robots/anymal_c"]
+    assert first["assets"][0]["uid"] == "anymal_c_src"
+    assert first["assets"][0]["present"] is True
+
+    # Lock-free fast path: when all assets are already present, asset_dir_lock is never entered.
+    def fail_lock(_path):
+        raise AssertionError("lock must not be acquired when all assets are present")
+
+    monkeypatch.setattr(mod, "asset_dir_lock", fail_lock)
+    mod.main()
+    second = json.loads(capsys.readouterr().out)
+    assert second["assets"][0]["present"] is True
+
+
+def test_maniskill_vulkan_icd_auto_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.policy import PolicyExecutionContract
+    from roboscope_kit.runtime.benchmark import vulkan
+    from roboscope_kit.runtime.benchmark.adapters import WorkerContext
+    from roboscope_kit.runtime.benchmarks.maniskill import adapter as ms_adapter
+
+    icd_dir = tmp_path / "icd.d"
+    icd_dir.mkdir()
+    nvidia = icd_dir / "nvidia_icd.json"
+    nvidia.write_text("{}\n", encoding="utf-8")
+    (icd_dir / "nvidia_icd_vksc.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(vulkan, "VULKAN_ICD_DIRS", (str(icd_dir),))
+    monkeypatch.delenv("VK_ICD_FILENAMES", raising=False)
+    monkeypatch.delenv("VK_DRIVER_FILES", raising=False)
+
+    assert vulkan.nvidia_vulkan_icd_env() == {"VK_ICD_FILENAMES": str(nvidia)}
+    assert vulkan.nvidia_vulkan_icd_env({"VK_ICD_FILENAMES": "/custom/icd.json"}) == {}
+    assert vulkan.nvidia_vulkan_icd_env({"VK_DRIVER_FILES": "/custom/icd.json"}) == {}
+
+    # When no nvidia_icd.json is present and require_nvidia=False, return empty without failing.
+    nvidia.unlink()
+    assert vulkan.nvidia_vulkan_icd_env() == {}
+    nvidia.write_text("{}\n", encoding="utf-8")
+
+    monkeypatch.setattr(ms_adapter, "nvidia_vulkan_icd_env", lambda: {"VK_ICD_FILENAMES": str(nvidia)})
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    adapter = ManiSkillBenchmarkAdapter(ManiSkillRuntimeConfig(
+        python=runtime / "python", manifest_path=runtime / "benchmark-manifest.json",
+        runtime_home=runtime / "home", asset_dir=runtime / "assets", suite="mixed",
+        profiles=validate_profiles(_protocol(), "mixed"), envs_per_worker=2,
+    ))
+    context = WorkerContext(
+        worker_id=0, gpu_slot=0, replica_id=0, gpu_device="0", replica_port=0,
+        replica_socket=tmp_path / "replica.sock", queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state", output_dir=tmp_path,
+        execution_contract=PolicyExecutionContract(
+            benchmark="maniskill", action_representation="maniskill.native-controller-v1",
+        ),
+    )
+    spec = adapter.worker_process(context)
+    assert spec.env["VK_ICD_FILENAMES"] == str(nvidia)

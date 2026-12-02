@@ -439,6 +439,9 @@ def _run_evaluation(
                 },
             }
     fixed = args.concurrency is not None
+    prepare_runtime = getattr(factory, "prepare_runtime", None)
+    if callable(prepare_runtime):
+        prepare_runtime(request, manifest, all_suite_profiles=not args.quick_test and not fixed)
     run_cache = _open_run_cache(args, benchmark, manifest, plan, checkpoint)
     cuda_mps: CudaMpsSession | None = None
     try:

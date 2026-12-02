@@ -1,8 +1,8 @@
 # robomimic runtime
 
-Build the pinned Linux runtime with `build-runtime.sh <install-dir>`. The builder verifies the source
-commits, package versions, patch hashes, and all 250 initial-state digests, then runs the Kit self-test
-when `KIT_PYTHON` identifies a Python with roboscope-kit installed. Models are configured through
+Build the pinned Linux runtime with `roboscope build robomimic`. The builder verifies the source
+commits, package versions, patch hashes, and all 250 initial-state digests, then runs the Kit self-test.
+Models are configured through
 [`examples/robomimic`](../../examples/robomimic/README.md).
 
 The model-cache patch is specific to the pinned robosuite/MuJoCo runtime and immutable assets. Workers

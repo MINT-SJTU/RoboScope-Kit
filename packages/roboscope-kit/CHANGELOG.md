@@ -4,41 +4,59 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
-- Decouple PyPI and GitHub Releases from merges to `main`: releases now publish from version tags (`vX.Y.Z` or pre-release `vX.Y.Z{a,b,rc}N`) after validating package metadata, `uv.lock`, and `CHANGELOG.md`, and attach the checked wheel, sdist, and `SHA256SUMS` to the GitHub Release.
-- Add Evo-DexBench (`evo_dexbench`, suites `single_hand` and `bimanual`): the standard
-  `evaluation_v1` protocol of the pinned source (`818ac28`, 30 tasks, 100 episodes per task over
-  five conditions), run as upstream waves of four CPU environments through the upstream evaluator
-  with a Kit Policy session. Supports `roboscope eval` `--tasks` and `--episodes` (multiples of 4)
-  via `BenchmarkFactory.selection()`.
-  Workers raise their open-file limit to the hard limit, since PartNet-heavy scenes exceed the common
-  1,024, default `MALLOC_ARENA_MAX=4` (honoring any explicit caller override) to eliminate glibc arena
-  build spikes, share a `build_lock_dir` across Workers under `worker-state/evodex-build-locks`,
-  default to two concurrent scene builds per Worker (`EVO_DEXBENCH_CONCURRENT_BUILDS`, configurable
-  up to 4 on high-RAM hosts), and skip Policy inference for already-finished wave slots
-  (`EVO_DEXBENCH_SKIP_DONE_INFERENCE=0` to disable).
+### Added
+
+- Add Evo-DexBench (`evo_dexbench`, suites `single_hand` and `bimanual`) with `roboscope build evo_dexbench`:
+  the standard `evaluation_v1` protocol of the pinned source (`03503ec`, including upstream PRs #3/#4/#5/#7;
+  30 tasks, 100 episodes per task over five conditions), run as upstream waves of four CPU environments
+  through the upstream evaluator with a Kit Policy session. Supports `roboscope eval` `--tasks` and
+  `--episodes` (multiples of 4) via `BenchmarkFactory.selection()`, automatically selects `nvidia_icd.json`
+  via `VK_ICD_FILENAMES` when other Vulkan ICDs are present, raises the open-file limit to the hard limit
+  for PartNet-heavy scenes, defaults `MALLOC_ARENA_MAX=4`, shares a `build_lock_dir` across Workers under
+  `worker-state/evodex-build-locks` (`EVO_DEXBENCH_CONCURRENT_BUILDS`, default `2`), and skips Policy
+  inference for already-finished wave slots (`EVO_DEXBENCH_SKIP_DONE_INFERENCE=0` to disable).
   Optional centralized rendering (`render_mode: central`, `EVO_DEXBENCH_RENDER_MODE=central`,
-  `render_services_per_gpu`, default `1`) moves SAPIEN Vulkan rendering into a shared per-GPU
-  service (`central_render.py` / `render_service.py`) via `forkserver` preload so CPU physics env
-  workers run with `0 MiB` GPU VRAM and ~65% lower RSS, deduplicating identical static scenes across
-  slots and Workers by `scene_digest` with 0-byte pixel parity across 8 tasks/conditions (kitchen,
-  studio rectangular aperture, dynamic desk lamp/ceiling switch, part material overrides, procedural
-  mesh, and bimanual 4-camera texture tasks). On an RTX 4090-48G running 16 episodes of `m04_v1`
-  with DP-T (CUDA graph), `render_mode: central` reduces peak VRAM 5.2× (22.0 GiB to 4.22 GiB at
-  K=1, 4.33 GiB at K=4), lifts throughput 2.08× at K=4/g=1 (101.3 s vs 261.1 s, 96.6 vs 46.4 step/s)
-  and 2.46× at K=4/g=2 under MPS (114.3 step/s, 6.53 GiB VRAM), and supports mixed-task K=4 runs
-  across multiple checkpoint groups (`act_batch` groups requests by checkpoint key).
-  The runtime builder pins the source, packages and asset bundle, takes PartNet-Mobility from
-  the user's own download or token, and ends with `roboscope_kit check evo_dexbench`. Shard results
-  merge per task and per condition, for any episode count. Native logs share one directory, so a wave
-  retried on any Worker keeps the failed attempt's log as `.failed-N.jsonl`.
+  `render_services_per_gpu`, default `1`) manages shared per-GPU upstream `dex_benchmark.evaluation.central_render`
+  services and passes `render_mode="central", render_service=...` to upstream `CPUParallelEnv`, keeping CPU
+  physics env children at `0 MiB` GPU VRAM and composing cleanly with `--cuda-mps` and multi-Worker scaling.
+  Shard results merge per task and per condition, for any episode count. Native logs share one directory, so
+  a wave retried on any Worker keeps the failed attempt's log as `.failed-N.jsonl`.
 - Add the DP-C / DP-T example (`examples/evo_dexbench_dp/`), which loads one upstream checkpoint per
-  task group through the upstream loader and replays the 100-step DDPM loop on CUDA as a bit-identical
-  CUDA graph (batch-4 median `435 -> 71 ms`, `6.2×`). Across all 29 runnable tasks of the 30-task
-  `evaluation_v1` matrix (100 episodes/task, 6,100 episodes total including 3 native repeat controls;
-  the 30th task `b03_v1` fails identically in both Kit and native on an upstream `physical` actor bug),
-  every Kit-vs-Native SR difference is within `1.95` standard errors (`max |z| = 1.95 < 2.0`; 29-task
-  mean SR `11.17%` vs `12.10%`, StageScore `0.2636` vs `0.2726`), while Kit completes the 27 paired
-  timed runs `1.12×` faster overall (`58.46 h` vs `65.37 h`, up to `1.46×` on single-hand tasks).
+  task group through the upstream loader, groups mixed-task `act_batch` requests by checkpoint key, and
+  replays the 100-step DDPM loop on CUDA as a bit-identical CUDA graph (batch-4 median `435 -> 71 ms`,
+  `6.2×`). Across all 29 runnable tasks of the 30-task `evaluation_v1` matrix (100 episodes/task, 6,100
+  episodes total including 3 native repeat controls; the 30th task `b03_v1` fails identically in both Kit
+  and native on an upstream `physical` actor bug), every Kit-vs-Native SR difference is within `1.95`
+  standard errors (`max |z| = 1.95 < 2.0`; 29-task mean SR `11.17%` vs `12.10%`, StageScore `0.2636` vs
+  `0.2726`).
+
+## 0.12.0rc1 - 2026-12-01
+
+### Added
+
+- `roboscope build` builds MetaWorld, robomimic and RoboCasa365 from the installed package. Their build scripts read what they need from `roboscope_kit` in `KIT_PYTHON` (default `python3`) instead of the repository, so they need a Python with `roboscope-kit` installed, and the robomimic and MetaWorld builds always end with the self-test.
+- `roboscope build robodojo` builds RoboDojo from the installed package. Its simulator is under the NVIDIA Omniverse License Agreement: the build asks on a terminal, or takes `--accept-licenses` or `OMNI_KIT_ACCEPT_EULA=YES`, and records the acceptance in `<install-dir>/accepted-licenses.json`, so `roboscope eval robodojo` needs no `OMNI_KIT_ACCEPT_EULA`.
+- `roboscope build` now covers the remaining three benchmarks — `simpler_env`, `maniskill`, and `rlbench` — so every benchmark in `roboscope-kit` builds directly from the installed package:
+  - `simpler_env`: automatically selects `nvidia_icd.json` via `VK_ICD_FILENAMES` for builds, `roboscope check`, Workers, and the RT-1/StarVLA native scripts when other Vulkan ICDs (such as `nvidia_icd_vksc.json` or Mesa) are present and the user has not set `VK_ICD_FILENAMES` or `VK_DRIVER_FILES`.
+  - `maniskill`: automatically prepares and atomically installs missing task assets via `<runtime>/prepare-assets.py --download` before Policy loading and timing, and automatically selects `nvidia_icd.json` via `VK_ICD_FILENAMES` when other Vulkan ICDs are present.
+  - `rlbench`: integrates CoppeliaSim Edu and RLBench license confirmation with `--accept-licenses`, interactive prompts, and `<install-dir>/accepted-licenses.json`; installs pinned `xorg-xvfb-server` and `mesalib` from conda-forge into `<install-dir>/tools` without root when host `Xvfb` is absent, and checks headless Xvfb/GLX rendering before downloading the 15 GB test split. Also respects `ROBOSCOPE_PYPI_INDEX_URL` in `benchmarks/rlbench/build-runtime.sh`.
+
+### Changed
+
+- The ManiSkill runtime venv no longer installs `roboscope-kit`; `roboscope eval` and `roboscope check` inject the running kit via `PYTHONPATH` (with `python -P` so the current directory cannot shadow runtime packages). Direct invocations of `<runtime>/env/bin/python -m roboscope_kit ...` are no longer supported: use `roboscope eval maniskill ... --policy "<runtime>/env/bin/python examples/maniskill/ppo_policy.py"`, and pass `PYTHONPATH=packages/roboscope-kit/src` when running the native comparison scripts in `examples/maniskill/`.
+- The robomimic, MetaWorld, RoboCasa365, ManiSkill, RLBench and SimplerEnv build scripts and the ManiSkill Octo examples no longer require uv 0.11.14. When uv cannot install the CPython they need, the build scripts and the Octo environment builder say how to update it.
+- Decouple PyPI and GitHub Releases from merges to `main`: releases now publish from version tags (`vX.Y.Z` or pre-release `vX.Y.Z{a,b,rc}N`) after validating package metadata, `uv.lock`, and `CHANGELOG.md`, and attach the checked wheel, sdist, and `SHA256SUMS` to the GitHub Release.
+- `roboscope build` writes a `*` `.gitignore` into the runtime install directory when none exists (skipping Git repository roots), so building a runtime inside a Git checkout leaves `git status` clean.
+- The RoboDojo build no longer needs Debian or Ubuntu, `dpkg`, or preinstalled `gcc`, `cmake`, or `ffmpeg`: it installs `cmake` and an `ffmpeg` with libx264 from conda-forge into `<install-dir>/tools` (and a conda-forge C compiler into `<install-dir>/build-tools` when the host lacks `gcc`). It stops before prompting or downloading when the host has glibc older than 2.35 (Ubuntu 22.04 or later, required by Isaac Sim 5.1 wheels). The RoboDojo Worker imports the running kit via `PYTHONPATH`, automatically bypasses selective HTTP proxies that block NVIDIA's Omniverse extension registry when direct HTTPS works, and reports a clear root cause when Isaac Sim 5.1 hits its `librtx.scenedb.plugin.so` crash on Blackwell GPUs with NVIDIA 595.x drivers.
+
+### Performance
+
+- Includes the `0.11.1b1` LIBERO-Pro performance defaults (`chunk_camera_rendering` lossless camera gating and `policy_encoding: "msgpack"` with automatic JSON fallback; see `0.11.1b1` below for details).
+
+### Fixed
+
+- `benchmarks/maniskill/prepare-assets.py` serializes concurrent downloads with `flock` on `<asset-dir>/.prepare-assets.lock` (using a lock-free fast path when all assets are already present), downloads into a staging directory before `os.replace` so interrupted or concurrent runs never leave partial assets marked as installed, and also resolves external robot asset groups declared only via `robot_uid` in custom manifests.
+- `roboscope_kit.runtime.benchmarks.maniskill.worker` flushes stdio and exits cleanly after `main()` returns to avoid NVIDIA `[vkrt] Analysis` background thread teardown segfaults in SAPIEN 3 on Linux.
 
 ## 0.11.1b1 - 2026-12-01
 
