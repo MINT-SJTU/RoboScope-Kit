@@ -30,6 +30,20 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   standard errors (`max |z| = 1.95 < 2.0`; 29-task mean SR `11.17%` vs `12.10%`, StageScore `0.2636` vs
   `0.2726`).
 
+## 0.12.0 - 2026-12-02
+
+Promotes `0.12.0rc1` to the stable `0.12.0` release (see `0.12.0rc1` below for full `roboscope build` coverage across all benchmarks, LIBERO-Pro performance defaults, and ManiSkill/RoboDojo improvements), and adds the RoboTwin `demo_randomized` v3 seed regeneration and long-run worker fixes:
+
+### Changed
+
+- Regenerate RoboTwin `demo_randomized` fixed evaluation seeds starting from upstream evaluation seed `100000` (`st_seed = 100000 * (1 + seed)` for `seed=0`, 0 / 5,000 overlap with official `aloha-agilex_randomized_500` training demonstrations) under frozen protocol `robotwin2-native-step-lim-v3` and archive `seed-cache-v3.tar.gz`, keeping all 50 `demo_clean` `.pkl` files byte-for-byte unchanged. `RoboTwinBenchmarkFactory` explicitly refuses existing runtimes still pointing to the retired v2 `demo_randomized` generation (`6def2325…`) and directs users to refresh in place with `roboscope build robotwin <install-dir>`.
+
+### Fixed
+
+- `benchmarks/robotwin/roboscope_robotwin_seed_scan.py` snapshots and restores cuRobo's post-warmup `HaltonGenerator` and `graph_planner` state before every seed and passes fresh copies of `Base_Task.get_cluttered_table` default bounds (`xlim`/`ylim`/`zlim`), keeping warm-process seed scanning identical to cold single-seed native expert checks.
+- `benchmarks/robotwin/prepare_seed_cache.py` defaults `--seed-start` to `100000`, advances its batch cursor monotonically without rescanning failed tail candidates, caps initial stagger to active workers, and rejects partial caches containing seeds below `--seed-start`.
+- `benchmarks/robotwin/roboscope_robotwin_launcher.py` calls `sapien.render.clear_cache()` after `namespace.clear()` and `gc.collect()` in `_release_task_scene()`, preventing per-episode Vulkan VRAM growth during long-lived `demo_randomized` worker sessions, and patches `Base_Task.get_cluttered_table` to pass fresh default `xlim`/`ylim`/`zlim` lists so `dump_bin_bigbin` and `put_bottles_dustbin` cannot drift the cluttered-table bounds across tasks in a shared worker process.
+
 ## 0.12.0rc1 - 2026-12-01
 
 ### Added

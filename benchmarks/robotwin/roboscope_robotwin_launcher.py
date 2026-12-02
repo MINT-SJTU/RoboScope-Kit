@@ -1301,20 +1301,60 @@ def install_acyclic_check_arm_function():
     Base_Task.check_arm_function = property(get_check_arm_function, set_check_arm_function)
 
 
+def install_cluttered_table_reset_patch():
+    """Prevent upstream ``Base_Task.get_cluttered_table`` mutable defaults from drifting.
+
+    Upstream ``Base_Task.get_cluttered_table`` declares mutable ``xlim=[-0.59, 0.59]`` and
+    ``ylim=[-0.34, 0.34]`` defaults and adds ``self.table_xy_bias`` to them in place. In a
+    long-lived eval-session worker that runs multiple tasks in one process, a few episodes of
+    ``dump_bin_bigbin`` or ``put_bottles_dustbin`` (``table_xy_bias=[0.3, 0.0]``) shift ``xlim``
+    off the table for every subsequent ``demo_randomized`` task on that worker, causing both
+    empty cluttered tables and spurious ``UnStableError`` setup failures. Passing fresh list
+    copies keeps every episode identical to a fresh process.
+    """
+
+    from envs._base_task import Base_Task
+
+    original_get_cluttered_table = Base_Task.get_cluttered_table
+
+    def get_cluttered_table_fresh_defaults(
+        self,
+        cluttered_numbers=10,
+        xlim=None,
+        ylim=None,
+        zlim=None,
+    ):
+        return original_get_cluttered_table(
+            self,
+            cluttered_numbers=cluttered_numbers,
+            xlim=[-0.59, 0.59] if xlim is None else list(xlim),
+            ylim=[-0.34, 0.34] if ylim is None else list(ylim),
+            zlim=[0.741] if zlim is None else list(zlim),
+        )
+
+    Base_Task.get_cluttered_table = get_cluttered_table_fresh_defaults
+
+
 def _release_task_scene(namespace: dict) -> None:
     """Free the finished task's SAPIEN scene before the next task builds its own.
 
     ``Base_Task.close_env`` leaves the last scene attached to the task object, so the
     scene lives as long as the task object. ``install_acyclic_check_arm_function``
     removes the one reference cycle RoboTwin's tasks create; dropping the evaluator's
-    globals and collecting here also frees any task object a future cycle would keep,
-    so every process stays at its single-scene footprint.
+    globals and collecting here frees the task object, and clearing SAPIEN's render
+    cache afterwards releases unreferenced randomized meshes/textures from VRAM so
+    long-lived workers stay at a bounded single-scene footprint.
     """
 
     import gc
 
     namespace.clear()
     gc.collect()
+    sapien_module = sys.modules.get("sapien")
+    render = getattr(sapien_module, "render", None)
+    clear_cache = getattr(render, "clear_cache", None)
+    if callable(clear_cache):
+        clear_cache()
 
 
 def run_single_task(script: Path, remaining: list[str]) -> None:
@@ -1443,6 +1483,9 @@ def main():
     # Without the bound-method cycle, finished click_bell/click_alarmclock tasks free their scene as soon as
     # the evaluator returns instead of when the cyclic garbage collector runs.
     install_acyclic_check_arm_function()
+    # Keep Base_Task.get_cluttered_table's default xlim/ylim fresh across episodes and tasks in
+    # long-lived eval-session workers (dump_bin_bigbin / put_bottles_dustbin mutate them in place).
+    install_cluttered_table_reset_patch()
     # The qf-hoisted loop and GripperOnlyPlanner are qpos-only optimizations.
     # EE evaluation keeps the official take_action and CuroboPlanner even when a
     # seed cache skips the unrelated expert play_once seed validation.

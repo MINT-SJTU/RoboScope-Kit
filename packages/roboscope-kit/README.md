@@ -507,13 +507,14 @@ The exact contracts are in the protocol documents:
   all eight tasks in `test` and `test_random` with joint14 actions, live TR and JR scoring, the
   validated GR00T comparison, and the headless rendering setup.
 - [RoboTwin fixed inputs](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robotwin/SEED_PROTOCOL.md):
-  the manifest freezes RoboTwin's 50 × 100 inputs per suite under `robotwin2-native-step-lim-v2`.
-  The clean entries are unchanged and the randomized pool is new,
-  so report randomized v1 and v2 scores separately.
+  the manifest freezes RoboTwin's 50 × 100 inputs per suite under `robotwin2-native-step-lim-v3`.
+  The `demo_clean` entries are unchanged from v2, and the `demo_randomized` pool starts from candidate seed `100000`
+  (matching upstream `eval_policy.py` with `seed=0` and 0/5,000 overlap with official training seeds),
+  retiring v2 `demo_randomized`. Report v3 `demo_randomized` scores separately from v2 and v1.
 
-After upgrading to 0.8.0b22 or later, build RoboTwin in a new, empty installation directory if the existing
-installation has a different runtime commit. The build script does not replace an existing mismatched
-checkout. Pass the new installation's manifest to the evaluation command.
+After upgrading to `robotwin2-native-step-lim-v3`, refresh an existing RoboTwin runtime in place with
+`roboscope build robotwin <install-dir>` (verified assets, conda environment, and cuRobo are reused); build into a
+new, empty directory if an older installation has a different runtime commit.
 
 Integration, autotune, and throughput measurements are in the
 [RoboScope Kit technical report](https://arxiv.org/abs/2611.03850).

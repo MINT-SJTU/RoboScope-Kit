@@ -31,7 +31,7 @@ body:
     id: suite
     attributes:
       label: Suite and protocol
-      description: The suite and, where it applies, the frozen protocol (for example RoboTwin `clean2random` under `robotwin2-native-step-lim-v2`).
+      description: The suite and, where it applies, the frozen protocol (for example RoboTwin `demo_randomized` under `robotwin2-native-step-lim-v3`).
     validations:
       required: true
   - type: textarea
