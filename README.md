@@ -30,7 +30,7 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 
 ## News
 
-- 🎉 **2026-12-02:** [`roboscope-kit` 0.12.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.12.0) is out: `pip install roboscope-kit`, then build any supported benchmark with `roboscope build`.
+- 🎉 **2026-12-02:** [v0.12.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.12.0) is released: `roboscope build` builds every benchmark.
 - 🤖 **2026-11-29:** [RoboInF](benchmarks/roboinf/README.md) (`test` and `test_random`) is supported.
 - 📄 **2026-11-24:** [Technical report v2](https://arxiv.org/abs/2611.03850v2) is out with new 4-GPU (**15.8×**) and 1-GPU (**13.2×**) RoboTwin Easy results.
 - 🤖 **2026-11-19:** [RoboCasa365](packages/roboscope-kit/docs/robocasa365-protocol.md) is supported.
