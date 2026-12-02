@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -718,3 +719,139 @@ def test_diagonal_replica_step_stops_when_no_smaller_k_fits(tmp_path: Path) -> N
     assert calls == [(4, 4), (8, 4)]
     assert (result["k"], result["g"]) == (8, 4)
     assert "trying" not in result["stop_reason"]
+
+
+class _ManagedWorkerStub:
+    def __init__(self, returncode: int | None, log_path: Path) -> None:
+        self.process = SimpleNamespace(returncode=returncode, poll=lambda: returncode)
+        self.log_path = log_path
+
+    def stop(self) -> None:
+        return None
+
+
+def _worker_context(
+    tmp_path: Path, worker_id: int, gpu_slot: int = 0, gpu_device: str = "0"
+) -> WorkerContext:
+    return WorkerContext(
+        worker_id=worker_id,
+        gpu_slot=gpu_slot,
+        gpu_device=gpu_device,
+        replica_id=0,
+        replica_port=16694,
+        replica_socket=tmp_path / "replica.sock",
+        queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state",
+        output_dir=tmp_path,
+        execution_contract=PolicyExecutionContract(
+            benchmark="behavior",
+            action_representation="behavior.r1pro-23d-v1",
+        ),
+    )
+
+
+def test_probe_allows_planned_recycle_retirement_when_no_pending_work_remains(tmp_path: Path) -> None:
+    runtime = ParallelBenchmarkRuntime.__new__(ParallelBenchmarkRuntime)
+    runtime.config = RuntimeConfig(
+        output_dir=tmp_path,
+        gpu_devices=("0",),
+        replicas=1,
+        concurrency=2,
+        probe_limits=ProbeLimits(timeout_s=10.0),
+    )
+    runtime.server_pool = _FakeServerPool()
+    runtime.state_dir = tmp_path / "state"
+    runtime.state_dir.mkdir()
+    pending_dir = tmp_path / "queue" / "pending"
+    pending_dir.mkdir(parents=True)
+    runtime.queue = SimpleNamespace(
+        pending_dir=pending_dir,
+        observable_results=lambda: [],
+        is_drained=lambda: False,
+        requeue_worker=lambda worker_id: 0,
+    )
+    runtime.initial_workers_per_gpu = {"0": 2}
+    runtime.retired_workers_per_gpu = Counter()
+    runtime.failure_events = []
+    runtime.recycle_events = []
+    runtime.worker_contexts = {
+        0: _worker_context(tmp_path, 0),
+        1: _worker_context(tmp_path, 1),
+    }
+    runtime.workers = {
+        0: _ManagedWorkerStub(0, tmp_path / "worker-0.log"),
+        1: _ManagedWorkerStub(None, tmp_path / "worker-1.log"),
+    }
+    (runtime.state_dir / "worker-000.json").write_text(
+        json.dumps({"state": "recycling", "completed_records": 1}),
+        encoding="utf-8",
+    )
+
+    events_path = tmp_path / "events.jsonl"
+    runtime._check_processes(events_path, total_records=6)
+
+    assert 0 not in runtime.workers
+    assert runtime.recycle_events[-1]["action"] == "retire"
+    assert runtime.retired_workers_per_gpu == Counter({"0": 1})
+    assert runtime._probe_health(total_records=6)["final_workers"] == 2
+    assert runtime._surviving_workers_per_gpu() == {"0": 2}
+
+    runtime.workers[1] = _ManagedWorkerStub(0, tmp_path / "worker-1.log")
+    (runtime.state_dir / "worker-001.json").write_text(
+        json.dumps({"state": "recycling", "completed_records": 1}),
+        encoding="utf-8",
+    )
+    runtime._check_processes(events_path, total_records=6)
+
+    assert runtime.workers == {}
+    assert runtime.retired_workers_per_gpu == Counter({"0": 2})
+    assert runtime._probe_health(total_records=6)["final_workers"] == 2
+    assert runtime._surviving_workers_per_gpu() == {"0": 2}
+
+
+def test_probe_still_rejects_worker_loss_after_another_worker_retired(tmp_path: Path) -> None:
+    runtime = ParallelBenchmarkRuntime.__new__(ParallelBenchmarkRuntime)
+    runtime.config = RuntimeConfig(
+        output_dir=tmp_path,
+        gpu_devices=("0",),
+        replicas=1,
+        concurrency=3,
+        probe_limits=ProbeLimits(timeout_s=10.0),
+    )
+    runtime.state_dir = tmp_path / "state"
+    runtime.state_dir.mkdir()
+    runtime.queue = _FakeQueue()
+    runtime.initial_workers_per_gpu = {"0": 3}
+    runtime.retired_workers_per_gpu = Counter({"0": 1})
+    runtime.failure_events = []
+    runtime.workers = {1: _ManagedWorkerStub(None, tmp_path / "worker-1.log")}
+
+    with pytest.raises(ProbeCapacityReached) as raised:
+        runtime._reject_probe_worker_loss(total_records=6, events_path=tmp_path / "events.jsonl")
+
+    assert raised.value.stop_reason == "worker_loss"
+    assert raised.value.health["initial_workers"] == 3
+    assert raised.value.health["final_workers"] == 2
+
+
+def test_surviving_workers_per_gpu_tracks_retired_workers_per_device(tmp_path: Path) -> None:
+    runtime = ParallelBenchmarkRuntime.__new__(ParallelBenchmarkRuntime)
+    runtime.config = RuntimeConfig(
+        output_dir=tmp_path,
+        gpu_devices=("0", "1"),
+        replicas=2,
+        concurrency=4,
+    )
+    runtime.state_dir = tmp_path / "state"
+    runtime.state_dir.mkdir()
+    runtime.queue = _FakeQueue()
+    runtime.initial_workers_per_gpu = {"0": 2, "1": 2}
+    runtime.retired_workers_per_gpu = Counter({"0": 1, "1": 2})
+    runtime.failure_events = []
+    runtime.worker_contexts = {
+        0: _worker_context(tmp_path, 0, gpu_slot=0, gpu_device="0"),
+    }
+    runtime.workers = {0: _ManagedWorkerStub(None, tmp_path / "worker-0.log")}
+
+    assert runtime._surviving_workers_per_gpu() == {"0": 2, "1": 2}
+    assert runtime._probe_health(total_records=12)["final_workers"] == 4

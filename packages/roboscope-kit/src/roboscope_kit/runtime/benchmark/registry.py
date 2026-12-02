@@ -71,6 +71,10 @@ def benchmark_factory(name: BenchmarkName) -> BenchmarkFactory:
         from roboscope_kit.runtime.benchmarks.toy import ToyBenchmarkFactory
 
         return ToyBenchmarkFactory()
+    if name is BenchmarkName.BEHAVIOR:
+        from roboscope_kit.runtime.benchmarks.behavior import BehaviorBenchmarkFactory
+
+        return BehaviorBenchmarkFactory()
     raise ValueError(f"unsupported benchmark: {name.value}")
 
 

@@ -106,6 +106,7 @@ UNCHANGED = {
     "maniskill": "9d66701aade089ece6c7e53321579ed5dd502e6d3e53e56ad1818b07a3038f99",
     "simpler_env": "5a68f5200fec32be39eee080a067c9f192b85d5f93af3909e7f188c1a1e404e0",
     "toy": "fc1be5da4bf1d62d2075082be24434a7febff78b3b3df19b31b4c4c0a8d87ff9",
+    "behavior": "f294fe0b813904360eca0783d70bc37a13a8590e1b17d1302215dad3f6aa9b7a",
 }
 
 

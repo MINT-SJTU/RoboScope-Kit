@@ -155,6 +155,7 @@ class ParallelBenchmarkRuntime:
         self.failure_events: list[dict[str, Any]] = []
         self.recycle_events: list[dict[str, Any]] = []
         self.initial_workers_per_gpu: dict[str, int] = {}
+        self.retired_workers_per_gpu: Counter[str] = Counter()
         # Seconds from evaluation start at which the controller first saw each work item completed.
         self.item_completion_s: dict[str, float] = {}
         self.evaluation_started_s = 0.0
@@ -293,6 +294,7 @@ class ParallelBenchmarkRuntime:
             with benchmark_phase(phase_timing_callback, "runtime_prepare_s"):
                 self._start_workers(min(self.config.concurrency, len(items)))
                 self.initial_workers_per_gpu = self._workers_per_gpu()
+                self.retired_workers_per_gpu = Counter()
                 self._wait_workers_ready(events_path, total_records, probe_deadline)
                 runtime_prepare_s = time.monotonic() - runtime_prepare_started
             append_event(events_path, {"type": "phase", "phase": "evaluation"})
@@ -306,7 +308,7 @@ class ParallelBenchmarkRuntime:
                     probe_deadline,
                 )
                 evaluation_s = time.monotonic() - self.evaluation_started_s
-            surviving_workers_per_gpu = self._workers_per_gpu()
+            surviving_workers_per_gpu = self._surviving_workers_per_gpu()
             self.queue.request_stop()
             self._wait_workers_exit()
         finally:
@@ -651,14 +653,19 @@ class ParallelBenchmarkRuntime:
     def _probe_health(self, total_records: int) -> dict[str, int]:
         observable_results = self.queue.observable_results()
         completed_records = sum(len(result.records) for result in observable_results)
+        retired_workers = sum(getattr(self, "retired_workers_per_gpu", {}).values())
         return {
             "requested_workers": self.config.concurrency,
             "initial_workers": sum(self.initial_workers_per_gpu.values()),
             # A Worker that exited for a planned recycle after the last exit scan is
-            # restarted by the next scan; it is not a lost Worker.
-            "final_workers": sum(
-                managed.process.poll() is None or self._is_planned_recycle(worker_id, managed)
-                for worker_id, managed in self.workers.items()
+            # restarted by the next scan, or retired once no pending work remains;
+            # neither is a lost Worker.
+            "final_workers": (
+                sum(
+                    managed.process.poll() is None or self._is_planned_recycle(worker_id, managed)
+                    for worker_id, managed in self.workers.items()
+                )
+                + retired_workers
             ),
             "worker_failures": len(self.failure_events),
             "oom_events": sum(
@@ -814,6 +821,7 @@ class ParallelBenchmarkRuntime:
                 self._start_worker(worker_id)
                 event["action"] = "restart"
             else:
+                self.retired_workers_per_gpu[context.gpu_device] += 1
                 event["action"] = "retire"
             event["active_workers_after"] = self._workers_on_gpu(context.gpu_slot)
             self.recycle_events.append(event)
@@ -883,6 +891,13 @@ class ParallelBenchmarkRuntime:
     def _workers_per_gpu(self) -> dict[str, int]:
         return {
             device: self._workers_on_gpu(gpu_slot) for gpu_slot, device in enumerate(self.config.gpu_devices)
+        }
+
+    def _surviving_workers_per_gpu(self) -> dict[str, int]:
+        retired = getattr(self, "retired_workers_per_gpu", {})
+        return {
+            device: self._workers_on_gpu(gpu_slot) + retired.get(device, 0)
+            for gpu_slot, device in enumerate(self.config.gpu_devices)
         }
 
     def _wait_workers_exit(self) -> None:

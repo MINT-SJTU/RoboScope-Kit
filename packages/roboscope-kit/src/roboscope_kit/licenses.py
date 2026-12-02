@@ -36,6 +36,20 @@ class License:
 
 
 BENCHMARK_LICENSES: dict[BenchmarkName, tuple[License, ...]] = {
+    BenchmarkName.BEHAVIOR: (
+        License(
+            id="nvidia-omniverse",
+            name="NVIDIA Omniverse License Agreement (Isaac Sim)",
+            url="https://docs.isaacsim.omniverse.nvidia.com/latest/common/"
+            "NVIDIA_Omniverse_License_Agreement.html",
+            accept_env="OMNI_KIT_ACCEPT_EULA",
+        ),
+        License(
+            id="behavior-data-bundle",
+            name="BEHAVIOR Data Bundle License Agreement (non-commercial academic use)",
+            url="https://behavior.stanford.edu/",
+        ),
+    ),
     BenchmarkName.RLBENCH: (
         License(
             id="coppeliasim-edu",

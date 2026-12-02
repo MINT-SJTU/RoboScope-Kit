@@ -4,6 +4,88 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- Add the `behavior` benchmark with the `challenge_2026` suite (protocol `behavior-challenge-2026-v1`): the
+  2026 BEHAVIOR Challenge public-test profile of BEHAVIOR-1K `v3.9.3-post1`, 100 activities in 7 scenes with
+  the R1Pro robot, not all of BEHAVIOR-1K. A formal run evaluates public test instances 301-310 of every
+  task once (1,000 episodes); `--quick-test` runs instance 301 of `turning_on_radio`. Each worker process
+  runs the pinned challenge evaluator (`BatchedEvaluator`, official `RGBDFullResWrapper`, `seed_everything(0)`)
+  for one instance and queries the Policy once per 30 Hz control step through a bridge policy: three RGB-D
+  cameras (head 720x720, wrists 480x480), the 61-dim proprioception, camera poses and the task ID, and 23
+  `float32` whole-body joint actions (`behavior.r1pro-joint-v1`). Episodes end on BDDL success, task
+  termination or 1.5x the mean human demonstration length, frozen per task. Records keep the evaluator's
+  own result; the aggregate reports the challenge's mean Q score and, separately, the success rate.
+- `roboscope build behavior --accept-licenses` (and `benchmarks/behavior/build-runtime.sh`) builds the runtime on CPython 3.11 from an exact
+  lock of `setup.sh --omnigibson --bddl --joylo --eval` (Isaac Sim 5.1, torch 2.7.0+cu128), installs the
+  pinned BEHAVIOR assets, robot assets and 2026 task instances with their SHA-256, and checks a rendered
+  instance load. Passing `--accept-licenses` accepts the Isaac Sim EULA and the BEHAVIOR Data Bundle licence and records the acceptance in `<install-dir>/accepted-licenses.json`.
+- Add `examples/gr00t/`: a Policy for the GR00T N1.7 BEHAVIOR multi-task checkpoint that forwards to its
+  native Python 3.10 server, the model environment build, a native runner and an episode comparison.
+- Add the `behavior` suite `challenge_2026_rgb224`: the same 2026 challenge profile observed through the
+  evaluator's default `DefaultWrapper`, three 224x224 RGB cameras without depth, which challenge
+  submissions may choose instead of `RGBDFullResWrapper`. The suite selects the wrapper, the SDK features
+  and their shapes; the worker rejects a camera image of another size, records carry their suite and
+  wrapper, and `--self-test` loads the quick-test instance once per suite.
+- Add `examples/behavior2026vla/`: a Policy for `IliaLarchenko/BEHAVIOR2026VLA`, the Robot Learning
+  Collective's π0.5 checkpoint for all 100 tasks, on `challenge_2026_rgb224`. It runs the solution's own
+  evaluation code in its Python 3.11 environment, in process; with the model environment build and a native
+  runner against the solution's server. The build holds LeRobot at the commit the solution's lock records
+  (OmniGibson asks for a branch that has moved on to Python 3.12) and checks every checkpoint file against
+  its Hugging Face digest. `examples/gr00t/compare_native.py` requires both runs to use the same wrapper.
+  The Policy compiles both of its model calls in `load`, so no episode starts with a compilation that can
+  outlast the worker's 30 s request timeout when several replicas compile at once.
+- Each BEHAVIOR worker gives Isaac Sim an RTX texture cache directory of its own and removes it when it exits;
+  the shared cache under OmniGibson's appdata kept the converted textures of every instance (up to 12 GB for
+  one instance) and filled the disk over a full run.
+- The BEHAVIOR worker records the time spent building observations, and the GR00T example logs per episode
+  its request packing, server round trips and the server's inference time.
+- Merging BEHAVIOR shard results recomputes each task's mean Q from the summed scores (it kept the first
+  shard's value) and adds the overall mean Q, mean success rate, metric and formal flag of an unsharded
+  run; an episode reported by two shards is rejected.
+- The GR00T and BEHAVIOR2026VLA examples replace an episode that never ended (its worker died) when the
+  next episode resets on the same replica, instead of failing the replica.
+
+
+### Performance
+
+- BEHAVIOR workers execute an action chunk from the Policy one action per control step and ask again
+  when it is used up, as the native client's `--replay-action-chunk-size` does; every step is still
+  simulated, rendered and scored. The BEHAVIOR2026VLA Policy returns the 13 actions of each model call
+  at once (the steps in between read no observation, so the actions do not change) and keeps the rollout
+  state of each open episode, so one replica serves several workers. Its per-episode timing reports
+  `actions_returned` (with the unexecuted rest of the last chunk) instead of `steps`.
+- A BEHAVIOR run keeps one RTX texture cache per scene under `<output-dir>/texture-cache` instead of one
+  per worker, evaluates every instance of one scene's tasks before the next scene, and removes a scene's
+  cache once no pending or running item and no running simulator needs it: a worker keeps its cache until
+  its process has exited, a file lock orders the decisions, only the first simulator of a scene fills the
+  cache (one starting meanwhile waits for it, then loads warm), a killed worker's cache goes at the next
+  eviction and the adapter removes the rest when the workers have stopped. A warm cache halves a scene
+  load and leaves the rendered images unchanged. With 4 workers and 2 replicas on one RTX 4090 the
+  evaluation runs about 1.6 times as many actions per second as with 2 workers and 2 replicas before.
+- BEHAVIOR autotune probes evaluate short same-scene tasks (`PROBE_TASKS`) with a 45-minute candidate
+  limit, a 3-hour total budget, and `worker_cpu_cores: 2`, and the benchmark runtime now tracks
+  workers that retire normally after a planned recycle when no pending work remains so probe health
+  checks and final worker tallies do not miscount them as lost.
+- Add lossless Isaac Sim 5.1 / OmniGibson runtime optimizations for BEHAVIOR (`isaac_opt`, on by default):
+  cap `SimulationApp` `limit_cpu_threads` (default 3) and PhysX worker threads (default 2), disable main-loop
+  wall-clock rate limiting and unused viewport updates, force `OMNIGIBSON_ENABLE_TILED_RENDERING=0` (tiled
+  rendering shifts per-env RGB by 14-42/255), short-circuit empty-contact assisted-grasping raycasts and
+  discarded non-query `get_obs` calls while keeping `sim.step(render=True)` every step, add conservative AABB
+  ray prefiltering and GPU `uint8` diff masks to Warp `Adjacency` / `TensorizedState` updates, support opt-in
+  same-process sequential instance reuse (`instances_per_worker`) and non-tiled multi-env execution
+  (`envs_per_worker`), stage PhysX contact/joint reads in pinned CPU memory to reduce per-step CUDA stream
+  synchronizations (`wp.synchronize_stream` 7.92 -> 1.40 calls/step, bit-exact across 125 state/contact/pose
+  checks), interleave heavy and light scenes in a two-scene rolling frontier with staggered waiter launch to
+  eliminate cold-cache lock serialization and VRAM pileup, default formal multi-episode runs to
+  `instances_per_worker: 5` (keeping autotune probes at `1`), shrink the hidden default app window to
+  `64x64` with a trimmed headless `.kit` experience (309 -> 165 extensions), enable immediate Vulkan/RTX
+  transient resource GC with `mdlMaterialWarmup=false` and a 256 MiB geometry upload cap, attach
+  Replicator `rgb` annotators on CUDA (`LdrColorSDbuffPtr`) to remove per-step `OgnSdPostRenderVarToHost`
+  readbacks while keeping the exact CPU `torch.uint8` obs contract (bit-exact across 71 physics/state
+  checks including `301 -> 302` switch; fits `K=5, G=1` in 43.9 GiB on a 48 GB RTX 4090), and clean
+  `og.tempdir` on worker exit.
+
 ## 0.12.0rc1 - 2026-12-01
 
 ### Added
