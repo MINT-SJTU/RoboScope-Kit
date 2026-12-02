@@ -210,6 +210,19 @@ what a pull request needs. Performance pull requests need a same-machine A/B mea
   <img src="https://contrib.rocks/image?repo=MINT-SJTU/RoboScope-Kit" alt="RoboScope Kit contributors" />
 </a>
 
+## Related projects
+
+Other open-source systems that evaluate robot policies in simulation:
+
+- [vla-eval](https://github.com/allenai/vla-evaluation-harness) evaluates vision-language-action models
+  across simulation benchmarks with batch-parallel evaluation.
+- [RLinf](https://github.com/RLinf/RLinf), an infrastructure for reinforcement learning of embodied models,
+  runs parallel environment evaluation.
+- [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) separates policy inference from environment
+  execution behind common observation and action schemas.
+
+[Results](docs/results.md) compares RoboScope Kit with vla-eval and RLinf.
+
 ## Citation
 
 If you find RoboScope Kit helpful in your research, please consider citing our work:
