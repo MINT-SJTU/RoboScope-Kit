@@ -210,6 +210,48 @@ what a pull request needs. Performance pull requests need a same-machine A/B mea
   <img src="https://contrib.rocks/image?repo=MINT-SJTU/RoboScope-Kit" alt="RoboScope Kit contributors" />
 </a>
 
+## Acknowledgments
+
+RoboScope Kit builds on many open-source projects. We thank the authors of:
+
+- **Benchmarks** whose evaluators Kit wraps:
+  [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO),
+  [LIBERO-Plus](https://github.com/sylvestf/LIBERO-plus),
+  [LIBERO-Pro](https://github.com/Zxy-MLlab/LIBERO-PRO),
+  [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin),
+  [RoboDojo](https://github.com/RoboDojo-Benchmark/RoboDojo),
+  [RoboInF](https://github.com/SJTU-DeepVisionLab/RoboInF),
+  [RoboCasa](https://github.com/robocasa/robocasa),
+  [CALVIN](https://github.com/mees/calvin),
+  [MetaWorld](https://github.com/Farama-Foundation/Metaworld),
+  [RLBench](https://github.com/stepjam/RLBench),
+  [robomimic](https://github.com/ARISE-Initiative/robomimic),
+  [SimplerEnv](https://github.com/simpler-env/SimplerEnv), and
+  [ManiSkill](https://github.com/mani-skill/ManiSkill).
+- **Simulators and motion planners** these benchmarks run on:
+  [MuJoCo](https://github.com/google-deepmind/mujoco),
+  [robosuite](https://github.com/ARISE-Initiative/robosuite),
+  [SAPIEN](https://github.com/haosulab/SAPIEN),
+  [Isaac Sim](https://github.com/isaac-sim/IsaacSim),
+  [Isaac Lab](https://github.com/isaac-sim/IsaacLab),
+  [PyBullet](https://github.com/bulletphysics/bullet3),
+  [CoppeliaSim](https://www.coppeliarobotics.com/),
+  [PyRep](https://github.com/stepjam/PyRep), and
+  [cuRobo](https://github.com/NVlabs/curobo).
+- **Models** the example Policies serve: [StarVLA](https://github.com/starVLA/starVLA), whose checkpoints
+  produce the headline speedups, [OpenVLA](https://github.com/openvla/openvla),
+  [X-VLA](https://github.com/2toINF/X-VLA), [PerAct](https://github.com/peract/peract),
+  [Diffusion Policy](https://github.com/robocasa-benchmark/diffusion_policy),
+  [Isaac GR00T](https://github.com/NVIDIA/Isaac-GR00T),
+  [RT-1-X](https://github.com/google-deepmind/open_x_embodiment), [Octo](https://github.com/octo-models/octo),
+  and [NEWT](https://github.com/nicklashansen/newt).
+- **Related evaluation systems:** [vla-eval](https://github.com/allenai/vla-evaluation-harness) evaluates
+  vision-language-action models across simulation benchmarks with batch-parallel evaluation;
+  [RLinf](https://github.com/RLinf/RLinf), an infrastructure for reinforcement learning of embodied models, runs
+  parallel environment evaluation; and [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) separates policy
+  inference from environment execution behind common observation and action schemas. Our
+  [results](docs/results.md) compare RoboScope Kit with vla-eval and RLinf.
+
 ## Citation
 
 If you find RoboScope Kit helpful in your research, please consider citing our work:
