@@ -221,8 +221,6 @@ Other open-source systems that evaluate robot policies in simulation:
 - [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) separates policy inference from environment
   execution behind common observation and action schemas.
 
-[Results](docs/results.md) compares RoboScope Kit with vla-eval and RLinf.
-
 ## Citation
 
 If you find RoboScope Kit helpful in your research, please consider citing our work:
