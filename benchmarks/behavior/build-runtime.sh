@@ -15,7 +15,7 @@ set -Eeuo pipefail
 #     pip-freeze.txt            what env/ actually contains
 #     check.json                the data check and one rendered instance load (check.py)
 #
-# Usage: build-runtime.sh --accept-licenses <install-dir>
+# Usage: build-runtime.sh [--accept-licenses] <install-dir>
 # Then:  roboscope eval behavior challenge_2026 \
 #          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
 #
@@ -45,7 +45,7 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 usage() {
-  echo "usage: $0 --accept-licenses <install-dir>" >&2
+  echo "usage: $0 [--accept-licenses] <install-dir>" >&2
   exit 2
 }
 ACCEPT_LICENSES=0
@@ -67,28 +67,15 @@ if [[ "$(uname -s):$(uname -m)" != "Linux:x86_64" ]]; then
   echo "BEHAVIOR runtime builds require Linux x86_64" >&2
   exit 3
 fi
-if [[ "${ACCEPT_LICENSES}" != 1 ]]; then
-  echo "The BEHAVIOR runtime uses NVIDIA Isaac Sim and the BEHAVIOR Data Bundle, which have their own licences:" >&2
-  echo "  https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html" >&2
-  echo "  https://behavior.stanford.edu/ (BEHAVIOR Data Bundle License Agreement, printed by OmniGibson)" >&2
-  echo "Read them, then rerun with --accept-licenses; passing it means that you accept both." >&2
-  exit 3
-fi
 
 MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 LOCK="${SCRIPT_DIR}/runtime-requirements.txt"
-KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
-KIT_SOURCE="$("${KIT_PYTHON}" -c 'import pathlib, roboscope_kit; print(pathlib.Path(roboscope_kit.__file__).resolve().parents[1])' 2>/dev/null || true)"
 for input in "${MANIFEST}" "${LOCK}"; do
   [[ -f "${input}" ]] || {
     echo "BEHAVIOR build input is missing: ${input}" >&2
     exit 3
   }
 done
-[[ -d "${KIT_SOURCE}/roboscope_kit" ]] || {
-  echo "roboscope-kit source is missing: ${KIT_SOURCE}" >&2
-  exit 3
-}
 for executable in git curl sha256sum; do
   command -v "${executable}" >/dev/null 2>&1 || {
     echo "Missing required executable: ${executable}" >&2
@@ -100,6 +87,27 @@ command -v uv >/dev/null 2>&1 || {
   exit 3
 }
 UV_BIN="$(command -v uv)"
+KIT_PYTHON="$(command -v "${KIT_PYTHON:-python3}" || printf '%s' "${KIT_PYTHON:-python3}")"
+KIT_SOURCE="$("${KIT_PYTHON}" -c 'from roboscope_kit.runtime.benchmark.kit_path import kit_import_root; print(kit_import_root())' 2>/dev/null || true)"
+[[ -n "${KIT_SOURCE}" && -d "${KIT_SOURCE}/roboscope_kit/runtime/benchmarks/behavior" ]] || {
+  echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it or set KIT_PYTHON" >&2
+  exit 3
+}
+if ! "${KIT_PYTHON}" -c 'import roboscope_kit.licenses' >/dev/null 2>&1; then
+  echo "KIT_PYTHON=${KIT_PYTHON} has an older roboscope-kit without roboscope_kit.licenses; upgrade roboscope-kit" >&2
+  exit 3
+fi
+# The isaacsim 5.1 wheels are manylinux_2_35: older systems fail only when pip reaches them.
+libc="$("${KIT_PYTHON}" -c 'import os; print(os.confstr("CS_GNU_LIBC_VERSION") or "")' 2>/dev/null || true)"
+if [[ ! "${libc}" =~ ^glibc\ ([0-9]+)\.([0-9]+) ]]   || (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 35) )); then
+  echo "BEHAVIOR needs glibc 2.35 or newer for Isaac Sim 5.1 (Ubuntu 22.04 or later); this system has ${libc:-no glibc}" >&2
+  exit 3
+fi
+license_args=()
+if [[ "${ACCEPT_LICENSES}" == 1 ]]; then
+  license_args=(--accept-licenses)
+fi
+"${KIT_PYTHON}" -m roboscope_kit.licenses behavior "$1" "${license_args[@]}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 install -d -m 0755 "$1"

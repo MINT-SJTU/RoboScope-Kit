@@ -1600,3 +1600,91 @@ def test_build_scripts_check_their_own_benchmark():
 def test_options_are_not_abbreviated(home, capsys, argv):
     assert cli.main(argv) == cli.EXIT_USAGE
     assert "error: " in capsys.readouterr().err
+
+
+BEHAVIOR_DATA_URL = "https://behavior.stanford.edu/"
+
+
+def test_build_behavior_licenses_and_rebuild_memory(home, monkeypatch):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.os, "confstr", lambda name: "glibc 2.35")
+    monkeypatch.delenv("OMNI_KIT_ACCEPT_EULA", raising=False)
+    target = home / "beh"
+    calls = []
+
+    def run(command, env, check):
+        assert Path(command[1]).parts[-2:] == ("behavior", "build-runtime.sh")
+        calls.append((command[2:], env.get("OMNI_KIT_ACCEPT_EULA")))
+        assert licenses.main(["behavior", command[-1], *command[2:-1]]) == 0
+        return SimpleNamespace(returncode=0)
+
+    stdin = io.StringIO("")
+    stdin.isatty = lambda: False
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError) as refused:
+        cli.command_build(_parse("build", "behavior", str(target)), run=run)
+    message = str(refused.value)
+    assert OMNIVERSE_URL in message and BEHAVIOR_DATA_URL in message
+    assert not calls and not target.exists()
+
+    assert (
+        cli.command_build(_parse("build", "behavior", "--accept-licenses", str(target)), run=run)
+        == cli.EXIT_OK
+    )
+    assert calls[0] == (["--accept-licenses", str(target)], "YES")
+    records = {
+        item["id"]: item["url"]
+        for item in json.loads((target / "accepted-licenses.json").read_text(encoding="utf-8"))["licenses"]
+    }
+    assert records == {"nvidia-omniverse": OMNIVERSE_URL, "behavior-data-bundle": BEHAVIOR_DATA_URL}
+    # A rebuild reads accepted-licenses.json without needing a terminal or --accept-licenses.
+    assert cli.command_build(_parse("build", "behavior", str(target)), run=run) == cli.EXIT_OK
+    assert len(calls) == 2
+
+
+def test_build_behavior_refuses_old_glibc_before_license_prompt(home, monkeypatch, capsys):
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**12))
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(cli.os, "confstr", lambda name: "glibc 2.31")
+    stdin = io.StringIO("y\n")
+    stdin.isatty = lambda: True
+    monkeypatch.setattr(cli.sys, "stdin", stdin)
+    with pytest.raises(cli.UsageError, match="glibc 2.35 or newer"):
+        cli.command_build(_parse("build", "behavior", str(home / "beh")), run=lambda *a, **kw: pytest.fail())
+    assert "Accept these terms?" not in capsys.readouterr().err
+    assert not (home / "beh").exists()
+
+
+def test_behavior_build_script_license_preflight(tmp_path):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("needs bash")
+    host = tmp_path / "host"
+    host.mkdir()
+    for tool in ("dirname", "install", "grep", "cat", "rm", "mkdir", "chmod", "basename", "printf"):
+        found = shutil.which(tool)
+        if found is not None:
+            (host / tool).symlink_to(found)
+    for stub_name, body in (
+        ("uname", 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac'),
+        ("git", "exit 0"),
+        ("curl", "exit 0"),
+        ("sha256sum", "exit 0"),
+        ("uv", "exit 0"),
+    ):
+        stub = host / stub_name
+        stub.write_text(f"#!{bash}\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    target = tmp_path / "beh"
+    env = {"PATH": str(host), "HOME": str(tmp_path), "KIT_PYTHON": sys.executable}
+    src = Path(__file__).resolve().parents[1] / "src"
+    if src.is_dir():
+        env["PYTHONPATH"] = str(src)
+    refused = subprocess.run(
+        [bash, str(cli.build_script(BenchmarkName.BEHAVIOR)), str(target)],
+        env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+    )
+    assert refused.returncode == 3, refused.stderr
+    assert OMNIVERSE_URL in refused.stderr and BEHAVIOR_DATA_URL in refused.stderr
+    assert not target.exists()

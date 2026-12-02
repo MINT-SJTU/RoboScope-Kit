@@ -149,10 +149,12 @@ it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE
 and `roboscope check` find it. `roboscope build` covers every benchmark in this package.
 
 RoboDojo (under the
-[NVIDIA Omniverse License Agreement](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html))
-and RLBench (under the
+[NVIDIA Omniverse License Agreement](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html)),
+RLBench (under the
 [CoppeliaSim Edu](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm) and
-[RLBench](https://github.com/stepjam/RLBench/blob/master/LICENSE) non-commercial licenses)
+[RLBench](https://github.com/stepjam/RLBench/blob/master/LICENSE) non-commercial licenses),
+and BEHAVIOR (under the NVIDIA Omniverse License Agreement and the
+[BEHAVIOR Data Bundle](https://behavior.stanford.edu/) non-commercial license)
 show their terms and ask before downloading anything; `roboscope build <benchmark> --accept-licenses`
 (or `OMNI_KIT_ACCEPT_EULA=YES` for RoboDojo) accepts them without asking, as a script needs. The runtime
 directory remembers the answer in `accepted-licenses.json`, so later builds and evaluations need neither.
@@ -206,7 +208,6 @@ seeds, initial states and instructions, and refuses more than the full evaluatio
 | --- | --- |
 | CALVIN | the first `N` sequences |
 | SimplerEnv | at most `N` episodes of every variant |
-| BEHAVIOR (candidate) | SDK-native adapter and a worker that runs the pinned BEHAVIOR Challenge evaluator for one instance per process | Isaac Sim 5.1, BEHAVIOR-1K v3.9.3-post1 (OmniGibson, BDDL), and the pinned 2026 challenge assets and task instances |
 | ManiSkill, RoboCasa365 | `N` is a multiple of 10 and of 5 |
 | LIBERO-Plus | 1 only, the full evaluation |
 | All others | `N` episodes of every selected task |
@@ -468,6 +469,7 @@ dependencies of the PyPI package; the benchmark manifest points the runtime at t
 | RLBench | SDK-native adapter and persistent CoppeliaSim worker on a private Xvfb display, with a fixed Python hash seed for paired evaluation | CoppeliaSim 4.1, pinned PyRep and the PerAct RLBench fork, and PerAct's released test split |
 | robomimic | SDK-native adapter and persistent robomimic rollout worker | Pinned robomimic/robosuite/MuJoCo environment and the frozen per-task initial-state digests |
 | SimplerEnv | SDK-native adapter and persistent SAPIEN/ManiSkill2_real2sim worker, one fresh environment per episode as upstream | Pinned SimplerEnv and ManiSkill2_real2sim (with their scene and overlay assets), SAPIEN 2.2.2, and the frozen matrix of the official RT-1 scripts |
+| BEHAVIOR (candidate) | SDK-native adapter and a worker that runs the pinned BEHAVIOR Challenge evaluator for one instance per process | Isaac Sim 5.1, BEHAVIOR-1K v3.9.3-post1 (OmniGibson, BDDL), and the pinned 2026 challenge assets and task instances |
 
 Each adapter converts the simulator's native observations to the canonical feature names and sends the
 Policy's actions back to the simulator in the benchmark's native action format. The suites and runtime paths

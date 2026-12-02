@@ -16,10 +16,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   `float32` whole-body joint actions (`behavior.r1pro-joint-v1`). Episodes end on BDDL success, task
   termination or 1.5x the mean human demonstration length, frozen per task. Records keep the evaluator's
   own result; the aggregate reports the challenge's mean Q score and, separately, the success rate.
-- `benchmarks/behavior/build-runtime.sh --accept-licenses` builds the runtime on CPython 3.11 from an exact
+- `roboscope build behavior --accept-licenses` (and `benchmarks/behavior/build-runtime.sh`) builds the runtime on CPython 3.11 from an exact
   lock of `setup.sh --omnigibson --bddl --joylo --eval` (Isaac Sim 5.1, torch 2.7.0+cu128), installs the
   pinned BEHAVIOR assets, robot assets and 2026 task instances with their SHA-256, and checks a rendered
-  instance load. Passing `--accept-licenses` accepts the Isaac Sim EULA and the BEHAVIOR Data Bundle licence.
+  instance load. Passing `--accept-licenses` accepts the Isaac Sim EULA and the BEHAVIOR Data Bundle licence and records the acceptance in `<install-dir>/accepted-licenses.json`.
 - Add `examples/gr00t/`: a Policy for the GR00T N1.7 BEHAVIOR multi-task checkpoint that forwards to its
   native Python 3.10 server, the model environment build, a native runner and an episode comparison.
 - Add the `behavior` suite `challenge_2026_rgb224`: the same 2026 challenge profile observed through the
