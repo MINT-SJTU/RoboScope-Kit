@@ -25,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from clean_exit import exit_after_success
 from ppo_model import checkpoint_records, load_model_bundle
 from upstream_ppo import (
     CONFIGURATION_SOURCE,
@@ -235,7 +236,10 @@ def main() -> None:
 
     # Select asset/PhysX locations before the first import of ManiSkill/SAPIEN.
     from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
-    from roboscope_kit.runtime.benchmarks.maniskill.profile import physx_library_sha256, validate_profiles
+    from roboscope_kit.runtime.benchmarks.maniskill.profile import (
+        physx_library_sha256,
+        validate_profiles,
+    )
 
     manifest = load_benchmark_manifest(args.benchmark_manifest)
     protocol = manifest.benchmark_protocols["maniskill"]
@@ -246,6 +250,9 @@ def main() -> None:
         raise RuntimeError("Install-local PhysX GPU library differs from the pinned build")
     os.environ["HOME"] = str(runtime_home)
     os.environ["MS_ASSET_DIR"] = str(manifest.runtime_path("asset_dir"))
+    from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
+
+    os.environ.update(nvidia_vulkan_icd_env())
     if protocol["maniskill_source_commit"] != SOURCE_REVISION:
         raise ValueError("This independent PPO reference requires its pinned upstream revision")
     profiles = validate_profiles(protocol, args.suite)
@@ -538,4 +545,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    exit_after_success(main)

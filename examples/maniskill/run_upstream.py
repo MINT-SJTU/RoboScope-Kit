@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from ppo_model import checkpoint_records
+from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 from upstream_ppo import SOURCE_REVISION, resolve_official_profile
 
 PPO_SOURCE_GIT_BLOB = "3eae2120f84445a0938efe7be41db79d2a821dac"
@@ -61,7 +62,7 @@ def main() -> int:
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=False)
     command = [
-        str(python), "-u", str(entrypoint),
+        str(python), "-u", str(Path(__file__).with_name("clean_exit.py")), str(entrypoint),
         "--evaluate", "--checkpoint", str(checkpoint),
         "--env-id", args.task_id, "--control-mode", controller,
         "--num-eval-envs", str(args.num_eval_envs), "--num-eval-steps", str(horizon),
@@ -76,6 +77,7 @@ def main() -> int:
         "OPENBLAS_NUM_THREADS": "1", "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
         "MS_ASSET_DIR": str(runtime / "assets"),
     })
+    environment.update(nvidia_vulkan_icd_env(environment))
     (output / "command.json").write_text(json.dumps(command, indent=2) + "\n")
     print(f"Running unmodified upstream PPO evaluator; log: {output / 'upstream.log'}", flush=True)
     started = time.perf_counter()
