@@ -173,8 +173,9 @@ before every run. Without `--runtime`, the runtime `roboscope build` registered 
 scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
 `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
-under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`. The command ends with
-one summary line (successes, evaluation time, output directory), or one JSON line with `--json`; it exits
+under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`; `./roboscope-runs` gets
+a `*` `.gitignore` when it has none, so runs inside a Git checkout stay untracked. The command ends with one
+summary line (successes, evaluation time, output directory), or one JSON line with `--json`; it exits
 0 on success, 1 when the run fails or the runtime refuses it, 2 when the command refuses its arguments, and
 128 plus the signal number after SIGTERM or SIGHUP. Use a new or empty directory for each evaluation or check.
 A directory containing only `errors.jsonl` can be retried; new errors are appended to preserve earlier
