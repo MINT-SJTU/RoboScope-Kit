@@ -4,6 +4,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+## 0.12.1 - 2026-12-03
+
 ### Fixed
 
 - `roboscope eval`, `roboscope check` and `roboscope merge` write a `*` `.gitignore` into the default `./roboscope-runs` directory when none exists, so results written inside a Git checkout stay untracked. An explicit `--output-dir` is left as given.
