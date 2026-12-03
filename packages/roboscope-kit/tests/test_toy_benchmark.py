@@ -323,6 +323,28 @@ def test_an_error_in_act_is_named_in_the_summary(isolated, capsys) -> None:
     assert "Traceback (most recent call last)" in json.loads(records[-1])["traceback"]
 
 
+def test_default_run_directory_keeps_a_git_checkout_clean(isolated, monkeypatch) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    checkout = isolated / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    monkeypatch.chdir(checkout)
+    evaluate = ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--episodes", "1"]
+    assert cli.main(evaluate) == cli.EXIT_OK
+    assert cli.main(["check", "toy"]) == cli.EXIT_OK
+    runs = checkout / cli.RUNS_DIR_NAME
+    assert (runs / ".gitignore").read_text(encoding="utf-8") == cli.RUNS_GITIGNORE_TEXT
+    (evaluation,) = runs.glob("toy-reach-*")
+    (check,) = runs.glob("toy-self-test-*")
+    assert (evaluation / "result.json").is_file() and (check / "self-test.json").is_file()
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=checkout, check=True,
+        capture_output=True, text=True,
+    ).stdout
+    assert status == ""
+
+
 def test_check_passes(isolated) -> None:
     assert cli.main(["check", "toy", "--output-dir", str(isolated / "check")]) == cli.EXIT_OK
     report = json.loads((isolated / "check" / "self-test.json").read_text(encoding="utf-8"))

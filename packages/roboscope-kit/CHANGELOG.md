@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Fixed
+
+- `roboscope eval`, `roboscope check` and `roboscope merge` write a `*` `.gitignore` into the default `./roboscope-runs` directory when none exists, so results written inside a Git checkout stay untracked. An explicit `--output-dir` is left as given.
+
 ## 0.12.0 - 2026-12-02
 
 Promotes `0.12.0rc1` to the stable `0.12.0` release (see `0.12.0rc1` below for full `roboscope build` coverage across all benchmarks, LIBERO-Pro performance defaults, and ManiSkill/RoboDojo improvements), and adds the RoboTwin `demo_randomized` v3 seed regeneration and long-run worker fixes:

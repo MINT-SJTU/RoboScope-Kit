@@ -1457,6 +1457,34 @@ def test_merge_finds_the_runtime_and_defaults_the_output(home):
     assert invocation.argv.count("--shard-dir") == 2
 
 
+def test_default_run_directory_gets_a_gitignore_and_an_explicit_one_does_not(home, monkeypatch):
+    from roboscope_kit.runtime.benchmark import shard_merge
+
+    runtime = _runtime(home / "sim")
+    monkeypatch.setattr(cli, "run_runtime", lambda invocation: cli.EXIT_OK)
+    monkeypatch.setattr(shard_merge, "main", lambda argv: 0)
+    runs = Path.cwd() / cli.RUNS_DIR_NAME
+
+    # --output-dir is the user's choice: nothing is written beside it and no ./roboscope-runs appears.
+    explicit = home / "report"
+    assert cli.command_check(_parse("check", "libero", str(runtime), "--output-dir", str(explicit))) == 0
+    merge = ["merge", "libero", "libero_10", "--shard-dir", "s0", "--runtime", str(runtime)]
+    assert cli.command_merge(_parse(*merge, "--output-dir", str(home / "merged"))) == 0
+    assert not runs.exists() and not explicit.exists()
+
+    for argv in (["check", "libero", str(runtime)], merge):
+        if runs.exists():
+            shutil.rmtree(runs)
+        command = cli.command_check if argv[0] == "check" else cli.command_merge
+        assert command(_parse(*argv)) == cli.EXIT_OK
+        assert (runs / ".gitignore").read_text(encoding="utf-8") == cli.RUNS_GITIGNORE_TEXT
+
+    # A .gitignore the user wrote is kept.
+    (runs / ".gitignore").write_text("custom\n", encoding="utf-8")
+    assert cli.command_check(_parse("check", "libero", str(runtime))) == cli.EXIT_OK
+    assert (runs / ".gitignore").read_text(encoding="utf-8") == "custom\n"
+
+
 def test_merge_refuses_an_unknown_suite(home, capsys):
     assert cli.main(["merge", "robotwin", "demo_nope", "--shard-dir", "s0"]) == cli.EXIT_USAGE
     assert "robotwin has no suite 'demo_nope'" in capsys.readouterr().err
