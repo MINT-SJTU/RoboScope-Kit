@@ -5,14 +5,15 @@
 </p>
 
 <p align="center">
-  <a href="https://mint-sjtu.github.io/"><img alt="MINT Lab@SJTU" src="https://img.shields.io/badge/MINT%20Lab%40SJTU-1565c0"/></a>
-  <a href="https://mint-sjtu.github.io/RoboScope-Kit/"><img alt="Project page" src="https://img.shields.io/badge/Project-Page-2ea44f"/></a>
-  <a href="https://arxiv.org/abs/2611.03850"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2611.03850-b31b1b.svg"/></a>
-  <a href="https://pypi.org/project/roboscope-kit/"><img alt="PyPI" src="https://img.shields.io/pypi/v/roboscope-kit"/></a>
+  <a href="https://arxiv.org/abs/2611.03850"><img alt="arXiv 2611.03850" src="https://img.shields.io/badge/arXiv-2611.03850-b31b1b?style=flat-square&amp;logo=arxiv&amp;logoColor=white&amp;labelColor=24292f"/></a>
+  <a href="https://pypi.org/project/roboscope-kit/"><img alt="PyPI" src="https://img.shields.io/pypi/v/roboscope-kit?style=flat-square&amp;logo=pypi&amp;logoColor=white&amp;label=PyPI&amp;labelColor=24292f&amp;color=0969da"/></a>
+  <a href="https://pypi.org/project/roboscope-kit/"><img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?style=flat-square&amp;logo=python&amp;logoColor=white&amp;labelColor=24292f"/></a>
+  <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/github/license/MINT-SJTU/RoboScope-Kit?style=flat-square&amp;label=License&amp;labelColor=24292f&amp;color=57606a"/></a>
+  <a href="https://github.com/MINT-SJTU/RoboScope-Kit/actions/workflows/sdk-compatibility.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/MINT-SJTU/RoboScope-Kit/sdk-compatibility.yml?branch=main&amp;style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=CI&amp;labelColor=24292f"/></a>
 </p>
 
 <p align="center">
-  <a href="https://arxiv.org/abs/2611.03850">Paper</a> ·
+  <a href="https://mint-sjtu.github.io/">MINT Lab@SJTU</a> ·
   <a href="https://mint-sjtu.github.io/RoboScope-Kit/">Project page</a> ·
   <a href="packages/roboscope-kit/README.md">Package guide</a> ·
   <a href="https://github.com/MINT-SJTU/RoboScope-Kit/releases">Releases</a> ·
