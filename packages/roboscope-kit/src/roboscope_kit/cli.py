@@ -53,6 +53,9 @@ EXIT_FAILED = 1
 EXIT_USAGE = 2
 MANIFEST_NAME = "benchmark-manifest.json"
 RUNTIME_GITIGNORE_TEXT = "# Created by roboscope build.\n*\n"
+# Where eval, check and merge write their results when --output-dir is not given.
+RUNS_DIR_NAME = "roboscope-runs"
+RUNS_GITIGNORE_TEXT = "# Created by roboscope.\n*\n"
 REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 
 # Benchmarks whose build script reads only the shipped ``benchmarks/`` tree, so the copy in the wheel can run
@@ -598,7 +601,7 @@ def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPla
         label = f"{label}-quick" if label else "quick"
     root = (
         _absolute(args.output_dir) if args.output_dir is not None
-        else default_output_dir(benchmark, label, now or datetime.now(), Path.cwd() / "roboscope-runs")
+        else default_output_dir(benchmark, label, now or datetime.now(), Path.cwd() / RUNS_DIR_NAME)
     )
     runs = {}
     for suite in suites:
@@ -734,6 +737,7 @@ def command_eval(args: argparse.Namespace) -> int:
     plan = plan_evals(args)
     if any(manifest_defaults(run.manifest).get("requires_gpu", True) for run in plan.runs.values()):
         require_nvidia_driver()
+    prepare_default_runs_dir(args, "eval")
     if len(plan.runs) > 1:
         return run_suites(args, plan)
     ((suite, invocation),) = plan.runs.items()
@@ -871,7 +875,7 @@ def plan_merge(args: argparse.Namespace, now: datetime | None = None) -> Invocat
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
-            benchmark, f"{args.suite}-merged", now or datetime.now(), Path.cwd() / "roboscope-runs",
+            benchmark, f"{args.suite}-merged", now or datetime.now(), Path.cwd() / RUNS_DIR_NAME,
         )
     )
     argv = ["--benchmark", benchmark.value, "--suite", args.suite]
@@ -890,6 +894,7 @@ def command_merge(args: argparse.Namespace) -> int:
     from roboscope_kit.runtime.benchmark import shard_merge
 
     invocation = plan_merge(args)
+    prepare_default_runs_dir(args, "merge")
     exit_code = EXIT_OK if shard_merge.main(invocation.argv) == 0 else EXIT_FAILED
     if exit_code == EXIT_OK:
         result = invocation.output_dir / "result.json"
@@ -906,7 +911,7 @@ def plan_check(args: argparse.Namespace, now: datetime | None = None) -> Invocat
     manifest = resolve_manifest(benchmark, args.runtime)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
-        else default_output_dir(benchmark, "self-test", now or datetime.now(), Path.cwd() / "roboscope-runs")
+        else default_output_dir(benchmark, "self-test", now or datetime.now(), Path.cwd() / RUNS_DIR_NAME)
     )
     argv = [
         "--benchmark", benchmark.value, "--self-test",
@@ -917,6 +922,7 @@ def plan_check(args: argparse.Namespace, now: datetime | None = None) -> Invocat
 
 def command_check(args: argparse.Namespace) -> int:
     invocation = plan_check(args)
+    prepare_default_runs_dir(args, "check")
     # The runtime is often found through the registry, so say which one was checked.
     runtime = invocation.manifest.parent
     exit_code = run_runtime(invocation)
@@ -980,21 +986,34 @@ def check_disk(benchmark: BenchmarkName, install_dir: Path, required_gb: int) ->
         )
 
 
-def ensure_runtime_gitignore(install_dir: Path) -> None:
-    """Write a ``*`` ``.gitignore`` in ``install_dir`` so builds inside a Git tree stay untracked.
+def ensure_gitignore(directory: Path, text: str, command: str) -> None:
+    """Write a ``*`` ``.gitignore`` in ``directory`` so what it holds inside a Git tree stays untracked.
 
     Existing ``.gitignore`` files and Git repository roots (directories holding ``.git``) are untouched.
     """
 
-    if not install_dir.is_dir() or (install_dir / ".git").exists():
+    if not directory.is_dir() or (directory / ".git").exists():
         return
-    gitignore = install_dir / ".gitignore"
+    gitignore = directory / ".gitignore"
     if gitignore.exists() or gitignore.is_symlink():
         return
     try:
-        gitignore.write_text(RUNTIME_GITIGNORE_TEXT, encoding="utf-8")
+        gitignore.write_text(text, encoding="utf-8")
     except OSError as exc:
-        print(f"{PROG} build: could not write {gitignore}: {exc}", file=sys.stderr)
+        print(f"{PROG} {command}: could not write {gitignore}: {exc}", file=sys.stderr)
+
+
+def prepare_default_runs_dir(args: argparse.Namespace, command: str) -> None:
+    """Create ``./roboscope-runs`` with a ``*`` ``.gitignore`` when the command writes its results there."""
+
+    if args.output_dir is not None:
+        return
+    runs = Path.cwd() / RUNS_DIR_NAME
+    try:
+        runs.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return  # The runtime names the output directory it cannot create.
+    ensure_gitignore(runs, RUNS_GITIGNORE_TEXT, command)
 
 
 def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
@@ -1018,7 +1037,7 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
         source, install_dir, dirs_exist_ok=True,
         ignore=lambda directory, names: kept & set(names) if Path(directory) == source else (),
     )
-    ensure_runtime_gitignore(install_dir)
+    ensure_gitignore(install_dir, RUNTIME_GITIGNORE_TEXT, "build")
     registry = register_runtime(benchmark, install_dir)
     print(f"{PROG} build {benchmark.value}: built {install_dir}; registered in {registry}")
     for policy in sorted(install_dir.glob("*_policy.py")):
@@ -1107,7 +1126,7 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     try:
         result = run(["bash", str(script), *options, str(install_dir)], env=env, check=False)
     finally:
-        ensure_runtime_gitignore(install_dir)
+        ensure_gitignore(install_dir, RUNTIME_GITIGNORE_TEXT, "build")
     if result.returncode != 0:
         print(
             f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}. Run the same "
