@@ -219,6 +219,24 @@ evaluation's episodes.
 tasks and episodes per task. It describes the requested workload, before sharding. The summary marks a run
 reduced by `--tasks` or `--episodes` as partial, or, for a shard of it, names the shard and that workload. `--quick-test --tasks A,B` tests the first of them.
 
+To rerun failed episodes from an earlier evaluation, pass its run directory or `result.json` and choose a new
+output directory:
+
+```bash
+roboscope eval toy reach --policy ./reach_policy.py --rerun-failed ./previous-run \
+  --output-dir ./failed-rerun
+```
+
+The source run must retain its `manifest.json` and `queue/completed` records; a directory containing several
+suite runs is accepted when exactly one matches the requested benchmark and suite. The rerun selects the exact
+failed record IDs and leaves the source untouched. A WorkItem containing both failed and other episodes is
+rejected before Policy load because it cannot be rerun at episode granularity. If there are no failures, the
+command reports that fact and does not start the Policy. Reruns are marked `partial: true`, `formal: false` in
+`result.json`, default to `K=1, g=1` unless both concurrency flags are given, and do not use the run cache.
+`--rerun-failed` cannot be combined with `--tasks`, `--episodes`, `--quick-test`, sharding, profiling, or an
+autotune strategy. Benchmarks whose episode state depends on earlier episodes still report an inexactness
+warning.
+
 The CLI reserves the directory with an exclusively created `.run.lock` and removes it on normal exit,
 handled failure, or interruption. Ctrl-C, SIGTERM and SIGHUP (unless already ignored, as under `nohup`)
 stop the Workers, Policy Servers and CUDA MPS daemon before the CLI exits; SIGTERM and SIGHUP exit with

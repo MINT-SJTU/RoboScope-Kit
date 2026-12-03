@@ -50,10 +50,11 @@ from .nsys import require_nsys
 from .orchestrator import ParallelBenchmarkRuntime, RuntimeConfig, append_event
 from .output import reserve_output_directory
 from .policy_process import PolicyProcessAdapter
-from .queue import atomic_json
+from .queue import WorkQueue, atomic_json
 from .registry import benchmark_factory
 from .resources import cpu_quota, host_memory_limit
 from .run_cache import CACHE_MODES, RunCache, checkpoint_identity, gpu_models, task_seconds_from_queues
+from .rerun import RerunAdapter, load_failed_items
 from .selection import Selection, parse_tasks
 from .sharding import DEFAULT_EPISODES_PER_SHARD, shard_build
 from .timing import BenchmarkTimingRecorder, PhaseTimingCallback, benchmark_phase
@@ -86,6 +87,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--tasks",
         metavar="TASK[,TASK...]",
         help="evaluate only these tasks of the suite; LIBERO benchmarks take task ids",
+    )
+    parser.add_argument(
+        "--rerun-failed", type=Path, metavar="RUN_DIR|RESULT_JSON",
+        help="rerun failed episodes from a completed run",
     )
     parser.add_argument(
         "--quick-test",
@@ -239,11 +244,12 @@ def _main(argv: list[str] | None) -> int:
             plan = _preflight_evaluation(args, benchmark, manifest, factory)
     except Exception as exc:
         # Log only if this directory is safe to reuse; never touch another run's artifacts.
-        try:
-            with reserve_output_directory(args.output_dir):
-                _record_error(args.output_dir, exc)
-        except OSError:
-            pass
+        if args.rerun_failed is None:
+            try:
+                with reserve_output_directory(args.output_dir):
+                    _record_error(args.output_dir, exc)
+            except OSError:
+                pass
         return _cli_error(exc)
 
     with ExitStack() as stack:
@@ -306,6 +312,11 @@ def _preflight_evaluation(
     policy, benchmark_spec, evaluation_config, selection = _check_evaluation(
         args, benchmark, manifest, factory
     )
+    if selection.rerun is not None:
+        if not selection.rerun.item_ids:
+            return EvaluationPlan(policy, benchmark_spec, evaluation_config, (), {}, selection)
+        if args.concurrency is None:
+            args.concurrency, args.replicas = 1, 1
     gpu_devices = detect_gpu_devices()
     if not gpu_devices:
         if manifest.defaults.get("requires_gpu", True):
@@ -344,6 +355,18 @@ def _check_evaluation(
         raise ValueError("--policy-config is required for benchmark evaluation")
     if args.episodes is not None and args.episodes < 1:
         raise ValueError("--episodes must be positive")
+    if getattr(args, "rerun_failed", None) is not None:
+        incompatible = [
+            name for name, enabled in (
+                ("--tasks", args.tasks is not None), ("--episodes", args.episodes is not None),
+                ("--quick-test", args.quick_test), ("--shard-index", args.shard_index is not None),
+                ("--shard-count", args.shard_count is not None),
+                ("--autotune-strategy", args.autotune_strategy is not None), ("--profile", args.profile),
+                ("--run-cache refresh", args.run_cache == "refresh"),
+            ) if enabled
+        ]
+        if incompatible:
+            raise ValueError("--rerun-failed cannot be combined with " + ", ".join(incompatible))
     if args.quick_test and args.shard_index is not None:
         raise ValueError("--quick-test cannot be combined with sharding")
     if benchmark is BenchmarkName.RLBENCH and args.shard_index is not None:
@@ -379,7 +402,19 @@ def _check_evaluation(
     evaluation_config = _resolve_evaluation_config(benchmark, policy)
     benchmark_spec = _build_benchmark_spec(benchmark, args.suite, evaluation_config)
     request = _run_request(args, benchmark, args.checkpoint_source)
-    return policy, benchmark_spec, evaluation_config, factory.selection(request, manifest)
+    selection = factory.selection(request, manifest)
+    if getattr(args, "rerun_failed", None) is not None:
+        adapter = factory.create(request, manifest)
+        try:
+            rerun = load_failed_items(
+                args.rerun_failed, benchmark, args.suite, tuple(adapter.work_items()), args.output_dir,
+            )
+        finally:
+            close = getattr(adapter, "close", None)
+            if callable(close):
+                close()
+        selection = replace(selection, rerun=rerun)
+    return policy, benchmark_spec, evaluation_config, selection
 
 
 def _run_request(
@@ -416,6 +451,20 @@ def _run_evaluation(
     plan: EvaluationPlan,
     phase_timing_callback: PhaseTimingCallback,
 ) -> int:
+    if plan.selection.rerun is not None and not plan.selection.rerun.item_ids:
+        atomic_json(args.output_dir / "result.json", {
+            "sdk_version": 1,
+            "benchmark": {"benchmark": benchmark.value, "suite": args.suite},
+            "result": {
+                "state": "complete", "episodes": 0, "successes": 0, "failures": 0,
+                "total_steps": 0, "total_episodes": 0, "completed_items": 0,
+                "success_rate": None,
+            },
+            "official_result": {"formal": False},
+            "selection": plan.selection.describe(),
+        })
+        print("No failed episodes to rerun.", file=sys.stderr)
+        return 0
     with benchmark_phase(phase_timing_callback, "checkpoint_prepare_s"):
         checkpoint = _validate_checkpoint(args.checkpoint_source)
     evaluation_config_path = None
@@ -474,6 +523,7 @@ def _run_evaluation(
                 profile=args.profile,
                 task_seconds_for=run_cache.task_seconds_for,
                 eval_mode=args.eval_mode,
+                rerun_item_ids=(plan.selection.rerun.item_ids if plan.selection.rerun else None),
             )
         else:
             output, selected = _autotuned_run(
@@ -506,6 +556,14 @@ def _run_evaluation(
                 selection=selected if selected.get("mode") == "dynamic-probe" else None,
                 task_seconds=task_seconds_from_queues([args.output_dir / "queue"]),
             )
+    if plan.selection.rerun is not None:
+        actual_ids = {
+            record.record_id
+            for item in WorkQueue(args.output_dir / "queue").completed_results()
+            for record in item.records
+        }
+        if actual_ids != set(plan.selection.rerun.record_ids):
+            raise RuntimeError("rerun records differ from the selected source episodes")
     output["selection"] = plan.selection.describe()
     output["autotune"] = selected
     output["run_cache"] = run_cache.describe()
@@ -525,6 +583,8 @@ def _open_run_cache(
 ) -> RunCache:
     """The run cache entry of this host, workload, checkpoint and Policy."""
 
+    if plan.selection.rerun is not None:
+        return RunCache("off", {})
     mode = "off" if args.quick_test or args.profile else args.run_cache
     fields: dict[str, Any] = {}
     if mode != "off":
@@ -833,10 +893,13 @@ def run_candidate(
     task_seconds: dict[str, float] | None = None,
     task_seconds_for: Callable[[dict[str, Any]], Mapping[str, float]] | None = None,
     eval_mode: str = DEFAULT_EVAL_MODE,
+    rerun_item_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     adapter = (
         factory.create_probe(request, manifest, concurrency) if probe else factory.create(request, manifest)
     )
+    if rerun_item_ids is not None:
+        adapter = RerunAdapter(adapter, rerun_item_ids)
     inference = _build_inference(policy, request, manifest, benchmark_spec, eval_mode=eval_mode)
     return ParallelBenchmarkRuntime(
         config=RuntimeConfig(

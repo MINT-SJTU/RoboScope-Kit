@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .factories import BenchmarkRunRequest
+from .rerun import RerunSelection
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class Selection:
     counts: Mapping[str, int]
     full: Mapping[str, int]
     inexact: str | None = None
+    rerun: RerunSelection | None = None
 
     @property
     def tasks(self) -> tuple[str, ...]:
@@ -37,11 +39,20 @@ class Selection:
 
     @property
     def partial(self) -> bool:
-        return dict(self.counts) != dict(self.full)
+        return self.rerun is not None or dict(self.counts) != dict(self.full)
 
     def describe(self) -> dict[str, Any]:
         """The ``selection`` object of ``result.json``: the requested workload, before any sharding."""
 
+        if self.rerun is not None:
+            return {
+                "partial": True, "formal": False,
+                "episodes": len(self.rerun.record_ids),
+                "full_episodes": sum(self.full.values()),
+                "record_ids": list(self.rerun.record_ids),
+                "work_items": list(self.rerun.item_ids),
+                "source_run": str(self.rerun.source_result.parent),
+            }
         description: dict[str, Any] = {
             "partial": self.partial,
             "episodes": sum(self.counts.values()),

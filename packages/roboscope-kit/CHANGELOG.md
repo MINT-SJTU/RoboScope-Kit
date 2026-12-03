@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- `roboscope eval --rerun-failed` selects failed episodes from a completed run, validates exact WorkItem coverage before Policy load, and records the partial rerun and its source in `result.json`.
+
 ### Changed
 
 - The XPolicyLab example's `compare_native.py` describes every option in `--help`.

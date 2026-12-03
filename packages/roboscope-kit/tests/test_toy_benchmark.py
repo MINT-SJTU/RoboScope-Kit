@@ -303,6 +303,40 @@ def test_a_policy_that_stands_still_fails_every_episode(isolated) -> None:
     assert output["official_result"]["formal"] is False
 
 
+def test_rerun_failed_episodes_keeps_source_and_record_ids(isolated) -> None:
+    policy = isolated / "zero_policy.py"
+    policy.write_text(ZERO_POLICY, encoding="utf-8")
+    source_dir = isolated / "source"
+    source = _evaluate(policy, source_dir, "--episodes", "2", "--run-cache", "off")
+    original_result = (source_dir / "result.json").read_bytes()
+    assert source["result"]["successes"] == 0
+
+    nested_output = source_dir / "nested"
+    assert cli.main([
+        "eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY),
+        "--rerun-failed", str(source_dir), "--output-dir", str(nested_output),
+    ]) == cli.EXIT_FAILED
+    assert not nested_output.exists()
+
+    rerun_dir = isolated / "rerun"
+    rerun = _evaluate(EXAMPLE_POLICY, rerun_dir, "--rerun-failed", str(source_dir / "result.json"))
+    assert rerun["result"]["episodes"] == rerun["result"]["successes"] == 2 * len(TASKS)
+    assert set(rerun["record_success"]) == set(source["record_success"])
+    assert rerun["selection"]["record_ids"] == list(source["record_success"])
+    assert rerun["selection"]["partial"] is True
+    assert rerun["selection"]["formal"] is False
+    assert rerun["selection"]["source_run"] == str(source_dir)
+    assert rerun["official_result"]["formal"] is False
+    assert rerun["run_cache"]["mode"] == "off"
+    assert (source_dir / "result.json").read_bytes() == original_result
+
+    zero_dir = isolated / "zero"
+    zero = _evaluate(EXAMPLE_POLICY, zero_dir, "--rerun-failed", str(rerun_dir))
+    assert zero["result"]["episodes"] == 0
+    assert zero["selection"]["record_ids"] == []
+    assert not (zero_dir / "queue").exists()
+
+
 def test_an_error_in_act_is_named_in_the_summary(isolated, capsys) -> None:
     policy = isolated / "broken_policy.py"
     source = EXAMPLE_POLICY.read_text(encoding="utf-8")
