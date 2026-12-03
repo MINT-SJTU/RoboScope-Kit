@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
@@ -18,6 +20,29 @@ from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
 from .metrics import overall_task_results
 from .profile import PROTOCOL_ID, fixed_size_cameras
+
+
+def _run_prepare_with_progress(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    tail = ""
+    with subprocess.Popen(
+        command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, errors="replace",
+    ) as process:
+        assert process.stdout is not None and process.stderr is not None
+
+        def relay_stderr() -> None:
+            nonlocal tail
+            for line in process.stderr:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+                tail = (tail + line)[-2000:]
+
+        relay = threading.Thread(target=relay_stderr)
+        relay.start()
+        stdout = process.stdout.read()
+        returncode = process.wait()
+        relay.join()
+    return subprocess.CompletedProcess(command, returncode, stdout, tail)
 
 
 @dataclass(frozen=True)
@@ -84,9 +109,7 @@ def ensure_maniskill_assets(
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     if stream_progress:
-        result = subprocess.run(
-            command, env=env, stdout=subprocess.PIPE, stderr=None, text=True, check=False,
-        )
+        result = _run_prepare_with_progress(command, env)
     else:
         result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     if result.returncode != 0:

@@ -118,9 +118,16 @@ def asset_dir_lock(asset_dir: Path):
     """Serialize concurrent downloads into ``asset_dir`` via an advisory file lock."""
     asset_dir.mkdir(parents=True, exist_ok=True)
     lock_path = asset_dir / ".prepare-assets.lock"
-    with lock_path.open("a+", encoding="utf-8") as handle:
+    try:
+        handle = lock_path.open("a+", encoding="utf-8")
+    except PermissionError:
+        handle = lock_path.open("r", encoding="utf-8")
+    with handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
+            for stage in asset_dir.glob(".prepare-stage-*"):
+                if stage.is_dir() and not stage.is_symlink():
+                    shutil.rmtree(stage)
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -313,6 +320,7 @@ def main() -> None:
                 record["present"] = asset_present(target)
                 if not record["present"]:
                     raise RuntimeError(f"Asset download did not populate {target}")
+                record["downloaded"] = True
             if args.download and record["present"]:
                 record.update(tree_digest(target))
             record["availability"] = "installed" if record["present"] else "not_installed"
@@ -332,6 +340,23 @@ def main() -> None:
         "elapsed_s": time.perf_counter() - started,
         "note": "Bundled assets are pinned by the source archive; external sources retain upstream terms.",
     }
+    if args.download and args.output is None and any(row.get("downloaded") for row in records):
+        provenance_dir = args.asset_dir / ".asset-provenance"
+        provenance_dir.mkdir(parents=True, exist_ok=True)
+        provenance_path = provenance_dir / f"{time.time_ns()}-{os.getpid()}.json"
+        result["provenance_path"] = str(provenance_path)
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=provenance_dir, prefix=".tmp-", delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                json.dump(result, temporary, indent=2)
+                temporary.write("\n")
+            os.replace(temporary_path, provenance_path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
     payload = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

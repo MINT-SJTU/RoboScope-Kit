@@ -151,6 +151,48 @@ def test_missing_manifest_is_a_usage_error(home, capsys):
     assert "benchmark manifest not found" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("quick_test", "concurrency", "all_profiles"),
+    [(False, None, True), (True, None, False), (False, 2, False)],
+)
+def test_runtime_cli_prepares_assets_before_running(
+    tmp_path, monkeypatch, quick_test, concurrency, all_profiles,
+):
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.touch()
+    request = object()
+    monkeypatch.setattr(runtime_cli, "_run_request", lambda *args: request)
+    calls = []
+
+    class StopAfterPreparation(Exception):
+        pass
+
+    class Factory:
+        def prepare_runtime(self, received, manifest, *, all_suite_profiles):
+            calls.append((received, manifest, all_suite_profiles))
+            raise StopAfterPreparation
+
+    args = SimpleNamespace(
+        checkpoint_source=checkpoint, output_dir=tmp_path / "out",
+        quick_test=quick_test, concurrency=concurrency,
+    )
+    manifest = object()
+    plan = SimpleNamespace(
+        evaluation_config=None, policy=None, benchmark_spec=None,
+        gpu_devices=(), shard_kwargs={},
+    )
+    with pytest.raises(StopAfterPreparation):
+        runtime_cli._run_evaluation(args, BenchmarkName.TOY, manifest, Factory(), plan, None)
+    assert calls == [(request, manifest, all_profiles)]
+
+
+def test_rlbench_build_pins_mesa_and_documents_condarc():
+    script = Path(__file__).resolve().parents[3] / "benchmarks/rlbench/build-runtime.sh"
+    source = script.read_text(encoding="utf-8")
+    assert "XVFB_CONDA_SPEC=(xorg-xvfb-server=21.1.26 mesalib=26.3.1)" in source
+    assert "Set CONDARC" in source
+
+
 def _policy(args, benchmark=BenchmarkName.LIBERO, **kwargs) -> dict:
     return json.loads(cli.policy_from_args(args, benchmark, **kwargs).read_text())
 

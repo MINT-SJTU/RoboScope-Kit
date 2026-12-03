@@ -507,6 +507,18 @@ def test_simpler_env_self_test_injects_vulkan_icd(
     assert seen_env["VK_ICD_FILENAMES"] == "/nv.json"
 
 
+def test_simpler_env_worker_injects_vulkan_icd(monkeypatch: pytest.MonkeyPatch) -> None:
+    from roboscope_kit.runtime.benchmarks.simpler_env import factory
+
+    adapter = _factory_adapter(monkeypatch)
+    monkeypatch.setattr(factory, "vulkan_preflight", lambda: {"VK_ICD_FILENAMES": "/nv.json"})
+    context = SimpleNamespace(
+        worker_id=0, replica_socket=Path("/tmp/policy.sock"), gpu_device="0",
+        queue_dir=Path("/tmp/queue"), state_dir=Path("/tmp/state"),
+    )
+    assert adapter.worker_process(context).env["VK_ICD_FILENAMES"] == "/nv.json"
+
+
 def test_benchmark_identity_does_not_depend_on_the_host() -> None:
     adapter = _adapter(BRIDGE)
     other = SimplerEnvBenchmarkAdapter(

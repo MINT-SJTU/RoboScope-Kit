@@ -791,12 +791,11 @@ def test_maniskill_factory_prepare_runtime_and_self_test_env(
     )
     prepare_calls: list[list[str]] = []
 
-    def fake_prepare_run(command, env, **kwargs):
+    def fake_prepare_run(command, env):
         prepare_calls.append(command)
-        assert kwargs.get("stderr") is None
-        return SimpleNamespace(returncode=0, stdout="{}", stderr=None)
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
-    monkeypatch.setattr(ms_adapter.subprocess, "run", fake_prepare_run)
+    monkeypatch.setattr(ms_adapter, "_run_prepare_with_progress", fake_prepare_run)
     factory = ms_factory.ManiSkillBenchmarkFactory()
     request = BenchmarkRunRequest(
         benchmark=BenchmarkName.MANISKILL, suite="mixed", checkpoint_path=tmp_path,
@@ -890,6 +889,49 @@ def test_prepare_assets_atomic_staging_and_robot_uid(tmp_path: Path) -> None:
     assert not list(asset_dir.glob(".prepare-stage-*"))
 
 
+def test_prepare_assets_lock_cleans_stale_stages_and_accepts_read_only_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[3] / "benchmarks/maniskill/prepare-assets.py"
+    spec = importlib.util.spec_from_file_location("prepare_assets_lock_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    lock = asset_dir / ".prepare-assets.lock"
+    lock.write_text("", encoding="utf-8")
+    stale = asset_dir / ".prepare-stage-abandoned"
+    stale.mkdir()
+    (stale / "partial").write_bytes(b"partial")
+    original_open = Path.open
+    opened: list[str] = []
+
+    def read_only_open(path, mode="r", *args, **kwargs):
+        if path == lock:
+            opened.append(mode)
+            if mode == "a+":
+                raise PermissionError("foreign-owned lock")
+        return original_open(path, mode, *args, **kwargs)
+
+    operations: list[int] = []
+    original_flock = mod.fcntl.flock
+
+    def tracked_flock(fd, operation):
+        operations.append(operation)
+        return original_flock(fd, operation)
+
+    monkeypatch.setattr(Path, "open", read_only_open)
+    monkeypatch.setattr(mod.fcntl, "flock", tracked_flock)
+    with mod.asset_dir_lock(asset_dir):
+        assert not stale.exists()
+    assert opened == ["a+", "r"]
+    assert operations == [mod.fcntl.LOCK_EX, mod.fcntl.LOCK_UN]
+
+
 def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -973,6 +1015,9 @@ def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
     assert downloaded == ["robots/anymal_c"]
     assert first["assets"][0]["uid"] == "anymal_c_src"
     assert first["assets"][0]["present"] is True
+    provenance = list((asset_dir / ".asset-provenance").glob("*.json"))
+    assert len(provenance) == 1
+    assert json.loads(provenance[0].read_text(encoding="utf-8"))["assets"][0]["downloaded"] is True
 
     # Lock-free fast path: when all assets are already present, asset_dir_lock is never entered.
     def fail_lock(_path):
@@ -982,6 +1027,35 @@ def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
     mod.main()
     second = json.loads(capsys.readouterr().out)
     assert second["assets"][0]["present"] is True
+    assert len(list((asset_dir / ".asset-provenance").glob("*.json"))) == 1
+
+
+def test_maniskill_asset_errors_stream_and_remain_in_failure_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+
+    from roboscope_kit.runtime.benchmarks.maniskill.adapter import ensure_maniskill_assets
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    manifest = runtime / "benchmark-manifest.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    (runtime / "prepare-assets.py").write_text(
+        "import sys\nprint('download started', file=sys.stderr, flush=True)\n"
+        "print('use --archive-dir or MANISKILL_ASSET_ARCHIVE_DIR', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="MANISKILL_ASSET_ARCHIVE_DIR"):
+        ensure_maniskill_assets(
+            python=Path(sys.executable), manifest_path=manifest, runtime_home=runtime / "home",
+            asset_dir=runtime / "assets", profiles=[{"task_id": "PickCube-v1"}],
+            stream_progress=True,
+        )
+    captured = capsys.readouterr()
+    assert "download started" in captured.err
+    assert "MANISKILL_ASSET_ARCHIVE_DIR" in captured.err
 
 
 def test_maniskill_vulkan_icd_auto_selection(
