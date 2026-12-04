@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Changed
+
+- The XPolicyLab example's `compare_native.py` describes every option in `--help`.
+
 ### Fixed
 
 - ManiSkill native comparison scripts exit cleanly after successful evaluation, avoiding SAPIEN 3 renderer teardown crashes; the upstream PPO source remains checksum-verified and runs through a clean-exit launcher.
