@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import numpy as np
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import ToyBenchmarkAdapter, ToyRuntimeConfig
@@ -34,6 +36,21 @@ class ToyBenchmarkFactory:
     def validate_suite(suite: str) -> None:
         if suite not in SUITES:
             raise ValueError(f"toy does not support suite {suite!r}; supported suites: {', '.join(SUITES)}")
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"{item.payload['task']}-seed-{seed:04d}", {**item.payload, "seeds": [seed]})
+            for seed in item.payload["seeds"]
+        ])
+        tasks = tuple(dict.fromkeys(item.payload["task"] for item in rerun.items))
+        if tasks:
+            adapter.config = replace(adapter.config, tasks=tasks)
+        return rerun
+
 
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> ToyBenchmarkAdapter:
         selection = self.selection(request, manifest)

@@ -209,6 +209,10 @@ def merge_shards(
             if shards[0][2].get("policy_io") is not None
             else {}
         ),
+        "record_success": {
+            record.record_id: record.success for item in ordered for record in item.records
+            if record.metadata.get("success_metric") != "return"
+        },
         "result": standard,
         "official_result": official,
         "shards": shard_summaries,

@@ -53,9 +53,12 @@ class Selection:
             return {
                 **workload,
                 "partial": True, "formal": False,
-                "episodes": len(self.rerun.record_ids),
+                "episodes": len(self.rerun.executed_record_ids),
                 "full_episodes": sum(self.full.values()),
-                "record_ids": list(self.rerun.record_ids),
+                "failed_record_ids": list(self.rerun.failed_record_ids),
+                "executed_record_ids": list(self.rerun.executed_record_ids),
+                "granularity": self.rerun.granularity,
+                "source_kind": self.rerun.source_kind,
                 "work_items": list(self.rerun.item_ids),
                 "source_run": str(self.rerun.source_result.parent),
             }

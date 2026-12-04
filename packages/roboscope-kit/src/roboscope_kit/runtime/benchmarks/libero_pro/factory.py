@@ -14,6 +14,7 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import LIBERO_PRO_SUITES, LiberoProBenchmarkAdapter, LiberoProRuntimeConfig
@@ -30,6 +31,20 @@ class LiberoProBenchmarkFactory:
         if suite not in LIBERO_PRO_SUITES:
             supported = ", ".join(sorted(LIBERO_PRO_SUITES))
             raise ValueError(f"libero_pro does not support suite {suite!r}; supported suites: {supported}")
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"task-{item.payload['task_id']:04d}-episode-{index:04d}",
+             {**item.payload, "start_episode": index, "num_trials": 1})
+            for index in range(item.payload["start_episode"],
+                               item.payload["start_episode"] + item.payload["num_trials"])
+        ])
+        adapter.task_ids = list(dict.fromkeys(item.payload["task_id"] for item in rerun.items))
+        return rerun
 
     def create(
         self,

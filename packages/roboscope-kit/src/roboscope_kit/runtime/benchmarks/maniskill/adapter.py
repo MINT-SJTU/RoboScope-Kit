@@ -34,6 +34,7 @@ class ManiSkillRuntimeConfig:
     cpu_threads: int = 1
     expected_profile_ids: tuple[str, ...] = ()
     assets_prepared: bool = False
+    rerun_items: tuple[WorkItem, ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.profiles or not self.suite:
@@ -125,6 +126,8 @@ class ManiSkillBenchmarkAdapter:
         self._assets_prepared = True
 
     def work_items(self) -> Sequence[WorkItem]:
+        if self.config.rerun_items is not None:
+            return self.config.rerun_items
         items = []
         for profile in self.config.profiles:
             profile_id = profile["profile_id"]

@@ -322,6 +322,7 @@ def test_rerun_failed_episodes_keeps_source_and_record_ids(isolated) -> None:
     failed = _evaluate(policy, failed_dir, "--rerun-failed", str(source_dir / "result.json"))
     assert failed["result"]["episodes"] == 2 * len(TASKS)
     assert failed["result"]["successes"] == 0
+    assert _records(failed_dir) == _records(source_dir)
     assert failed["selection"]["source_workload"] == {
         "tasks": None, "episodes": 2, "quick_test": False,
     }
@@ -330,7 +331,7 @@ def test_rerun_failed_episodes_keeps_source_and_record_ids(isolated) -> None:
     rerun = _evaluate(EXAMPLE_POLICY, rerun_dir, "--rerun-failed", str(failed_dir))
     assert rerun["result"]["episodes"] == rerun["result"]["successes"] == 2 * len(TASKS)
     assert set(rerun["record_success"]) == set(source["record_success"])
-    assert rerun["selection"]["record_ids"] == list(source["record_success"])
+    assert rerun["selection"]["executed_record_ids"] == list(source["record_success"])
     assert rerun["selection"]["partial"] is True
     assert rerun["selection"]["formal"] is False
     assert rerun["selection"]["source_run"] == str(failed_dir)
@@ -341,8 +342,12 @@ def test_rerun_failed_episodes_keeps_source_and_record_ids(isolated) -> None:
     zero_dir = isolated / "zero"
     zero = _evaluate(EXAMPLE_POLICY, zero_dir, "--rerun-failed", str(rerun_dir))
     assert zero["result"]["episodes"] == 0
-    assert zero["selection"]["record_ids"] == []
+    assert zero["selection"]["executed_record_ids"] == []
     assert not (zero_dir / "queue").exists()
+    assert zero["record_success"] == {}
+    repeated = _evaluate(EXAMPLE_POLICY, isolated / "zero-again", "--rerun-failed", str(zero_dir))
+    assert repeated["record_success"] == {}
+    assert repeated["result"]["episodes"] == 0
 
 
 def test_an_error_in_act_is_named_in_the_summary(isolated, capsys) -> None:
@@ -490,3 +495,55 @@ def test_a_wrong_selection_is_named_in_one_line(isolated, capsys, options, probl
     error = capsys.readouterr().err
     assert "Traceback" not in error and problem in error.splitlines()[-1]
     assert [path.name for path in (isolated / "run").iterdir()] == ["errors.jsonl"]
+
+
+def test_same_mixed_policy_reruns_only_failures_with_identical_success_and_steps(isolated):
+    policy = isolated / "mixed-rerun-policy.py"
+    policy.write_text(MIXED_POLICY)
+    source_dir, rerun_dir = isolated / "mixed-source", isolated / "mixed-rerun"
+    source = _evaluate(policy, source_dir, "--episodes", "4", "--run-cache", "off")
+    records = _records(source_dir)
+    assert {record[0] for record in records.values()} == {True, False}
+    original = {path: path.read_bytes() for path in source_dir.rglob("*") if path.is_file()}
+    result = _evaluate(policy, rerun_dir, "--rerun-failed", str(source_dir))
+    expected = {key: value for key, value in records.items() if not value[0]}
+    assert _records(rerun_dir) == expected
+    assert set(result["record_success"]) == set(expected)
+    assert set(result["selection"]["failed_record_ids"]) == set(expected)
+    assert result["runtime"]["concurrency"] == 3  # manifest K=4, capped to three failed items
+    assert result["selection"]["granularity"] == "episode"
+    assert result["selection"]["source_kind"] == "run"
+    assert source["result"]["episodes"] > result["result"]["episodes"]
+    assert original == {path: path.read_bytes() for path in source_dir.rglob("*") if path.is_file()}
+
+
+def test_merge_writes_ledger_and_is_a_rerun_source_without_queues(isolated):
+    from roboscope_kit.runtime.benchmark.shard_merge import merge_shards
+    from roboscope_kit.runtime.benchmark.shard_reduce import merge_shard_results
+
+    policy = isolated / "mixed-merge-policy.py"
+    policy.write_text(MIXED_POLICY)
+    directories = [isolated / f"shard-{i}" for i in range(2)]
+    for index, directory in enumerate(directories):
+        _evaluate(
+            policy, directory, "--episodes", "3", "--run-cache", "off",
+            "--shard-index", str(index), "--shard-count", "2",
+        )
+    merged = merge_shards(
+        benchmark=BenchmarkName.TOY, suite="reach", episodes=3, manifest_path=MANIFEST,
+        shard_dirs=directories,
+    )
+    reduced = merge_shard_results([
+        json.loads((directory / "result.json").read_text()) for directory in directories
+    ])
+    assert reduced["record_success"] == merged["record_success"]
+    merged_dir = isolated / "merged"
+    merged_dir.mkdir()
+    (merged_dir / "result.json").write_text(json.dumps(merged))
+    all_records = {key: value for directory in directories for key, value in _records(directory).items()}
+    assert merged["record_success"] == {key: value[0] for key, value in all_records.items()}
+    rerun_dir = isolated / "merged-rerun"
+    result = _evaluate(policy, rerun_dir, "--rerun-failed", str(merged_dir))
+    assert result["selection"]["source_kind"] == "merge"
+    assert _records(rerun_dir) == {key: value for key, value in all_records.items() if not value[0]}
+    assert set(path.name for path in merged_dir.iterdir()) == {"result.json"}

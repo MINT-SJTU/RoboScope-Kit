@@ -8,6 +8,7 @@ import json
 import math
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
@@ -61,6 +63,37 @@ class ManiSkillBenchmarkFactory:
             stream_progress=True,
         )
         self._prepared_assets.add(key)
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"{item.group_id}-episode-{item.payload['episode_start'] + lane:06d}-seed-{seed}",
+             dict(item.payload))
+            for lane, seed in enumerate(item.payload["seeds"])
+        ], granularity="vector_group")
+        chosen = {item.group_id for item in rerun.items}
+        profiles = tuple(
+            {**profile, "seeds": [
+                seed for item in rerun.items if item.group_id == profile["profile_id"]
+                for seed in item.payload["seeds"]
+            ]}
+            for profile in adapter.config.profiles if profile["profile_id"] in chosen
+        )
+        if profiles:
+            adapter.config = replace(adapter.config, profiles=profiles, rerun_items=rerun.items)
+        return rerun
+
+    def prepare_rerun_runtime(self, request, manifest, failed_record_ids):
+        adapter = self.create_rerun(request, manifest, failed_record_ids)
+        if adapter.items:
+            adapter.adapter._ensure_assets()
+            key = (manifest.path.resolve(), frozenset(
+                profile["task_id"] for profile in adapter.config.profiles
+            ))
+            self._prepared_assets.add(key)
 
     def create(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,

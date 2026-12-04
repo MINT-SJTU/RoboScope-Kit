@@ -616,3 +616,6 @@ same Policy boundary, but have benchmark-specific workers, manifests, and simula
 README's
 [supported benchmarks](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/README.md#supported-benchmarks)
 table; installing the PyPI package alone does not provision any benchmark environment.
+
+Failed-episode rerun granularity, reproducibility limits and result provenance are documented in
+[failed-episode reruns](docs/failed-reruns.md).

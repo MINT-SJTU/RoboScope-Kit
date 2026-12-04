@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-04",
+  "benchmark": "robotwin",
+  "suite": "demo_randomized",
+  "tasks": [
+    "adjust_bottle",
+    "stack_blocks_three",
+    "put_object_cabinet"
+  ],
+  "gpu": "NVIDIA GeForce RTX 4090, 49140 MiB, 580.105.08",
+  "policy": "examples/starvla/starvla_policy.py",
+  "policy_sha256": "af74a10f8117778124702011a00e252a128737cf394b4f8ab730324c84e7b80b",
+  "checkpoint": "StarVLA/Qwen3-VL-OFT-RoboTwin2-All steps_140000",
+  "checkpoint_file_sha256": "fea31ea190fd729aad23677c8d8b40b22b6441b5a22d0b71dcacfbbbaba175f1",
+  "inference_config_sha256": "3262edc49cd22623c460220d47e931989c27600649a90193afde16d253e67e5b",
+  "source_command": "#!/bin/bash\nexport PYTHONPATH=/workspace/ryanli/RoboScope-Kit-issue263/packages/roboscope-kit/src\nexport ROBOSCOPE_HOME=/workspace/ryanli/review-evidence/home\nexport STARVLA_ROOT=/workspace/ryanli/starVLA\nexport NO_ALBUMENTATIONS_UPDATE=1 PYTHONUNBUFFERED=1\ncd /workspace/ryanli/starVLA\n/workspace/ryanli/envs/starvla/bin/python -m roboscope_kit eval robotwin demo_randomized --runtime /workspace/ryanli/runtime/robotwin --checkpoint /workspace/ryanli/runs/starvla-robotwin-steps140000-h50 --policy /workspace/ryanli/RoboScope-Kit-issue263/examples/starvla/starvla_policy.py --tasks adjust_bottle,stack_blocks_three,put_object_cabinet --episodes 5 --concurrency 1 --replicas 1 --eval-mode strict --run-cache off --output-dir /workspace/ryanli/review-evidence/pr280-redesign/acceptance-mixed\necho $? > /workspace/ryanli/review-evidence/pr280-redesign/acceptance-mixed.exit\n",
+  "rerun_command": "#!/bin/bash\nexport PYTHONPATH=/workspace/ryanli/RoboScope-Kit-issue263/packages/roboscope-kit/src\nexport ROBOSCOPE_HOME=/workspace/ryanli/review-evidence/home\nexport STARVLA_ROOT=/workspace/ryanli/starVLA\nexport NO_ALBUMENTATIONS_UPDATE=1 PYTHONUNBUFFERED=1\ncd /workspace/ryanli/starVLA\n/workspace/ryanli/envs/starvla/bin/python -m roboscope_kit eval robotwin demo_randomized --runtime /workspace/ryanli/runtime/robotwin --checkpoint /workspace/ryanli/runs/starvla-robotwin-steps140000-h50 --policy /workspace/ryanli/RoboScope-Kit-issue263/examples/starvla/starvla_policy.py --rerun-failed /workspace/ryanli/review-evidence/pr280-redesign/acceptance-mixed --eval-mode strict --run-cache off --output-dir /workspace/ryanli/review-evidence/pr280-redesign/acceptance-rerun\necho $? > /workspace/ryanli/review-evidence/pr280-redesign/acceptance-rerun.exit\n",
+  "source_artifacts_unchanged": true,
+  "source_artifact_count": 70,
+  "source_artifact_hashes_sha256": "bcf5222cfede2907245ed249162d76f0ca21235fadb305a687dafa57d1c5c910",
+  "same_policy_and_checkpoint": true,
+  "record_ids_match_failed_source_records": true,
+  "per_record_agreement": [
+    {
+      "record_id": "demo_randomized-put_object_cabinet-episode-0004",
+      "source": {
+        "success": false,
+        "steps": 700
+      },
+      "rerun": {
+        "success": false,
+        "steps": 700
+      },
+      "matches": true
+    },
+    {
+      "record_id": "demo_randomized-stack_blocks_three-episode-0002",
+      "source": {
+        "success": false,
+        "steps": 1200
+      },
+      "rerun": {
+        "success": false,
+        "steps": 1200
+      },
+      "matches": true
+    }
+  ],
+  "matched_records": 2,
+  "limitations": "Real GPU acceptance uses RoboTwin. ManiSkill vector-group reruns are covered by regression tests; its simulator is not installed on this host."
+}

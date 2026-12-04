@@ -1,11 +1,12 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""Resolve failed episodes from a completed run without changing its artifacts."""
+"""Read completed source ledgers and build benchmark-owned failed-record rerun plans."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -13,17 +14,36 @@ from typing import Any
 from roboscope_kit.benchmark_specs import BenchmarkName
 
 from .adapters import BenchmarkAdapter
-from .factories import BenchmarkRunRequest
+from .factories import BenchmarkFactory, BenchmarkRunRequest
+from .manifest import BenchmarkManifest
 from .queue import WorkQueue
 from .schema import WorkItem, WorkResult, validate_terminal_accounting
+
+
+@dataclass(frozen=True)
+class RerunSource:
+    result_path: Path
+    kind: str
+    failed_record_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class RerunSelection:
     source_result: Path
     item_ids: tuple[str, ...]
-    record_ids: tuple[str, ...]
-    source_request: BenchmarkRunRequest | None = None
+    failed_record_ids: tuple[str, ...]
+    executed_record_ids: tuple[str, ...]
+    granularity: str
+    source_kind: str
+    source_request: BenchmarkRunRequest
+
+
+def overlaps_source(output: Path, source: Path) -> bool:
+    """Conservatively protect both ancestors and descendants of source artifacts."""
+    output, source = output.resolve(), source.expanduser().resolve()
+    if source.is_file():
+        source = source.parent
+    return output.is_relative_to(source) or source.is_relative_to(output)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -62,8 +82,73 @@ def _source_result(path: Path, benchmark: BenchmarkName, suite: str) -> tuple[Pa
     return matches[0]
 
 
+def load_rerun_source(source: Path, request: BenchmarkRunRequest) -> RerunSource:
+    path, document = _source_result(source, request.benchmark, request.suite)
+    if overlaps_source(request.output_dir, path):
+        raise ValueError("--output-dir must differ from the --rerun-failed source run")
+    standard = document.get("result", {})
+    if not isinstance(standard, dict) or standard.get("state") != "complete":
+        raise ValueError(f"--rerun-failed source is not a complete run: {path}")
+    ledger = document.get("record_success")
+    if ledger is None and standard.get("episodes") == 0:
+        ledger = {}
+    if not isinstance(ledger, dict) or any(
+        not isinstance(key, str) or not key or type(value) is not bool
+        for key, value in ledger.items()
+    ):
+        raise ValueError("rerun source needs a valid record_success ledger")
+    if document.get("merged") is True:
+        # merge validates every shard before writing this ledger; no queues need to be copied.
+        if standard.get("successes") != sum(ledger.values()):
+            raise ValueError("merged rerun source successes disagree with record_success")
+        failures = standard.get("failures")
+        if failures is not None and failures != sum(not value for value in ledger.values()):
+            raise ValueError("merged rerun source failures disagree with record_success")
+        scored_count = standard.get("success_evaluated_episodes", standard.get("episodes"))
+        if scored_count != len(ledger):
+            raise ValueError("merged rerun source episode count disagrees with record_success")
+        kind = "merge"
+    elif standard.get("episodes") == 0:
+        if (
+            ledger or standard.get("total_episodes", 0) != 0
+            or standard.get("successes", 0) != 0 or standard.get("failures", 0) != 0
+        ):
+            raise ValueError("zero-episode rerun source has inconsistent accounting")
+        kind = "run"
+    else:
+        manifest = _read_json(path.parent / "manifest.json")
+        try:
+            items = tuple(WorkItem.from_dict(row) for row in manifest["items"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("rerun source has invalid work items") from exc
+        by_id = {item.item_id: item for item in items}
+        results = WorkQueue(path.parent / "queue").completed_results()
+        if len(by_id) != len(items) or len(results) != len(items) or (
+            {item.item_id for item in results} != set(by_id)
+        ):
+            raise ValueError("rerun source queue does not cover its work manifest")
+        for result in results:
+            item = by_id[result.item_id]
+            if result.group_id != item.group_id or len(result.records) != item.expected_results:
+                raise ValueError(f"rerun source has incomplete work item {item.item_id!r}")
+            if any(type(record.success) is not bool for record in result.records):
+                raise ValueError("rerun source has invalid episode outcomes")
+        validate_terminal_accounting(results, sum(item.expected_results for item in items))
+        scored = {
+            record.record_id: record.success for item in results for record in item.records
+            if record.metadata.get("success_metric") != "return"
+        }
+        expected_count = sum(item.expected_results for item in items)
+        if standard.get("episodes") != expected_count or standard.get("total_episodes") != expected_count:
+            raise ValueError("rerun source summary differs from its completed records")
+        if ledger != scored:
+            raise ValueError("rerun source result.json differs from its completed records")
+        kind = "run"
+    return RerunSource(path, kind, tuple(key for key, value in ledger.items() if not value))
+
+
 def restore_rerun_request(source: Path, request: BenchmarkRunRequest) -> BenchmarkRunRequest:
-    """Rebuild the source workload before comparing WorkItems, including quick-test semantics."""
+    """Rebuild the source workload, preserving grouped counts and quick-test instruction semantics."""
 
     _, result = _source_result(source, request.benchmark, request.suite)
     selection = result.get("selection", {})
@@ -100,102 +185,107 @@ def restore_rerun_request(source: Path, request: BenchmarkRunRequest) -> Benchma
     )
 
 
-def load_failed_items(
-    source: Path,
-    benchmark: BenchmarkName,
-    suite: str,
-    current_items: tuple[WorkItem, ...],
-    output_dir: Path,
-    *,
-    source_request: BenchmarkRunRequest | None = None,
+def build_rerun_selection(
+    source: Path, request: BenchmarkRunRequest, manifest: BenchmarkManifest, factory: BenchmarkFactory,
 ) -> RerunSelection:
-    result_path, result = _source_result(source, benchmark, suite)
-    run_dir = result_path.parent
-    if output_dir.resolve().is_relative_to(run_dir):
-        raise ValueError("--output-dir must differ from the --rerun-failed source run")
-    if result.get("result", {}).get("state") != "complete":
-        raise ValueError(f"--rerun-failed source is not a complete run: {result_path}")
-    source_manifest = _read_json(run_dir / "manifest.json")
+    """Validate and plan before loading a Policy or preparing simulator assets."""
+    saved = load_rerun_source(source, request)
+    adapter = factory.create_rerun(request, manifest, saved.failed_record_ids)
     try:
-        source_items = tuple(WorkItem.from_dict(row) for row in source_manifest["items"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"rerun source has invalid work items: {run_dir / 'manifest.json'}") from exc
-    by_id = {item.item_id: item for item in source_items}
-    if len(by_id) != len(source_items):
-        raise ValueError("rerun source has duplicate work-item ids")
-    results = WorkQueue(run_dir / "queue").completed_results()
-    completed = {item.item_id: item for item in results}
-    if len(completed) != len(results) or set(completed) != set(by_id):
-        raise ValueError("rerun source queue does not cover its work manifest")
-    for item in results:
-        expected = by_id[item.item_id]
-        if item.group_id != expected.group_id or len(item.records) != expected.expected_results:
-            raise ValueError(f"rerun source has incomplete work item {item.item_id!r}")
-        if any(type(record.success) is not bool for record in item.records):
-            raise ValueError(f"rerun source has invalid episode outcomes in {item.item_id!r}")
-    validate_terminal_accounting(results, sum(item.expected_results for item in source_items))
-    scored = {
-        record.record_id: record.success
-        for item in results for record in item.records
-        if record.metadata.get("success_metric") != "return"
-    }
-    if result.get("record_success") != scored:
-        raise ValueError("rerun source result.json differs from its completed records")
-
-    selected = {}
-    for item in results:
-        failures = [
-            record for record in item.records
-            if record.metadata.get("success_metric") != "return" and record.success is False
-        ]
-        if failures:
-            if len(failures) != len(item.records):
-                raise ValueError(
-                    f"work item {item.item_id!r} mixes failed and other episodes; "
-                    "exact failed-episode rerun is unsupported for this grouped item"
-                )
-            selected[item.item_id] = tuple(record.record_id for record in failures)
-
-    current = {item.item_id: item for item in current_items}
-    if len(current) != len(current_items):
-        raise ValueError("current benchmark has duplicate work-item ids")
-    for item_id in selected:
-        old, new = by_id[item_id], current.get(item_id)
-        if new is None or (
-            old.group_id, old.payload, old.expected_results
-        ) != (
-            new.group_id, new.payload, new.expected_results
+        _, document = _source_result(source, request.benchmark, request.suite)
+        current = adapter.metadata()
+        for key in (
+            "seed", "benchmark_protocol_id", "seed_generation_digest", "eval_sequences_sha256",
+            "mt50_train_tasks_sha256", "python_hash_seed", "protocol",
         ):
-            raise ValueError(
-                f"rerun work item {item_id!r} differs from the current benchmark manifest"
-            )
-    ordered = tuple(item.item_id for item in current_items if item.item_id in selected)
-    records = tuple(record_id for item_id in ordered for record_id in selected[item_id])
-    return RerunSelection(result_path, ordered, records, source_request)
+            if key in document["benchmark"] and document["benchmark"][key] != current.get(key):
+                raise ValueError(f"rerun source {key} differs from the current benchmark")
+        return RerunSelection(
+            saved.result_path, tuple(item.item_id for item in adapter.work_items()),
+            saved.failed_record_ids, adapter.executed_record_ids,
+            adapter.granularity, saved.kind, request,
+        )
+    finally:
+        close = getattr(adapter, "close", None)
+        if callable(close):
+            close()
+
+
+def _partial(document: dict[str, Any]) -> dict[str, Any]:
+    output = dict(document)
+    for key in ("formal", "formal_selection", "full_suite", "full_profile", "complete_named_suite"):
+        if key in output:
+            output[key] = False
+    output["formal"] = False
+    return output
 
 
 class RerunAdapter:
-    """Run selected whole WorkItems and score their results as a partial evaluation."""
+    """A scoped workload with the benchmark's simulator and aggregation semantics."""
 
-    def __init__(self, adapter: BenchmarkAdapter, item_ids: tuple[str, ...]) -> None:
+    def __init__(
+        self, adapter: BenchmarkAdapter, items: Iterable[WorkItem],
+        executed_record_ids: Iterable[str], granularity: str,
+    ) -> None:
         self.adapter = adapter
-        selected = set(item_ids)
-        self.items = tuple(item for item in adapter.work_items() if item.item_id in selected)
-        if len(self.items) != len(selected):
-            raise ValueError("selected rerun work items are missing from the current benchmark")
+        self.items = tuple(items)
+        self.executed_record_ids = tuple(executed_record_ids)
+        self.granularity = granularity
 
     def work_items(self) -> tuple[WorkItem, ...]:
         return self.items
 
     def metadata(self) -> dict[str, Any]:
-        return {**self.adapter.metadata(), "formal": False}
+        return _partial(self.adapter.metadata())
 
     def aggregate(self, results: tuple[WorkResult, ...]) -> dict[str, Any]:
         aggregate_partial = getattr(self.adapter, "aggregate_partial", None)
         output = (
             aggregate_partial(results) if callable(aggregate_partial) else self.adapter.aggregate(results)
         )
-        return {**output, "formal": False}
+        return _partial(output)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.adapter, name)
+
+
+def select_rerun(
+    adapter: BenchmarkAdapter,
+    failed_record_ids: tuple[str, ...],
+    episodes: Callable[[WorkItem], Iterable[tuple[str, dict[str, Any]]]],
+    *,
+    granularity: str = "episode",
+) -> RerunAdapter:
+    """Select canonical episode payloads, or retain the complete enclosing group.
+
+    Factories own the record-id/payload mapping. Never infer identities from record order or parse
+    failed ids heuristically, and never alter group seeds or vector width.
+    """
+    failed = set(failed_record_ids)
+    found: set[str] = set()
+    selected, executed = [], []
+    for item in adapter.work_items():
+        rows = tuple(episodes(item))
+        ids = tuple(record_id for record_id, _ in rows)
+        if len(ids) != item.expected_results or len(set(ids)) != len(ids):
+            raise ValueError(f"invalid rerun episode mapping for {item.item_id!r}")
+        matched = failed.intersection(ids)
+        if not matched:
+            continue
+        found.update(matched)
+        if granularity != "episode":
+            selected.append(item)
+            executed.extend(ids)
+        else:
+            for record_id, payload in rows:
+                if record_id in matched:
+                    selected.append(WorkItem(
+                        len(selected), item.item_id if item.expected_results == 1 else record_id + "-rerun",
+                        item.group_id, payload, 1,
+                    ))
+                    executed.append(record_id)
+    if found != failed:
+        raise ValueError(f"failed record ids are not in the current benchmark: {sorted(failed - found)[:5]}")
+    if len(set(executed)) != len(executed):
+        raise ValueError("rerun plan has duplicate record ids")
+    return RerunAdapter(adapter, selected, executed, granularity)

@@ -1,0 +1,106 @@
+{
+  "sdk_version": 1,
+  "benchmark": {
+    "adapter": "RoboTwinBenchmarkAdapter",
+    "benchmark": "robotwin",
+    "suite": "demo_randomized",
+    "protocol": "robotwin2-v1",
+    "bound_hint": "gpu_infer",
+    "tasks": [
+      "stack_blocks_three",
+      "put_object_cabinet"
+    ],
+    "episodes_per_task": 5,
+    "episode_shard_size": 1,
+    "seed": 0,
+    "video_logging": false,
+    "render_mode": "native",
+    "benchmark_protocol_id": "robotwin2-native-step-lim-v3",
+    "seed_generation_digest": "3c5b56f12474b4e0fce07eea31a4fa1b5a2c2c0b109af0cf3e0ca84b35750492",
+    "formal": false
+  },
+  "selection": {
+    "source_workload": {
+      "tasks": [
+        "adjust_bottle",
+        "put_object_cabinet",
+        "stack_blocks_three"
+      ],
+      "episodes": 5,
+      "quick_test": false
+    },
+    "partial": true,
+    "formal": false,
+    "episodes": 2,
+    "full_episodes": 5000,
+    "failed_record_ids": [
+      "demo_randomized-stack_blocks_three-episode-0002",
+      "demo_randomized-put_object_cabinet-episode-0004"
+    ],
+    "executed_record_ids": [
+      "demo_randomized-stack_blocks_three-episode-0002",
+      "demo_randomized-put_object_cabinet-episode-0004"
+    ],
+    "granularity": "episode",
+    "source_kind": "run",
+    "work_items": [
+      "demo_randomized-stack_blocks_three-episodes-0002-0003",
+      "demo_randomized-put_object_cabinet-episodes-0004-0005"
+    ],
+    "source_run": "/workspace/ryanli/review-evidence/pr280-redesign/acceptance-mixed"
+  },
+  "record_success": {
+    "demo_randomized-stack_blocks_three-episode-0002": false,
+    "demo_randomized-put_object_cabinet-episode-0004": false
+  },
+  "result": {
+    "state": "complete",
+    "episodes": 2,
+    "successes": 0,
+    "failures": 2,
+    "total_steps": 1900,
+    "total_episodes": 2,
+    "success_rate": 0.0,
+    "completed_items": 2,
+    "elapsed_s": 79.4659289047122,
+    "steps_per_s": 23.909617948067968,
+    "episodes_per_s": 0.025168018892703124,
+    "steady_steps_per_s": 24.398960926350856,
+    "steady_window": {
+      "steps_per_s": 24.398960926350856,
+      "workers": 1,
+      "measured_workers": 1,
+      "measured_items": 1,
+      "window_s": 28.689746342599392
+    }
+  },
+  "official_result": {
+    "tasks": [
+      {
+        "task": "stack_blocks_three",
+        "episodes": 1,
+        "successes": 0,
+        "success_rate": 0.0
+      },
+      {
+        "task": "put_object_cabinet",
+        "episodes": 1,
+        "successes": 0,
+        "success_rate": 0.0
+      }
+    ],
+    "formal": false
+  },
+  "autotune": {
+    "k": 1,
+    "g": 1,
+    "mode": "fixed"
+  },
+  "run_cache": {
+    "mode": "off",
+    "key": "44136fa355b3678a1146ad16f7e8649e",
+    "path": "/workspace/ryanli/review-evidence/home/cache/run-cache/44136fa355b3678a1146ad16f7e8649e.json"
+  },
+  "eval_mode": "strict",
+  "original_result_json_sha256": "a343a1584a1a4d5427aabd89599e651163db13aae678d69eee211c3efba3562a"
+}

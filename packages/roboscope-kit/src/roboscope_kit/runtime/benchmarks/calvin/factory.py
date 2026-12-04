@@ -11,6 +11,7 @@ from typing import Any
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import (
@@ -27,6 +28,17 @@ class CalvinBenchmarkFactory:
         if suite not in CALVIN_OFFICIAL_SUITES:
             supported = ", ".join(sorted(CALVIN_OFFICIAL_SUITES))
             raise ValueError(f"calvin does not support suite {suite!r}; supported suites: {supported}")
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        return select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"sequence-{index:04d}", {"start_sequence": index, "num_sequences": 1})
+            for index in range(item.payload["start_sequence"],
+                               item.payload["start_sequence"] + item.payload["num_sequences"])
+        ])
 
     def create(
         self,

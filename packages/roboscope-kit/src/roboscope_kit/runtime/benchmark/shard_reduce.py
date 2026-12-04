@@ -93,6 +93,7 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
         "benchmark": ordered[0]["benchmark"],
         **({"selection": ordered[0]["selection"]} if "selection" in ordered[0] else {}),
         **({"policy_io": ordered[0]["policy_io"]} if ordered[0].get("policy_io") is not None else {}),
+        **_merge_record_success(ordered),
         "result": standard,
         "official_result": official,
         "shards": [_shard_summary(shard) for shard in ordered],
@@ -101,6 +102,28 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
             "coverage": "accounted",
         },
     }
+
+
+def _merge_record_success(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Preserve scored episode identities when the source documents include their ledgers."""
+    if not any("record_success" in shard for shard in shards):
+        return {}  # Older result-only documents cannot supply episode identities.
+    combined: dict[str, bool] = {}
+    for shard in shards:
+        ledger = shard.get("record_success")
+        if not isinstance(ledger, dict) or any(
+            not isinstance(key, str) or not key or type(value) is not bool
+            for key, value in ledger.items()
+        ):
+            raise ValueError("every shard needs a valid record_success ledger")
+        if set(combined).intersection(ledger):
+            raise ValueError("shards have duplicate record_success ids")
+        standard = shard["result"]
+        expected = standard.get("success_evaluated_episodes", standard["episodes"])
+        if len(ledger) != expected or sum(ledger.values()) != standard["successes"]:
+            raise ValueError("shard record_success differs from its episode accounting")
+        combined.update(ledger)
+    return {"record_success": combined}
 
 
 def _merge_standard(shards: Sequence[Mapping[str, Any]], full_total: int) -> dict[str, Any]:
