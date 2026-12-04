@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+from clean_exit import exit_after_success
 
 
 def features(observation, profile: dict, count: int) -> list[dict]:
@@ -81,6 +82,7 @@ def main() -> None:
     if args.trajectory_dir:
         args.trajectory_dir.mkdir(parents=True, exist_ok=False)
     from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+    from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
     from roboscope_kit.runtime.benchmarks.maniskill.profile import (
         physx_library_sha256,
         validate_profiles,
@@ -101,6 +103,7 @@ def main() -> None:
     runtime_home = manifest.runtime_path("home")
     os.environ["HOME"] = str(runtime_home)
     os.environ["MS_ASSET_DIR"] = str(manifest.runtime_path("asset_dir"))
+    os.environ.update(nvidia_vulkan_icd_env())
     import torch
     from native_eval import native_environment
 
@@ -294,4 +297,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    exit_after_success(main)
