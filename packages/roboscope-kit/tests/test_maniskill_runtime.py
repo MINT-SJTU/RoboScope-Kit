@@ -963,9 +963,9 @@ def test_prepare_assets_lock_leaves_stale_stages_it_cannot_remove(
     assert str(foreign) in capsys.readouterr().err
 
 
-def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
+def _prepare_assets_with_fake_robot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Any, Path, list[str]]:
     import importlib.util
     import sys
     import types
@@ -1041,6 +1041,13 @@ def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
         "--task-id", "AnymalC-Reach-v1",
         "--download",
     ])
+    return mod, asset_dir, downloaded
+
+
+def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod, asset_dir, downloaded = _prepare_assets_with_fake_robot(tmp_path, monkeypatch)
     mod.main()
     first = json.loads(capsys.readouterr().out)
     assert downloaded == ["robots/anymal_c"]
@@ -1059,6 +1066,44 @@ def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
     second = json.loads(capsys.readouterr().out)
     assert second["assets"][0]["present"] is True
     assert len(list((asset_dir / ".asset-provenance").glob("*.json"))) == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write into a read-only directory")
+def test_prepare_assets_installs_when_provenance_dir_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod, asset_dir, downloaded = _prepare_assets_with_fake_robot(tmp_path, monkeypatch)
+    # Another user created the shared provenance directory under umask 0022.
+    provenance_dir = asset_dir / ".asset-provenance"
+    provenance_dir.mkdir()
+    provenance_dir.chmod(0o555)
+    try:
+        mod.main()
+    finally:
+        provenance_dir.chmod(0o755)
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert downloaded == ["robots/anymal_c"]
+    assert result["assets"][0]["present"] is True
+    assert "provenance_path" not in result
+    assert f"Asset provenance not recorded at {provenance_dir}" in captured.err
+    assert not list(provenance_dir.iterdir())
+
+
+def test_prepare_assets_provenance_record_follows_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import stat
+
+    mod, _asset_dir, _downloaded = _prepare_assets_with_fake_robot(tmp_path, monkeypatch)
+    previous_umask = os.umask(0o002)
+    try:
+        mod.main()
+    finally:
+        os.umask(previous_umask)
+    record = Path(json.loads(capsys.readouterr().out)["provenance_path"])
+    assert stat.S_IMODE(record.stat().st_mode) == 0o666 & ~0o002
+    assert json.loads(record.read_text(encoding="utf-8"))["provenance_path"] == str(record)
 
 
 def test_maniskill_asset_errors_stream_and_remain_in_failure_message(
@@ -1087,6 +1132,94 @@ def test_maniskill_asset_errors_stream_and_remain_in_failure_message(
     captured = capsys.readouterr()
     assert "download started" in captured.err
     assert "MANISKILL_ASSET_ARCHIVE_DIR" in captured.err
+
+
+def _fake_prepare_runtime(tmp_path: Path, script: str) -> dict[str, Any]:
+    import sys
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    manifest = runtime / "benchmark-manifest.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    (runtime / "prepare-assets.py").write_text(script, encoding="utf-8")
+    return {
+        "python": Path(sys.executable), "manifest_path": manifest, "runtime_home": runtime / "home",
+        "asset_dir": runtime / "assets", "profiles": [{"task_id": "PickCube-v1"}], "stream_progress": True,
+    }
+
+
+@pytest.mark.parametrize("binary_stderr", [True, False], ids=["buffer", "text-only"])
+def test_maniskill_asset_progress_keeps_carriage_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_stderr: bool,
+) -> None:
+    import io
+    import sys
+
+    from roboscope_kit.runtime.benchmarks.maniskill.adapter import ensure_maniskill_assets
+
+    kwargs = _fake_prepare_runtime(tmp_path, (
+        "import sys\n"
+        "for percent in (10, 50, 100):\n"
+        "    sys.stderr.write(f'YCB {percent}%\\r')\n"
+        "    sys.stderr.flush()\n"
+        "sys.stderr.write('\\nchecksum mismatch\\n')\n"
+        "raise SystemExit(1)\n"
+    ))
+    sink = (
+        io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="", write_through=True)
+        if binary_stderr else io.StringIO()
+    )
+    monkeypatch.setattr(sys, "stderr", sink)
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        ensure_maniskill_assets(**kwargs)
+    forwarded = sink.buffer.getvalue().decode() if binary_stderr else sink.getvalue()
+    assert forwarded == "YCB 10%\rYCB 50%\rYCB 100%\r\nchecksum mismatch\n"
+
+
+def test_maniskill_asset_progress_keeps_draining_after_stderr_breaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal
+    import sys
+    import threading
+
+    from roboscope_kit.runtime.benchmarks.maniskill.adapter import ensure_maniskill_assets
+
+    pid_file = tmp_path / "prepare.pid"
+    kwargs = _fake_prepare_runtime(tmp_path, (
+        "import os, sys\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "for _ in range(8192):\n"
+        "    sys.stderr.write('x' * 63 + '\\n')\n"
+        "sys.stderr.write('\\ndownload failed\\n')\n"
+        "raise SystemExit(1)\n"
+    ))
+
+    class BrokenStderr:
+        def write(self, _text: str) -> int:
+            raise BrokenPipeError("reader went away")
+
+        def flush(self) -> None:
+            raise BrokenPipeError("reader went away")
+
+    errors: list[BaseException] = []
+
+    def prepare() -> None:
+        try:
+            ensure_maniskill_assets(**kwargs)
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(sys, "stderr", BrokenStderr())
+    worker = threading.Thread(target=prepare, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    hung = worker.is_alive()
+    if hung:
+        os.kill(int(pid_file.read_text()), signal.SIGKILL)
+        worker.join(timeout=10)
+    assert not hung, "asset preparation stopped draining stderr after the terminal went away"
+    assert len(errors) == 1 and "download failed" in str(errors[0])
 
 
 def test_maniskill_vulkan_icd_auto_selection(

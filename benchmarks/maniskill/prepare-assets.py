@@ -347,18 +347,26 @@ def main() -> None:
     }
     if args.download and args.output is None and any(row.get("downloaded") for row in records):
         provenance_dir = args.asset_dir / ".asset-provenance"
-        provenance_dir.mkdir(parents=True, exist_ok=True)
         provenance_path = provenance_dir / f"{time.time_ns()}-{os.getpid()}.json"
-        result["provenance_path"] = str(provenance_path)
         temporary_path = None
         try:
+            provenance_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", dir=provenance_dir, prefix=".tmp-", delete=False,
             ) as temporary:
                 temporary_path = Path(temporary.name)
-                json.dump(result, temporary, indent=2)
+                json.dump({**result, "provenance_path": str(provenance_path)}, temporary, indent=2)
                 temporary.write("\n")
+            umask = os.umask(0)
+            os.umask(umask)
+            temporary_path.chmod(0o666 & ~umask)
             os.replace(temporary_path, provenance_path)
+            result["provenance_path"] = str(provenance_path)
+        except OSError as error:
+            # The asset is installed; a shared asset directory may not let this user record provenance.
+            print(
+                f"Asset provenance not recorded at {provenance_path}: {error}", file=sys.stderr, flush=True,
+            )
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
