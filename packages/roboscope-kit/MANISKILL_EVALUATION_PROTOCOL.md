@@ -245,3 +245,6 @@ RGB profiles with complete seven-dimensional pose actions. Its author baseline
 has zero reported success, so these candidates remain unvalidated. Bridge Octo
 remains a separate provisional visual example. The [model compatibility notes](../../benchmarks/maniskill/REMAINING_COMPATIBILITY.md)
 record these boundaries; a named suite is not accepted task/model coverage.
+
+Failed-episode rerun granularity, reproducibility limits and result provenance are documented in
+[failed-episode reruns](docs/failed-reruns.md).

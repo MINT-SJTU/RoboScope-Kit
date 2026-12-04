@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from roboscope_kit.benchmark_specs import BenchmarkName
 
@@ -15,6 +15,7 @@ from .adapters import BenchmarkAdapter
 from .manifest import BenchmarkManifest
 
 if TYPE_CHECKING:
+    from .rerun import RerunAdapter
     from .selection import Selection
 
 
@@ -28,6 +29,7 @@ class BenchmarkRunRequest:
     quick_test: bool
     evaluation_config_path: Path | None = None
     tasks: tuple[str, ...] | None = None
+    evaluation_config: dict[str, Any] | None = None
 
 
 class BenchmarkFactory(Protocol):
@@ -46,6 +48,13 @@ class BenchmarkFactory(Protocol):
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> BenchmarkAdapter: ...
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        """Plan only failed episodes, or their indivisible groups, before loading the Policy."""
+        ...
 
     def create_probe(
         self,

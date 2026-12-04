@@ -15,6 +15,7 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import (
@@ -34,6 +35,15 @@ class RoboCasaBenchmarkFactory:
             raise ValueError(
                 f"robocasa does not support suite {suite!r}; supported suite: {ROBOCASA_TABLETOP_SUITE}"
             )
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        raise ValueError(
+            "RoboCasa GR-1 cannot rerun failed record ids: reset() is unseeded, so a record_id "
+            "does not identify a scene. Use --tasks to reevaluate the affected tasks."
+        )
 
     def create(
         self,

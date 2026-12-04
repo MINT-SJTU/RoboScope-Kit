@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import ROBOTWIN_ALL_TASKS, RoboTwinBenchmarkAdapter, RoboTwinRuntimeConfig
@@ -46,6 +48,23 @@ class RoboTwinBenchmarkFactory:
     def validate_suite(suite: str) -> None:
         if suite not in {"demo_clean", "demo_randomized"}:
             raise ValueError(f"robotwin does not support suite {suite!r}")
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"{request.suite}-{item.payload['task']}-episode-{index:04d}",
+             {**item.payload, "episode_start": index, "episodes": 1})
+            for index in range(item.payload["episode_start"],
+                               item.payload["episode_start"] + item.payload["episodes"])
+        ])
+        tasks = tuple(dict.fromkeys(item.payload["task"] for item in rerun.items))
+        if tasks:
+            adapter.config = replace(adapter.config, tasks=tasks)
+        return rerun
+
 
     def create(
         self,

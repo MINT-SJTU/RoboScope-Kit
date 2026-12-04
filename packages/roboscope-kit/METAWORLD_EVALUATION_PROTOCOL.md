@@ -277,3 +277,6 @@ protocol's per-training-goal evaluation.
 
 The RoboScope main score is not written into the paper leaderboard's `average` column. The paper `average`
 values are external data with per-paper aggregation that RoboScope does not control.
+
+Failed-episode rerun granularity, reproducibility limits and result provenance are documented in
+[failed-episode reruns](docs/failed-reruns.md).

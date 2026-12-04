@@ -219,6 +219,26 @@ evaluation's episodes.
 tasks and episodes per task. It describes the requested workload, before sharding. The summary marks a run
 reduced by `--tasks` or `--episodes` as partial, or, for a shard of it, names the shard and that workload. `--quick-test --tasks A,B` tests the first of them.
 
+To rerun failed episodes from an earlier evaluation, pass its run directory or `result.json` and choose a new
+output directory:
+
+```bash
+roboscope eval toy reach --policy ./reach_policy.py --rerun-failed ./previous-run \
+  --output-dir ./failed-rerun
+```
+
+Completed runs and `roboscope merge` outputs are accepted. Each benchmark plans from the failed record
+IDs: most rerun individual episodes; ManiSkill keeps each enclosing vector group, and MetaWorld and
+RoboCasa365 keep each enclosing task. RoboCasa GR-1 refuses record-based reruns because its resets are
+unseeded; use `--tasks`. Benchmarks affected by simulator history report an inexactness warning.
+
+The source stays untouched. Results record the failed and executed IDs, granularity and provenance, and
+are always partial and non-formal. No failures means no Policy is started and a reusable zero-episode
+result is written. Concurrency uses explicit flags, manifest defaults, this host's full-evaluation cache
+(read only), then K=1/g=1, capped to the workload. See
+[failed-episode reruns](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/docs/failed-reruns.md)
+for benchmark semantics, source requirements and incompatible flags.
+
 The CLI reserves the directory with an exclusively created `.run.lock` and removes it on normal exit,
 handled failure, or interruption. Ctrl-C, SIGTERM and SIGHUP (unless already ignored, as under `nohup`)
 stop the Workers, Policy Servers and CUDA MPS daemon before the CLI exits; SIGTERM and SIGHUP exit with

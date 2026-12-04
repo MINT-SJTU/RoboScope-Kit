@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import RLBenchBenchmarkAdapter, RLBenchRuntimeConfig
@@ -27,6 +29,28 @@ class RLBenchBenchmarkFactory:
         if suite not in SUITES:
             supported = ", ".join(SUITES)
             raise ValueError(f"rlbench does not support suite {suite!r}; supported suites: {supported}")
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+
+        def episodes(item):
+            segments = item.payload.get("segments", [item.payload])
+            return [
+                (f"{segment['task']}-episode-{index:02d}",
+                 {"task": segment["task"], "episodes": [index]})
+                for segment in segments for index in segment["episodes"]
+            ]
+
+        rerun = select_rerun(adapter, failed_record_ids, episodes)
+        # Formal RLBench's single item is replaced with independent non-formal task episodes.
+        rerun.items = tuple(replace(item, group_id=item.payload["task"]) for item in rerun.items)
+        tasks = tuple(dict.fromkeys(item.payload["task"] for item in rerun.items))
+        if tasks:
+            adapter.config = replace(adapter.config, tasks=tasks)
+        return rerun
 
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> RLBenchBenchmarkAdapter:
         selection = self.selection(request, manifest)

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .factories import BenchmarkRunRequest
+from .rerun import RerunSelection
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class Selection:
     counts: Mapping[str, int]
     full: Mapping[str, int]
     inexact: str | None = None
+    rerun: RerunSelection | None = None
 
     @property
     def tasks(self) -> tuple[str, ...]:
@@ -37,11 +39,29 @@ class Selection:
 
     @property
     def partial(self) -> bool:
-        return dict(self.counts) != dict(self.full)
+        return self.rerun is not None or dict(self.counts) != dict(self.full)
 
     def describe(self) -> dict[str, Any]:
         """The ``selection`` object of ``result.json``: the requested workload, before any sharding."""
 
+        if self.rerun is not None:
+            request = self.rerun.source_request
+            workload = {} if request is None else {"source_workload": {
+                "tasks": list(request.tasks) if request.tasks is not None else None,
+                "episodes": request.episodes, "quick_test": request.quick_test,
+            }}
+            return {
+                **workload,
+                "partial": True, "formal": False,
+                "episodes": len(self.rerun.executed_record_ids),
+                "full_episodes": sum(self.full.values()),
+                "failed_record_ids": list(self.rerun.failed_record_ids),
+                "executed_record_ids": list(self.rerun.executed_record_ids),
+                "granularity": self.rerun.granularity,
+                "source_kind": self.rerun.source_kind,
+                "work_items": list(self.rerun.item_ids),
+                "source_run": str(self.rerun.source_result.parent),
+            }
         description: dict[str, Any] = {
             "partial": self.partial,
             "episodes": sum(self.counts.values()),

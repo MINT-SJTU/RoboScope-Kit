@@ -235,3 +235,6 @@ Before reporting a score or throughput result:
 
 Image preprocessing and gripper conversion stay inside the Policy; the CALVIN adapter itself contains no
 model-specific imports.
+
+Failed-episode rerun granularity, reproducibility limits and result provenance are documented in
+[failed-episode reruns](docs/failed-reruns.md).

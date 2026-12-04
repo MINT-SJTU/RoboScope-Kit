@@ -16,6 +16,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 from roboscope_kit.runtime.benchmark.vulkan import VULKAN_ICD_DIRS, nvidia_vulkan_icd_env
 
@@ -82,6 +83,24 @@ class SimplerEnvBenchmarkFactory:
             raise ValueError(
                 f"simpler_env does not support suite {suite!r}; supported suites: {', '.join(SUITES)}"
             )
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (item.item_id, dict(item.payload))
+        ])
+        if rerun.items:
+            selection = {}
+            for item in rerun.items:
+                selection.setdefault(item.payload["variant"], []).extend(item.payload["indices"])
+            adapter.config = replace(
+                adapter.config, selection=tuple((key, tuple(indices)) for key, indices in selection.items()),
+            )
+        return rerun
+
 
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> SimplerEnvBenchmarkAdapter:
         tasks = self.selection(request, manifest).tasks

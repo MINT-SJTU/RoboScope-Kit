@@ -11,6 +11,7 @@ from statistics import mean
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkItem
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.rerun import select_rerun
 from roboscope_kit.runtime.benchmark.selection import select
 
 
@@ -114,6 +115,13 @@ class Factory:
     def validate_suite(suite):
         if suite not in ("test", "test_random"):
             raise ValueError("Expected test or test_random")
+
+    def create_rerun(self, request, manifest, failed_record_ids):
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [(item.item_id, {})])
+        chosen = set(rerun.executed_record_ids)
+        adapter.rows = [row for row in adapter.rows if row["case_id"] in chosen]
+        return rerun
 
     def create(self, request, manifest):
         remaining = dict(self.selection(request, manifest).counts)

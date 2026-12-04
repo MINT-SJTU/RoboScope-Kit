@@ -345,3 +345,6 @@ directory holds `run-identity.json`, `plan.jsonl`, `episodes/*.jsonl`, and `logs
 the comparison JSON. The records of the runs above have no public archive yet. Reproduce with the commands of
 section 1 and of the
 [RT-1-X example](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/rt1/README.md).
+
+Failed-episode rerun granularity, reproducibility limits and result provenance are documented in
+[failed-episode reruns](docs/failed-reruns.md).

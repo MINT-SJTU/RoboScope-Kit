@@ -488,3 +488,6 @@ checks both runs against the Kit manifest and rejects mismatched execution contr
 or episode-state digests, and logs without these fields.
 Keep the original episode records, manifests, logs, configuration, comparison and timing along with any
 acceptance result.
+
+Failed-episode rerun granularity, reproducibility limits and result provenance are documented in
+[failed-episode reruns](docs/failed-reruns.md).

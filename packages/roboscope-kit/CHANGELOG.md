@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- `roboscope eval --rerun-failed` plans failed record IDs per benchmark before Policy load, supports merged and zero-episode sources, preserves indivisible vector/task groups, and records executed IDs, granularity and provenance in `result.json`.
+
 ### Changed
 
 - The XPolicyLab example's `compare_native.py` describes every option in `--help`.
@@ -12,6 +16,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 - ManiSkill native comparison scripts exit cleanly after successful evaluation, avoiding SAPIEN 3 renderer teardown crashes; the upstream PPO source remains checksum-verified and runs through a clean-exit launcher.
 - ManiSkill asset preparation keeps download failure reasons in structured CLI diagnostics, cleans abandoned staging directories under the download lock, accepts read-only foreign-owned lock files, and records on-demand asset provenance.
+- Failed-episode reruns restore the source workload before preflight and execution, preserving RoboTwin's reduced episode counts and quick-test instruction semantics across repeated reruns. Scoped adapters avoid full-suite aggregation, camera and asset checks for unrun workloads; reruns borrow concurrency defaults without writing the full-evaluation cache.
 
 ## 0.12.1 - 2026-12-03
 

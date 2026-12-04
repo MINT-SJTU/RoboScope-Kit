@@ -501,6 +501,8 @@ def eval_runtime_argv(
     if args.checkpoint is not None:
         argv += ["--checkpoint-source", str(_absolute(args.checkpoint))]
     argv += ["--policy-config", str(policy_config)]
+    if args.rerun_failed is not None:
+        argv += ["--rerun-failed", str(_absolute(args.rerun_failed))]
     for flag, value in (
         ("--episodes", args.episodes),
         ("--tasks", args.tasks),
@@ -754,7 +756,7 @@ def run_suite(args: argparse.Namespace, suite: str, invocation: Invocation) -> d
     exit_code = run_runtime(invocation)
     summary = eval_summary(
         args.benchmark, suite, invocation.output_dir, exit_code, time.monotonic() - started,
-        reduced=args.tasks is not None or args.episodes is not None,
+        reduced=args.tasks is not None or args.episodes is not None or args.rerun_failed is not None,
     )
     if not args.json:
         print(format_eval_summary(summary), file=sys.stderr if exit_code else sys.stdout, flush=True)
@@ -1202,6 +1204,10 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--quick-test", action="store_true",
         help="run a short real evaluation with one Worker and one Server",
+    )
+    evaluate.add_argument(
+        "--rerun-failed", type=Path, metavar="RUN_DIR|RESULT_JSON",
+        help="rerun only failed episodes from a completed run",
     )
     evaluate.add_argument(
         "--eval-mode", choices=EVAL_MODES,

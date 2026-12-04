@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import (
@@ -34,6 +36,19 @@ class MetaworldBenchmarkFactory:
         if suite not in MT50_SUITES:
             supported = ", ".join(sorted(MT50_SUITES))
             raise ValueError(f"metaworld does not support suite {suite!r}; supported suites: {supported}")
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"{item.payload['task']}-goal-{index:02d}", dict(item.payload))
+            for index in range(item.payload["episodes"])
+        ], granularity="task")
+        if rerun.items:
+            adapter.config = replace(adapter.config, tasks=tuple(item.group_id for item in rerun.items))
+        return rerun
 
     def create(
         self,
@@ -96,7 +111,7 @@ class MetaworldBenchmarkFactory:
         episodes: int,
     ) -> MetaworldBenchmarkAdapter:
         self.validate_suite(request.suite)
-        if request.evaluation_config_path is None:
+        if request.evaluation_config_path is None and request.evaluation_config is None:
             raise ValueError("metaworld requires a resolved evaluation-config path")
         return MetaworldBenchmarkAdapter(
             MetaworldRuntimeConfig(
@@ -104,7 +119,8 @@ class MetaworldBenchmarkFactory:
                 suite=request.suite,
                 tasks=tasks,
                 episodes_per_task=episodes,
-                evaluation_config=load_evaluation_config(request.evaluation_config_path),
+                evaluation_config=(request.evaluation_config if request.evaluation_config is not None
+                                   else load_evaluation_config(request.evaluation_config_path)),
                 evaluation_config_path=request.evaluation_config_path,
                 cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),
                 render_backend=str(manifest.defaults.get("render_backend", "egl")),

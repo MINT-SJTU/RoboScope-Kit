@@ -412,3 +412,6 @@ control, observations, actions, horizons, termination, and scoring remain the pi
 Set `ROBOSCOPE_ROBOMIMIC_MODEL_CACHE=0` for the cache-off comparison. Work-item metadata separates
 initialization, reset, Policy reset/end, observation preparation, simulation, and inference round-trip
 times; overlapping worker sums are not wall-clock phase totals.
+
+Failed-episode rerun granularity, reproducibility limits and result provenance are documented in
+[failed-episode reruns](docs/failed-reruns.md).

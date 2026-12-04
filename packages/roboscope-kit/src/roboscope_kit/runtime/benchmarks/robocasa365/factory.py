@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import RoboCasa365BenchmarkAdapter, RoboCasa365RuntimeConfig
@@ -40,6 +42,19 @@ class RoboCasa365BenchmarkFactory:
     def validate_suite(suite: str) -> None:
         if suite not in SUITES:
             raise ValueError(f"unsupported RoboCasa365 suite {suite!r}; choose from {tuple(SUITES)}")
+
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"{item.payload['task']}-rollout-{ROLLOUT_LABEL_BASE + index}", dict(item.payload))
+            for index in range(item.payload["episodes"])
+        ], granularity="task")
+        if rerun.items:
+            adapter.config = replace(adapter.config, tasks=tuple(item.group_id for item in rerun.items))
+        return rerun
 
     def create(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,

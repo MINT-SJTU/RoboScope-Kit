@@ -179,7 +179,7 @@ def test_runtime_cli_prepares_assets_before_running(
     manifest = object()
     plan = SimpleNamespace(
         evaluation_config=None, policy=None, benchmark_spec=None,
-        gpu_devices=(), shard_kwargs={},
+        gpu_devices=(), shard_kwargs={}, selection=SimpleNamespace(rerun=None),
     )
     with pytest.raises(StopAfterPreparation):
         runtime_cli._run_evaluation(args, BenchmarkName.TOY, manifest, Factory(), plan, None)

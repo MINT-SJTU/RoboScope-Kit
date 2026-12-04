@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.rerun import RerunAdapter, select_rerun
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import RoboDojoBenchmarkAdapter, RoboDojoRuntimeConfig
@@ -32,6 +34,22 @@ class RoboDojoBenchmarkFactory:
         if protocol.get("source_revision") != SOURCE_REVISION or protocol.get("tasks") != TASK_EPISODES:
             raise ValueError("RoboDojo manifest does not match the pinned task protocol")
 
+    def create_rerun(
+        self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
+        failed_record_ids: tuple[str, ...],
+    ) -> RerunAdapter:
+        adapter = self.create(request, manifest)
+        rerun = select_rerun(adapter, failed_record_ids, lambda item: [
+            (f"{item.payload['task']}-{item.payload['seed']}-{index:04d}",
+             {**item.payload, "start": index, "count": 1, "layout_ids": [index]})
+            for index in range(item.payload["start"], item.payload["start"] + item.payload["count"])
+        ])
+        tasks = tuple(dict.fromkeys(item.payload["task"] for item in rerun.items))
+        if tasks:
+            adapter.config = replace(adapter.config, tasks=tasks)
+        return rerun
+
+
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> RoboDojoBenchmarkAdapter:
         selection = self.selection(request, manifest)
         return self._create(
@@ -41,7 +59,10 @@ class RoboDojoBenchmarkFactory:
 
     def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
         self.validate_suite(request.suite)
-        return select(request, {task: TASK_EPISODES[task] for task in SUITES[request.suite]})
+        return select(
+            request, {task: TASK_EPISODES[task] for task in SUITES[request.suite]},
+            inexact="process history changes the first frame of a selected layout",
+        )
 
     def create_probe(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest, concurrency: int

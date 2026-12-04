@@ -179,7 +179,13 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     task = str(item.payload["task"])
     seed = int(item.payload["seed"])
     start, count = int(item.payload["start"]), int(item.payload["count"])
-    if start < 0 or count < 1 or count != item.expected_results:
+    layout_ids = item.payload.get("layout_ids", list(range(start, start + count)))
+    if (
+        start < 0 or count < 1 or count != item.expected_results
+        or not isinstance(layout_ids, list) or len(layout_ids) != count
+        or any(type(index) is not int or index < 0 for index in layout_ids)
+        or len(set(layout_ids)) != count
+    ):
         raise ValueError("invalid RoboDojo layout shard")
     root = args.benchmark_root.resolve()
     if pending := pending_licenses(BenchmarkName.ROBODOJO, root.parent):
@@ -207,7 +213,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "ROBOSCOPE_ROBODOJO_STEP_UPDATES": "1" if args.step_observation_updates else "0",
         "ROBOSCOPE_ROBODOJO_OBSERVATION_QUEUE_SIZE": str(args.observation_queue_size),
         "ROBODOJO_RUN_ID": run_id,
-        "ROBODOJO_LAYOUT_IDS": json.dumps(list(range(start, start + count))),
+        "ROBODOJO_LAYOUT_IDS": json.dumps(layout_ids),
         "EVAL_NUM": str(count),
         # The user accepted these terms, as checked above.
         **accept_environment(BenchmarkName.ROBODOJO),
@@ -277,7 +283,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         raise RuntimeError(f"RoboDojo returned an incomplete shard; see {result_path}")
     rows = list(details.values())
     ids = [row.get("layout_id") for row in rows if isinstance(row, dict)]
-    expected = list(range(start, start + count))
+    expected = sorted(layout_ids)
     if len(rows) != count or len(set(ids)) != count or sorted(ids) != expected:
         raise RuntimeError(f"RoboDojo returned incorrect layout IDs; expected {expected}, got {ids}")
     records = []
