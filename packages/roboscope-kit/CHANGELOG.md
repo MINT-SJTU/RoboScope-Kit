@@ -46,6 +46,13 @@ Promotes `0.12.0rc1` to the stable `0.12.0` release (see `0.12.0rc1` below for f
 - Decouple PyPI and GitHub Releases from merges to `main`: releases now publish from version tags (`vX.Y.Z` or pre-release `vX.Y.Z{a,b,rc}N`) after validating package metadata, `uv.lock`, and `CHANGELOG.md`, and attach the checked wheel, sdist, and `SHA256SUMS` to the GitHub Release.
 - `roboscope build` writes a `*` `.gitignore` into the runtime install directory when none exists (skipping Git repository roots), so building a runtime inside a Git checkout leaves `git status` clean.
 - The RoboDojo build no longer needs Debian or Ubuntu, `dpkg`, or preinstalled `gcc`, `cmake`, or `ffmpeg`: it installs `cmake` and an `ffmpeg` with libx264 from conda-forge into `<install-dir>/tools` (and a conda-forge C compiler into `<install-dir>/build-tools` when the host lacks `gcc`). It stops before prompting or downloading when the host has glibc older than 2.35 (Ubuntu 22.04 or later, required by Isaac Sim 5.1 wheels). The RoboDojo Worker imports the running kit via `PYTHONPATH`, automatically bypasses selective HTTP proxies that block NVIDIA's Omniverse extension registry when direct HTTPS works, and reports a clear root cause when Isaac Sim 5.1 hits its `librtx.scenedb.plugin.so` crash on Blackwell GPUs with NVIDIA 595.x drivers.
+- RoboTwin's standalone `PolicySocketClient` (`benchmarks/robotwin/roboscope_robotwin_launcher.py`) now sends
+  MessagePack (`RSKM`) frames, with `ndarray` values as raw `bin`, after the Policy server's `health` reply
+  lists `msgpack`, and decodes `RSKM` responses. It falls back to JSON plus base64 when the server does not list
+  `msgpack`, when `ROBOSCOPE_POLICY_ENCODING=json` is set (no probe is sent), or when `msgpack` cannot be
+  imported in RoboTwin's interpreter. The launcher still parses as CPython 3.8. Unset
+  `ROBOSCOPE_POLICY_ENCODING` now means negotiated MessagePack for RoboTwin, as the issue proposes; the other
+  benchmarks keep their JSON default (#146).
 
 ### Performance
 
