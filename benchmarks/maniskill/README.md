@@ -32,6 +32,13 @@ full benchmark. The current manifest has 77 profiles across eleven suites; all
 ## Build and run
 
 ```bash
+roboscope build maniskill
+```
+
+Or build from a clone into a custom directory (set `KIT_PYTHON` to a Python with `roboscope-kit` installed when `python3` does not have it):
+
+```bash
+KIT_PYTHON=/path/to/kit/python \
 MANISKILL_ASSET_DIR=/path/to/shared/assets \
 MANISKILL_ASSET_SUITES=official_ppo_state_v1 \
 UV_BIN=/path/to/uv bash benchmarks/maniskill/build-runtime.sh /path/to/runtime
@@ -41,16 +48,16 @@ UV_BIN=/path/to/uv bash benchmarks/maniskill/build-runtime.sh /path/to/runtime
 
 The builder verifies the source and PhysX hashes, installs pinned dependencies and selected assets,
 records provenance and runs one-/two-lane GPU diagnostic self-tests. Use an empty install prefix.
-Select additional
-asset suites with `MANISKILL_ASSET_SUITES` and a verified archive cache with
+When `roboscope eval maniskill` runs a suite whose task assets are not yet in the runtime directory,
+the adapter runs `<runtime>/prepare-assets.py --download` automatically for the selected tasks.
+Select additional asset suites ahead of time with `MANISKILL_ASSET_SUITES` and a verified archive cache with
 `MANISKILL_ASSET_ARCHIVE_DIR`; `MANISKILL_ASSET_TASKS` selects additional comma-separated task IDs.
 The Clutter archive override recovers the exact original 5,000-episode file from a checksum-pinned
 author archive. Asset availability and terms are recorded separately from task
 validation. Keep weights, assets, caches and raw results outside Git.
 
-Set the Python and repository paths in the [Policy configuration](../../examples/maniskill/roboscope-policy.json),
-then follow the [official PPO example](../../examples/maniskill/README.md) for `--self-test`,
-real-model `--quick-test`, full evaluation and native GPU-vectorized comparison commands.
+Follow the [official PPO example](../../examples/maniskill/README.md) for `roboscope check`, real-model
+`--quick-test`, full evaluation and native GPU-vectorized comparison commands.
 The separate [Octo-small example](../../examples/maniskill/OCTO.md) serves `bridge_rgb_v1`.
 Additional examples document [eight task-trained NEWT candidates](../../examples/maniskill/NEWT.md)
 and the [author Panda Octo candidate](../../examples/maniskill/PANDA_OCTO.md), restricted to

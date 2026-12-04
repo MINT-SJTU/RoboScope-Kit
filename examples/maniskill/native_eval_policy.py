@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
+from clean_exit import exit_after_success
 
 
 def numpy(value):
@@ -291,6 +292,9 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.trajectory_dir:
         args.trajectory_dir.mkdir(parents=True, exist_ok=False)
+    from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
+
+    os.environ.update(nvidia_vulkan_icd_env())
     from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
     from roboscope_kit.runtime.benchmarks.maniskill.profile import (
         physx_library_sha256,
@@ -557,4 +561,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    exit_after_success(main)

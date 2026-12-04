@@ -10,13 +10,12 @@ set -Eeuo pipefail
 #     roboscope_robotwin_launcher.py   runs RoboTwin's evaluator inside env/
 #     roboscope_robotwin_render.py     the render service of render_mode central, imported by the launcher
 #     roboscope_robotwin_seed_scan.py  the scanner whose SHA-256 the seed generations record
-#     seed-cache-v2.tar.gz             the frozen seed archive
+#     seed-cache-v3.tar.gz             the frozen seed archive named in benchmark-manifest.json
 #     seed-cache/<suite>/<task>.pkl    the archive extracted; used by --quick-test
 #     seed-generations/<digest>/       one verified generation per suite; used by formal runs
 #
 # Usage: build-runtime.sh [--curobo-commit <sha>] [--assets-source <dataset>] <install-dir>
-# Then:  python -m roboscope_kit.runtime.benchmark --benchmark robotwin \
-#          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
+# Then:  roboscope eval robotwin <suite> --runtime <install-dir> ...
 #
 # Environment:
 #   KIT_PYTHON                     Python with roboscope-kit installed (default python3); builds the
@@ -87,7 +86,6 @@ MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 LAUNCHER="${SCRIPT_DIR}/roboscope_robotwin_launcher.py"
 RENDER_SERVICE="${SCRIPT_DIR}/roboscope_robotwin_render.py"
 SCANNER="${SCRIPT_DIR}/roboscope_robotwin_seed_scan.py"
-SEED_ARCHIVE="${SCRIPT_DIR}/seed-cache-v2.tar.gz"
 ENV_PREFIX="${INSTALL_DIR}/env"
 ENV_PYTHON="${ENV_PREFIX}/bin/python"
 ROBOTWIN_ROOT="${INSTALL_DIR}/RoboTwin"
@@ -98,7 +96,7 @@ if [[ "$(uname -s):$(uname -m)" != "Linux:x86_64" ]]; then
   echo "RoboTwin runtime builds require Linux x86_64" >&2
   exit 3
 fi
-for required in "${CONDA_SPECS}" "${REQUIREMENTS}" "${MANIFEST}" "${LAUNCHER}" "${RENDER_SERVICE}" "${SCANNER}" "${SEED_ARCHIVE}"; do
+for required in "${CONDA_SPECS}" "${REQUIREMENTS}" "${MANIFEST}" "${LAUNCHER}" "${RENDER_SERVICE}" "${SCANNER}"; do
   [[ -f "${required}" ]] || {
     echo "RoboTwin runtime input is missing: ${required}" >&2
     exit 3
@@ -199,7 +197,13 @@ PY
 }
 BASE_COMMIT="$(manifest_value benchmark_protocols.robotwin.robotwin_runtime_base_commit)"
 RUNTIME_COMMIT="$(manifest_value benchmark_protocols.robotwin.robotwin_runtime_commit)"
+SEED_ARCHIVE_NAME="$(manifest_value runtime.seed_cache_archive_path)"
+SEED_ARCHIVE="${SCRIPT_DIR}/${SEED_ARCHIVE_NAME}"
 SEED_ARCHIVE_SHA256="$(manifest_value runtime.seed_cache_archive_sha256)"
+[[ -n "${SEED_ARCHIVE_NAME}" && "${SEED_ARCHIVE_NAME}" != */* && -f "${SEED_ARCHIVE}" ]] || {
+  echo "RoboTwin frozen seed archive is missing: ${SEED_ARCHIVE}" >&2
+  exit 3
+}
 [[ "${BASE_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || {
   echo "RoboTwin base commit is not a 40-character hash: ${BASE_COMMIT}" >&2
   exit 3
@@ -466,14 +470,17 @@ install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 install -m 0644 "${LAUNCHER}" "${INSTALL_DIR}/roboscope_robotwin_launcher.py"
 install -m 0644 "${RENDER_SERVICE}" "${INSTALL_DIR}/roboscope_robotwin_render.py"
 install -m 0644 "${SCANNER}" "${INSTALL_DIR}/roboscope_robotwin_seed_scan.py"
-install -m 0644 "${SEED_ARCHIVE}" "${INSTALL_DIR}/seed-cache-v2.tar.gz"
-[[ "$(sha256sum "${INSTALL_DIR}/seed-cache-v2.tar.gz" | awk '{print $1}')" == "${SEED_ARCHIVE_SHA256}" ]] || {
+install -m 0644 "${SEED_ARCHIVE}" "${INSTALL_DIR}/${SEED_ARCHIVE_NAME}"
+[[ "$(sha256sum "${INSTALL_DIR}/${SEED_ARCHIVE_NAME}" | awk '{print $1}')" == "${SEED_ARCHIVE_SHA256}" ]] || {
   echo "RoboTwin frozen seed archive differs from the benchmark manifest" >&2
   exit 5
 }
+for stale_archive in "${INSTALL_DIR}"/seed-cache-v*.tar.gz; do
+  [[ -e "${stale_archive}" && "$(basename -- "${stale_archive}")" != "${SEED_ARCHIVE_NAME}" ]] && rm -f -- "${stale_archive}"
+done
 # The archive holds seed-cache/<suite>/<task>.pkl for both suites.
 rm -rf -- "${INSTALL_DIR}/seed-cache"
-tar -xzf "${INSTALL_DIR}/seed-cache-v2.tar.gz" --no-same-owner -C "${INSTALL_DIR}"
+tar -xzf "${INSTALL_DIR}/${SEED_ARCHIVE_NAME}" --no-same-owner -C "${INSTALL_DIR}"
 
 # Formal runs read seed-generations/<digest>/. Each generation's digest covers the
 # protocol identity, the runtime commit, the suite's task config, the scanner's
@@ -522,6 +529,5 @@ echo "RoboTwin base commit ${BASE_COMMIT} -> runtime commit ${RUNTIME_COMMIT}"
 echo "cuRobo at ${ACTUAL_CUROBO_COMMIT} installed at RoboTwin/envs/curobo"
 
 rm -rf -- "${INSTALL_DIR}/self-test"
-"${KIT_PYTHON}" -m roboscope_kit.runtime.benchmark --benchmark robotwin --self-test \
-  --benchmark-manifest "${INSTALL_DIR}/benchmark-manifest.json" \
+"${KIT_PYTHON}" -m roboscope_kit check robotwin "${INSTALL_DIR}" \
   --output-dir "${INSTALL_DIR}/self-test"

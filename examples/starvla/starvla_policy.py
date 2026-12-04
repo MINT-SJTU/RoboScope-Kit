@@ -29,11 +29,14 @@ from roboscope_kit.server import run
 if TYPE_CHECKING:
     from starvla_full_checkpoint import LoadedStarVLA
 
+    from roboscope_kit.contracts import BenchmarkSpec
+
 CHECKPOINT_SUFFIXES = frozenset({".pt", ".safetensors"})
 DTYPES = frozenset({"bfloat16", "float16", "float32"})
 OFFLINE_ENVIRONMENT = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE")
 # Pinned StarVLA training and native evaluation clients both use 224x224 inputs.
 STARVLA_IMAGE_SIZE = (224, 224)
+METAWORLD_DEFAULT_SHAPE = (480, 480, 3)
 ImagePreprocessor = Callable[[np.ndarray], np.ndarray]
 
 
@@ -94,6 +97,7 @@ class StarVLAPolicy(Policy):
         from starvla_base_assets import ensure_starvla_base_model
 
         image_preprocessor = _image_preprocessor(context.benchmark.name)
+        _require_declared_cameras(context.benchmark)
         checkpoint, run_dir = resolve_starvla_run_snapshot(context.checkpoint_path)
         ensure_starvla_base_model(run_dir)
         self._enter_offline_environment()
@@ -166,6 +170,10 @@ class StarVLAPolicy(Policy):
         return self.act_batch((observation,))[0]
 
     def act_batch(self, observations: tuple[Observation, ...]) -> tuple[ActionChunk, ...]:
+        return tuple(self._action_chunk(row) for row in self._predict_normalized(observations))
+
+    def _predict_normalized(self, observations: tuple[Observation, ...]) -> np.ndarray:
+        """Run the framework on a batch and return its (batch, action_horizon, action_dim) prediction."""
         if (
             self.framework is None
             or self.norm_processor is None
@@ -204,16 +212,21 @@ class StarVLAPolicy(Policy):
             raise ValueError(
                 f"StarVLA returned normalized action shape {normalized.shape}; expected {expected}"
             )
-        return tuple(self._action_chunk(row) for row in normalized)
+        return normalized
 
-    def _action_chunk(self, normalized: np.ndarray) -> ActionChunk:
-        """Unnormalize, slice, and transform one (action_horizon, action_dim) prediction."""
+    def _unnormalize(self, normalized: np.ndarray) -> np.ndarray:
+        """Invert the training normalization of one (action_horizon, action_dim) prediction."""
         expected = (self.config.action_horizon, self.config.action_dim)
-        actions = np.asarray(self.norm_processor.unapply_actions(normalized), dtype=np.float32)
+        actions = np.asarray(self.norm_processor.unapply_actions(normalized))
         if actions.shape != expected:
             raise ValueError(
                 f"StarVLA returned unnormalized action shape {actions.shape}; expected {expected}"
             )
+        return actions
+
+    def _action_chunk(self, normalized: np.ndarray) -> ActionChunk:
+        """Unnormalize, slice, and transform one (action_horizon, action_dim) prediction."""
+        actions = self._unnormalize(normalized)
         actions = np.array(actions[: self.config.execute_horizon], dtype=np.float32, copy=True, order="C")
         for transform in self.config.transforms:
             transform.apply(actions)
@@ -426,11 +439,27 @@ def _image_preprocessor(benchmark_name: str) -> ImagePreprocessor:
         "libero_pro": _resize_image_with_pil,
         "calvin": _resize_calvin_image,
         "metaworld": _resize_image_with_opencv,
+        "simpler_env": _resize_image_with_opencv,
     }
     try:
         return preprocessors[benchmark_name]
     except KeyError:
         raise ValueError(f"StarVLA Policy does not support benchmark {benchmark_name!r}") from None
+
+
+def _require_declared_cameras(benchmark: BenchmarkSpec) -> None:
+    """Refuse the default MetaWorld camera when benchmark-config.json declares another image size."""
+
+    path = Path(__file__).with_name("benchmark-config.json")
+    declared = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    shapes = {feature.name: feature.shape for feature in benchmark.features}
+    for camera in declared.get(benchmark.name, {}).get("cameras", ()):
+        shape = (camera["output_height"], camera["output_width"], 3)
+        if shapes[camera["feature"]] == METAWORLD_DEFAULT_SHAPE != shape:
+            raise ValueError(
+                f"{camera['feature']} is the default {METAWORLD_DEFAULT_SHAPE}, not the {shape} of "
+                "benchmark-config.json, which was not applied: name starvla_policy.py in --policy"
+            )
 
 
 def _latest_image_frame(image: np.ndarray, name: str) -> np.ndarray:

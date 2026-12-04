@@ -1,5 +1,5 @@
 # Linux x86_64 / CPython 3.11.15 simulator lock, resolved on 2026-11-06.
-# ManiSkill and roboscope-kit are installed from pinned/local source by build-runtime.sh.
+# ManiSkill is installed from pinned source by build-runtime.sh; roboscope-kit is imported via PYTHONPATH.
 Markdown==3.8
 Werkzeug==3.1.3
 absl-py==2.5.1

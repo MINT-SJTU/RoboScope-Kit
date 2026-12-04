@@ -58,14 +58,17 @@ Use a fresh install directory when migrating a Python 3.8 runtime.
 Run an evaluation with the kit installed in any supported Python:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark calvin --suite task_ABC_D --checkpoint-source /models/my-checkpoint \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/calvin-task_ABC_D
+roboscope eval calvin task_ABC_D \
+    --checkpoint ./models/my-checkpoint \
+    --runtime <install-dir> \
+    --policy my_policy.py \
+    --output-dir ./runs/calvin-task_ABC_D
 ```
 
-`--self-test` with the same manifest checks that every runtime path exists. Results, progress, and logs
+`--episodes N` evaluates the first `N` of the 1,000 sequences. `--tasks` does not apply, because every sequence
+chains five tasks.
+
+`roboscope check` with the same manifest checks that every runtime path exists. Results, progress, and logs
 are written under `--output-dir`.
 
 Use a new or empty output directory for each evaluation or self-test. A directory containing only
@@ -88,11 +91,11 @@ For the StarVLA demo, set `inference.action_noise_seed: 0` and `inference.max_ba
 snapshot's `config.yaml`. Use the same seed for both modes when making a comparison.
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark calvin --suite task_D_D --checkpoint-source /models/starvla-calvin \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --eval-mode fast --concurrency 16 --replicas 1 --output-dir /runs/calvin-task_D_D-fast
+roboscope eval calvin task_D_D \
+    --checkpoint ./models/starvla-calvin \
+    --runtime <install-dir> \
+    --policy my_policy.py \
+    --eval-mode fast --concurrency 16 --replicas 1 --output-dir ./runs/calvin-task_D_D-fast
 ```
 
 The initial action noise is seeded by episode ID and observation step, independent of batch position.
@@ -111,7 +114,7 @@ met their equivalence margins. [Three-seed results and action diagnostics](https
 ## 2. User policy lifecycle
 
 The user entrypoint implements `Policy` from `roboscope_kit` and calls `run(policy)`. The runtime
-starts one process per Policy replica with the command from `--policy-config` and injects a Unix socket
+starts one process per Policy replica with the command from `--policy` and injects a Unix socket
 through `ROBOSCOPE_INFERENCE_SOCKET`. The runtime then calls:
 
 1. `Policy.load(SessionContext)` once per replica;

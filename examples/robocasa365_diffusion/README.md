@@ -48,11 +48,11 @@ directory or `PYTHONPATH`.
 From the repository root, with `uv` available:
 
 ```bash
-bash examples/robocasa365_diffusion/install-policy.sh /sim/robocasa365-policy
+bash examples/robocasa365_diffusion/install-policy.sh ./runtimes/robocasa365-policy
 
-HF_HOME=/sim/robocasa365-policy/huggingface \
-  /sim/robocasa365-policy/env/bin/python \
-  examples/robocasa365_diffusion/download_model.py /models/robocasa365-diffusion
+HF_HOME=./runtimes/robocasa365-policy/huggingface \
+  ./runtimes/robocasa365-policy/env/bin/python \
+  examples/robocasa365_diffusion/download_model.py ./models/robocasa365-diffusion
 ```
 
 Set `ROBOSCOPE_POLICY_PYTHON` to an existing Python 3.11 executable to avoid
@@ -66,12 +66,11 @@ cached and downloaded archives. `install_sources.py` can also run directly with
 any Python 3.11 interpreter before installing GPU dependencies.
 
 This creates `model.ckpt` and a local `clip/` encoder directory. Pass the model
-directory as `--checkpoint-source`. `load()` uses the provided
+directory as `--checkpoint`. `load()` uses the provided
 `SessionContext.checkpoint_path`; it also accepts a checkpoint file with `clip/`
 as its sibling. The MetaWorld StarVLA checkpoint is incompatible and is rejected.
 
-Replace paths in `roboscope-policy.json` with your absolute Python, repository
-and working-directory paths. In an EvoStudio adaptation container,
+In an EvoStudio adaptation container,
 `/workspace/user_policy.py` can symlink to this example's `policy.py`, preserving
 access to its adjacent metadata and downloader module. Set that entrypoint in
 `/workspace/evostudio-policy.json`.
@@ -147,33 +146,32 @@ Run the official evaluator for each task, in the inference environment with
 (the version in upstream `conda_environment.yaml`; it is pure Python):
 
 ```bash
-HF_HOME=/models/huggingface HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 \
-/sim/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/run_native.py \
-  --task CloseBlenderLid --simulator /sim/robocasa365 --gym-source /sim/gym-0.21.0 \
-  --diffusion-policy /sim/robocasa365-policy/diffusion_policy \
-  --checkpoint /models/robocasa365-diffusion/model.ckpt \
-  --output /results/native-a/CloseBlenderLid
+HF_HOME=./models/huggingface HF_HUB_OFFLINE=1 PYTHONHASHSEED=42 \
+./runtimes/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/run_native.py \
+  --task CloseBlenderLid --simulator ./runtimes/robocasa365 --gym-source ./gym-0.21.0 \
+  --diffusion-policy ./runtimes/robocasa365-policy/diffusion_policy \
+  --checkpoint ./models/robocasa365-diffusion/model.ckpt \
+  --output ./runs/native-a/CloseBlenderLid
 ```
 
-Run the Kit CLI with the same tracing (all arguments pass to
-`python -m roboscope_kit.runtime.benchmark`):
+Run the Kit CLI with the same tracing (all arguments pass to `roboscope` unchanged):
 
 ```bash
-PYTHONHASHSEED=42 ROBOCASA365_TRACE_DIR=/results/kit/trace \
+PYTHONHASHSEED=42 ROBOCASA365_TRACE_DIR="$PWD/runs/kit/trace" \
 python examples/robocasa365_diffusion/run_kit.py \
-  --benchmark robocasa365 --suite target50 --episodes 5 \
-  --benchmark-manifest /sim/robocasa365/benchmark-manifest.json \
-  --policy-config /workspace/robocasa365-policy.json \
-  --checkpoint-source /models/robocasa365-diffusion \
-  --concurrency 4 --replicas 1 --cuda-mps --output-dir /results/kit/result
+  eval robocasa365 target50 --episodes 5 \
+  --runtime ./runtimes/robocasa365 \
+  --policy "./runtimes/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/policy.py" \
+  --checkpoint ./models/robocasa365-diffusion \
+  --concurrency 4 --replicas 1 --cuda-mps --output-dir ./runs/kit/result
 ```
 
 Then pair two native passes with one or more Kit runs:
 
 ```bash
 python examples/robocasa365_diffusion/compare_rollouts.py \
-  --native /results/native-a /results/native-b --kit serial=/results/kit \
-  --output /results/comparison.json
+  --native ./runs/native-a ./runs/native-b --kit serial=./runs/kit \
+  --output ./runs/comparison.json
 ```
 
 `compare_rollouts.py` rejects missing, duplicate or unknown episodes and any
@@ -190,7 +188,7 @@ requires every prepared feature and the first action chunk to match exactly.
 
 ```bash
 python examples/robocasa365_diffusion/compare_native.py \
-  --checkpoint /models/robocasa365-diffusion \
-  --batch /results/kit/result/evidence/worker-000/CloseBlenderLid-first-batch.npz \
-  --output /results/first-batch-parity.json
+  --checkpoint ./models/robocasa365-diffusion \
+  --batch ./runs/kit/result/evidence/worker-000/CloseBlenderLid-first-batch.npz \
+  --output ./runs/first-batch-parity.json
 ```

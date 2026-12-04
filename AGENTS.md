@@ -6,14 +6,14 @@ This repository owns the `roboscope-kit` Python package (import name `roboscope_
 adapters, the benchmark manifests and simulator build scripts, and their documentation. Do not put robot control,
 training, dataset collection, or generic LeRobot engine code here.
 
-A change is complete when it is committed, carries the required version bump, and is merged.
+A change is complete when it is committed, verified, and merged.
 
 ## Where things live
 
 | Path | Owns |
 | --- | --- |
 | `packages/roboscope-kit/` | The public `Policy` API, protocol client and server, benchmark runtime, and the evaluation protocol documents |
-| `benchmarks/<benchmark>/` | The benchmark's `benchmark-manifest.json`, the `build-runtime.sh` that builds its pinned simulator environment, and its pin files; RoboTwin also has its launcher and seed-cache tooling |
+| `benchmarks/<benchmark>/` | The benchmark's `benchmark-manifest.json`, the `build-runtime.sh` that builds its pinned simulator environment, and its pin files; RoboTwin also has its launcher and seed-cache tooling. The built-in `toy` ships complete: its manifest, reference checkpoint, example Policy and guide, with no build script |
 | `examples/starvla/` | The StarVLA `Policy` and one demo per benchmark, including the configurations behind the RoboScope Kit technical report |
 | `examples/xvla/` | The X-VLA `Policy` example: a stateful Policy serving several benchmarks |
 | `examples/xpolicylab/` | An XPolicyLab `Policy` example: serves any XPolicyLab policy on RoboDojo, validated with Simate-beta |
@@ -48,18 +48,43 @@ for every upstream split and every baseline checkpoint (acceptance §0).
 Inventory the complete requested upstream task scope and validate every task; label partial work as
 partial and do not claim full acceptance while tasks or native comparisons are missing.
 
-## Versioning and releases
+## Branches, versioning, and releases
 
-Every code change bumps the `roboscope-kit` version in both `packages/roboscope-kit/pyproject.toml` and
-`packages/roboscope-kit/uv.lock`, and adds an entry to `packages/roboscope-kit/CHANGELOG.md`. Head the entry
-`## <version> - <YYYY-MM-DD>` with the merge date, never `Unreleased`: merging the version publishes it. A code
-change without a version bump is incomplete. Documentation-only changes do not need a bump.
+`main` is the active development branch and keeps a `.dev0` development version (for example `0.12.0.dev0`)
+in `packages/roboscope-kit/pyproject.toml` and `packages/roboscope-kit/uv.lock`. Regular pull requests keep
+that version unchanged and record user-visible changes under `## Unreleased` in
+`packages/roboscope-kit/CHANGELOG.md`, grouped under `### Added`, `### Changed`, `### Performance`, or
+`### Fixed` (Keep a Changelog format).
 
-GitHub Actions is the only PyPI publisher. When a commit on `main` carries a version that is not on PyPI
-yet, the `SDK compatibility` workflow builds the wheel and sdist, runs the full compatibility matrix,
-uploads with the `PYPI_API_TOKEN` repository secret, and verifies the published hashes and a clean install.
-Pull requests never publish. To retry a failed upload, run the workflow manually on `main`. Do not upload
-to PyPI by hand.
+Versioning follows Semantic Versioning (`0.x.y` during Beta):
+
+- Minor (`0.X.0`): new benchmark integrations, CLI changes, or breaking public API changes.
+- Patch (`0.X.Y`): bug fixes, non-breaking performance improvements, and `build-runtime.sh` or manifest fixes.
+- Pre-release (`0.X.Yrc1`, `0.X.Yb1`): tagged explicitly when early downstream validation via
+  `pip install --pre` is needed.
+
+GitHub Actions (`.github/workflows/sdk-compatibility.yml`) is the sole publisher and publishes only from
+version tags (`v<version>`). Pull requests and pushes to `main` or `release/*` run the full compatibility
+matrix without publishing.
+
+To cut a release:
+
+1. Verify the release scope on real GPU hardware as needed (including `roboscope check toy` and any modified
+   benchmarks).
+2. Open and merge a `chore(release): release <version>` PR that sets `<version>` in
+   `packages/roboscope-kit/pyproject.toml` and `packages/roboscope-kit/uv.lock`, and moves the released notes
+   from `## Unreleased` in `packages/roboscope-kit/CHANGELOG.md` into one categorized
+   `## <version> - <YYYY-MM-DD>` section (`### Added`, `### Changed`, `### Performance`, `### Fixed`),
+   leaving older published sections unchanged.
+3. Push the matching `v<version>` tag on the merged release commit. GitHub Actions validates the tag,
+   `uv.lock`, and changelog section, builds the wheel and sdist, runs the full Python compatibility matrix,
+   uploads to PyPI with `PYPI_API_TOKEN`, verifies hashes and a clean install, and creates the GitHub Release
+   with the changelog notes and attached artifacts. To retry a failed release, run the `SDK compatibility`
+   workflow manually on the same `v<version>` tag.
+4. On `main`, follow a release by bumping `pyproject.toml` and `uv.lock` back to the next `.dev0` version.
+
+To patch an earlier minor release after `main` has moved ahead, create an on-demand `release/0.X` branch
+from `v0.X.Y`, cherry-pick the fix via PR, prepare the patch release commit, and tag `v0.X.(Y+1)`.
 
 ## Documentation
 
@@ -106,10 +131,11 @@ Examples:
 
 ## Pull request merges
 
-Squash and merge pull requests, using the PR title as the squash commit title. Delete the head branch after
-its PR is merged; fork contributors can delete their own branches. Before merging, check for open PRs that
-use the head branch as their base: deleting it can retarget them, so check their base and diff afterwards.
-Keep long-lived branches such as `website-dist`.
+Squash and merge pull requests into `main` (or `release/*` for backports) once `SDK compatibility gate`
+passes, using the PR title as the squash commit title. Delete the head branch after its PR is merged; fork
+contributors can delete their own branches. Before merging, check for open PRs that use the head branch as
+their base: deleting it can retarget them, so check their base and diff afterwards. Keep long-lived branches
+such as `website-dist` and active `release/*` branches.
 
 ## Python compatibility
 
@@ -137,5 +163,5 @@ python -m ruff check src tests ../../benchmarks/robotwin
 ```
 
 For a build script change, run `bash -n` and `shellcheck` on it. Real builds, simulator episodes, and model
-loading need Linux x86_64, a GPU, and network access; after a build, check it with the kit's
-`--self-test --benchmark-manifest <install-dir>/benchmark-manifest.json`.
+loading need Linux x86_64, a GPU, and network access; after a build, check it with
+`roboscope check <benchmark> <install-dir>`.

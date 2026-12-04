@@ -42,7 +42,7 @@ The LIBERO simulator is not a dependency of `roboscope-kit`. Build it with
    in the LIBERO interpreter as a worker does, and checks both resolve to the install;
 4. copies
    [`benchmark-manifest.json`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero/benchmark-manifest.json)
-   into `<install-dir>` and runs the kit's `--self-test` against it.
+   into `<install-dir>` and runs `roboscope check` against it.
 
 The kit side of steps 3 and 4 runs in `KIT_PYTHON` (default `python3`), which must import `roboscope_kit`
 from a source tree, as described below. Every `runtime` path in the manifest is relative to the manifest
@@ -67,11 +67,11 @@ tree's `src`, or, for a pip install, a directory that links just the package, so
 Run an evaluation from that kit, in any supported Python:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark libero --suite libero_10 --checkpoint-source /models/my-checkpoint \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/libero_10
+roboscope eval libero libero_10 \
+    --checkpoint ./models/my-checkpoint \
+    --runtime <install-dir> \
+    --policy my_policy.py \
+    --output-dir ./runs/libero_10
 ```
 
 Supported suites are:
@@ -84,8 +84,9 @@ libero_10
 libero_90
 ```
 
-`--episodes N` sets the number of episodes evaluated for every task; it defaults to the manifest's
-`episodes`, 50. `--quick-test` runs a short real evaluation (section 9). Simulator commands, sockets,
+`--episodes N` evaluates initial states `0..N-1` of every task; it defaults to the manifest's `episodes`, 50,
+and cannot exceed 50. `--tasks 0,3` evaluates only these task ids. Reduced runs are marked partial, and their
+episodes may differ from the full evaluation's (section 11). `--quick-test` runs a short real evaluation (section 9). Simulator commands, sockets,
 ports, K, and g are runtime internals and are not part of the user contract.
 
 ### Checkpoint source
@@ -95,7 +96,7 @@ ports, K, and g are runtime internals and are not part of the user contract.
 - Relative paths and remote URLs are rejected. Download or otherwise prepare the checkpoint locally before
   running the evaluation.
 
-## 2. User Policy process contract
+## 2. User Policy process
 
 The user entrypoint installs `roboscope-kit`, implements `Policy`, and ends with:
 
@@ -104,22 +105,9 @@ if __name__ == "__main__":
     run(UserPolicy())
 ```
 
-The runtime reads the Policy process contract from `--policy-config`:
-
-```json
-{
-  "schema_version": 2,
-  "command": [
-    "/opt/user/bin/python",
-    "/workspace/user_policy.py"
-  ],
-  "cwd": "/workspace"
-}
-```
-
-`command` must be a non-empty string array whose executable is an absolute, runnable file, and `cwd` must
-be an existing absolute directory. The runtime validates the file at the start of every run, before any
-Policy starts.
+`--policy` is the command that starts the entrypoint, as typed in a terminal: a script, or a program with its
+arguments and environment variables. It starts in the directory `roboscope` runs in. The command is checked at
+the start of every run, before any Policy starts: its program must exist and be executable.
 
 For every inference replica the runtime:
 
@@ -203,7 +191,7 @@ action.
 ## 5. Episode protocol
 
 A scored evaluation runs every task of the requested suite in ascending task-id order; a quick test runs
-task `0` only. For every selected task, episodes use indices `0..episodes-1`. The value must not exceed the
+task `0`, or the first of `--tasks`, only. For every selected task, episodes use indices `0..episodes-1`. The value must not exceed the
 50 initial states every official LIBERO task ships.
 
 The environment seed is the manifest's `seed`, `7`. It is applied once when a worker creates a task
@@ -298,7 +286,7 @@ Every file is written under `--output-dir`:
 | `autotune/policy-pool/` | Policy replica logs of an autotuned run; the same replicas serve the probes and the scored pass |
 | `autotune/candidate-k<K>-g<G>/` | Each probe's own manifest, result, events, worker logs, and queue |
 | `video/` | One MP4 per episode, `task-<TT>-episode-<EE>-<success\|failure>.mp4`, when the manifest sets `save_videos: true`; never written by a quick test |
-| `self-test.json` | The runtime paths `--self-test` checked |
+| `self-test.json` | The runtime paths `roboscope check` checked |
 
 ## 8. Error contract
 
@@ -321,8 +309,8 @@ scheduler logs outside the output directory. The examples below allocate a fresh
 
 ```bash
 SELF_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-self-test.XXXXXX")
-python -m roboscope_kit.runtime.benchmark --benchmark libero --self-test \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json --output-dir "$SELF_TEST_OUTPUT"
+roboscope check libero <install-dir>/benchmark-manifest.json \
+    --output-dir "$SELF_TEST_OUTPUT"
 ```
 
 This needs no checkpoint, Policy, or GPU. It checks that the manifest supports LIBERO and that its
@@ -333,9 +321,9 @@ it as its last step.
 
 ```bash
 QUICK_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-quick-test.XXXXXX")
-python -m roboscope_kit.runtime.benchmark --benchmark libero --suite <suite> --quick-test \
-    --checkpoint-source <checkpoint> --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir "$QUICK_TEST_OUTPUT"
+roboscope eval libero <suite> --quick-test \
+    --checkpoint <checkpoint> --runtime <install-dir> \
+    --policy my_policy.py --output-dir "$QUICK_TEST_OUTPUT"
 ```
 
 Quick test fixes task id `0`, `K=1`, `g=1`, one episode, and disables video. It verifies checkpoint access,
@@ -349,14 +337,14 @@ and aggregation must all match this protocol.
 
 ## 10. LIBERO+
 
-LIBERO+ (`--benchmark libero_plus`, protocol `libero-plus-v1`) runs the LIBERO worker above against the
+LIBERO+ (`roboscope eval libero_plus`, protocol `libero-plus-v1`) runs the LIBERO worker above against the
 LIBERO-plus task suites, so sections 2–9 apply unchanged, with these differences (the negotiated camera
 sizes of section 3 have their own LIBERO-Plus range, described there):
 
 | | LIBERO+ |
 | --- | --- |
 | Suites (tasks) | `libero_spatial` (2,402), `libero_object` (2,518), `libero_goal` (2,591), `libero_10` (2,519); no `libero_90` |
-| Episodes per task | manifest `episodes`, 1 |
+| Episodes per task | manifest `episodes`, 1; `--episodes` cannot exceed 1, because variants with added objects or difficulty levels ship one initial state |
 | Probe workload | `probe_task_count` tasks × `probe_episodes_per_task` episodes, fixed for every `K` |
 
 Build it with
@@ -374,7 +362,7 @@ The remaining steps and the manifest layout match section 1, with `benchmark_roo
 
 ## 11. LIBERO-Pro
 
-LIBERO-Pro (`--benchmark libero_pro`, protocol `libero-pro-v1`) runs the LIBERO worker above against the
+LIBERO-Pro (`roboscope eval libero_pro`, protocol `libero-pro-v1`) runs the LIBERO worker above against the
 released single-perturbation suites of [LIBERO-Pro](https://github.com/Zxy-MLlab/LIBERO-PRO). Sections 2–9
 apply, with the differences below.
 
@@ -401,17 +389,35 @@ pinned commit only, downloads the 320 task files from the pinned dataset revisio
 environment, and then, besides the import checks of section 1, loads every supported suite from the
 LIBERO-Pro registry and checks it has 10 tasks, a BDDL file per task, and 50 initial states per task.
 `LIBERO_PRO_URL` and `LIBERO_PRO_FILES_URL` select mirrors; the commit and checksums still apply. The
-manifest layout matches section 1 with `benchmark_root` set to `LIBERO-PRO`. `--self-test` additionally
+manifest layout matches section 1 with `benchmark_root` set to `LIBERO-PRO`. `roboscope check` additionally
 checks that each suite has its 10 BDDL and 10 initial-state files.
 
-Evaluate one suite per run, for example with the StarVLA demo snapshot:
+### Runtime options
+
+As in section 2, the runtime selects `(K, g)` via Autotune by default (`--concurrency K --replicas G`
+overrides; `--cuda-mps` runs Policy replicas under a private CUDA MPS daemon). The LIBERO-Pro manifest
+enables two lossless options in `defaults` while keeping canonical `256 × 256` observations
+(`canonical_observations: true`): `policy_encoding: "msgpack"` (with automatic JSON fallback) and
+`chunk_camera_rendering`. `chunk_camera_rendering` verifies `robosuite==1.4.0` and the standard
+two-camera configuration without corruptors, filters, or delays, skipping unconsumed RGB sensor calls
+during the first `settle_steps - 1` settle steps and intermediate steps inside an action chunk while
+keeping native `Observable` sampling substeps, and disables itself when `save_videos` is enabled. Each
+completed work item records the negotiated `policy_encoding` and camera render/skip counts, and
+`result.json` records the manifest settings under `benchmark`.
+See [`benchmarks/libero_pro/README.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md)
+and [`benchmarks/libero_pro/THROUGHPUT.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).
+
+Name the suites to run, or none for all 16, for example with the StarVLA demo snapshot, in the StarVLA
+environment and from the StarVLA checkout:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark libero_pro --suite libero_goal_task --checkpoint-source /models/starvla-libero \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/RoboScope-Kit/examples/starvla/roboscope-policy.json \
-    --output-dir /runs/libero_pro/libero_goal_task
+cd /path/to/starVLA
+roboscope eval libero_pro libero_goal_task \
+    --checkpoint "$OLDPWD/models/starvla-libero" \
+    --runtime <install-dir> \
+    --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
+    --output-dir "$OLDPWD/runs/libero_pro/libero_goal_task"
+cd -
 ```
 
 ### Supported suites

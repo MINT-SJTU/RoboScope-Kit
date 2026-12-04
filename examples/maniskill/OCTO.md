@@ -14,14 +14,14 @@ UV_BIN=/path/to/uv bash examples/maniskill/build-octo-policy.sh /path/to/octo-po
 /path/to/octo-policy-runtime/env/bin/python examples/maniskill/download_octo.py /path/to/octo-model
 ```
 
-Set the absolute interpreter and repository paths in [octo-policy.json](octo-policy.json), then
-select `bridge_rgb_v1` with the simulator runtime's manifest.
+Select `bridge_rgb_v1` with the simulator runtime's manifest, and start the Policy with the inference
+environment's Python.
 
 ```bash
-/path/to/simulator/env/bin/python -m roboscope_kit.runtime.benchmark \
-  --benchmark maniskill --suite bridge_rgb_v1 \
-  --benchmark-manifest /path/to/simulator/benchmark-manifest.json \
-  --checkpoint-source /path/to/octo-model --policy-config /path/to/octo-policy.json \
+roboscope eval maniskill bridge_rgb_v1 \
+  --runtime /path/to/simulator \
+  --checkpoint /path/to/octo-model \
+  --policy "/path/to/octo-policy-runtime/env/bin/python examples/maniskill/octo_policy.py" \
   --quick-test --output-dir /path/to/results/octo-quick
 ```
 
@@ -74,6 +74,7 @@ transport. This keeps JAX/TF dependencies out of the simulator environment. Nati
 that reference transport and is used for correctness validation.
 
 ```bash
+PYTHONPATH=packages/roboscope-kit/src \
 /path/to/simulator/env/bin/python examples/maniskill/native_eval_octo.py \
   --checkpoint /path/to/octo-model --policy-python /path/to/octo-policy-runtime/env/bin/python \
   --benchmark-manifest /path/to/simulator/benchmark-manifest.json \

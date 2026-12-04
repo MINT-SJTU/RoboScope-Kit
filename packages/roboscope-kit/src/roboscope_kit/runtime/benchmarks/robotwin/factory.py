@@ -17,9 +17,28 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import ROBOTWIN_ALL_TASKS, RoboTwinBenchmarkAdapter, RoboTwinRuntimeConfig
 from .seed_protocol import protocol_suite, validate_seed_cache_generation
+
+# The 2026-10-13/14 demo_randomized generation started from candidate seed 0 and overlapped
+# 3,762 / 5,000 episodes (75.2%) with the official RoboTwin 2.0 training seeds. Refuse it
+# explicitly so existing runtimes do not evaluate against leaked seeds after upgrading the Kit.
+RETIRED_DEMO_RANDOMIZED_GENERATION = (
+    "6def2325fa12b2e932aab080ac5a218a38e5857b7ebf40c50aeab8811ce35892"
+)
+
+
+def _check_retired_generation(suite: str, generation_digest: str, manifest: BenchmarkManifest) -> None:
+    if suite == "demo_randomized" and generation_digest == RETIRED_DEMO_RANDOMIZED_GENERATION:
+        raise RuntimeError(
+            "This RoboTwin runtime uses the retired demo_randomized seed generation "
+            f"({generation_digest[:12]}...), whose seeds overlapped 75.2% with official "
+            "RoboTwin training demonstrations. Refresh the runtime in place with "
+            f"`roboscope build robotwin {manifest.path.parent}` (existing RoboTwin assets, "
+            "conda environment, and cuRobo build are reused)."
+        )
 
 
 class RoboTwinBenchmarkFactory:
@@ -33,21 +52,32 @@ class RoboTwinBenchmarkFactory:
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> RoboTwinBenchmarkAdapter:
-        tasks = self._tasks(manifest)
-        if request.quick_test:
-            tasks = tasks[:1]
-        episodes = self._episodes(request, manifest)
+        selection = self.selection(request, manifest)
         adapter = self._create(
             request,
             manifest,
-            tasks,
-            episodes,
+            selection.tasks,
+            selection.episodes,
             protocol_run=not request.quick_test,
-            require_exact_episodes=not request.quick_test,
         )
         if not request.quick_test:
-            self._validate_formal_generation(adapter, manifest, tasks, episodes)
+            # The generation always holds every task with every formal episode; a reduced run takes the
+            # first seeds of its tasks from it.
+            formal_episodes = next(iter(selection.full.values()))
+            self._validate_formal_generation(adapter, manifest, tuple(selection.full), formal_episodes)
         return adapter
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        tasks = self._tasks(manifest)
+        protocol = manifest.benchmark_protocols[BenchmarkName.ROBOTWIN]
+        default = manifest.defaults.get("episodes", 1)
+        if request.quick_test:  # A quick test needs neither a complete protocol nor an episode default.
+            suite_protocol = (protocol.get("suites") or {}).get(request.suite) or {}
+            formal = int(suite_protocol.get("episodes_per_task") or default or 1)
+            return select(request, dict.fromkeys(tasks, formal))
+        formal = int(protocol_suite(protocol, request.suite)["episodes_per_task"])
+        return select(request, dict.fromkeys(tasks, formal), default=default)
 
     @staticmethod
     def _validate_formal_generation(
@@ -102,7 +132,6 @@ class RoboTwinBenchmarkFactory:
             selected,
             episodes,
             protocol_run=True,
-            require_exact_episodes=False,
         )
         formal_episodes = int(protocol_suite(protocol, request.suite)["episodes_per_task"])
         self._validate_formal_generation(adapter, manifest, tasks, formal_episodes)
@@ -133,6 +162,13 @@ class RoboTwinBenchmarkFactory:
         missing = [str(path) for path in required if not path.exists()]
         if missing:
             raise RuntimeError(f"RoboTwin runtime paths are missing: {', '.join(missing)}")
+        generations = manifest.runtime.get("seed_generations")
+        if isinstance(generations, dict):
+            _check_retired_generation(
+                "demo_randomized",
+                str(generations.get("demo_randomized") or ""),
+                manifest,
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
         return {
             "benchmark": "robotwin",
@@ -149,7 +185,6 @@ class RoboTwinBenchmarkFactory:
         episodes: int,
         *,
         protocol_run: bool,
-        require_exact_episodes: bool,
     ) -> RoboTwinBenchmarkAdapter:
         self.validate_suite(request.suite)
         # The Scanner cache is mandatory for a full evaluation run (it makes the
@@ -157,6 +192,13 @@ class RoboTwinBenchmarkFactory:
         # may run without a cache, falling back to the official expert play_once
         # path so a fresh manifest can still be smoke-tested before seeds are scanned.
         protocol = manifest.benchmark_protocols[BenchmarkName.ROBOTWIN]
+        generations = manifest.runtime.get("seed_generations")
+        if isinstance(generations, dict):
+            _check_retired_generation(
+                request.suite,
+                str(generations.get(request.suite) or ""),
+                manifest,
+            )
         if not protocol_run:
             seed_cache_dir = manifest.runtime_path("seed_cache_dir", required=False)
             protocol_id = None
@@ -164,7 +206,6 @@ class RoboTwinBenchmarkFactory:
             instruction_seed_limit = None
         else:
             suite_protocol = protocol_suite(protocol, request.suite)
-            generations = manifest.runtime.get("seed_generations")
             if not isinstance(generations, dict):
                 raise ValueError("RoboTwin runtime seed_generations must be an object")
             generation_digest = str(generations.get(request.suite) or "")
@@ -174,8 +215,6 @@ class RoboTwinBenchmarkFactory:
             seed_cache_dir = generation_root / generation_digest
             protocol_id = str(protocol["protocol_id"])
             instruction_seed_limit = int(suite_protocol["seed_selection"]["instruction_seed_limit"])
-            if require_exact_episodes and episodes != int(suite_protocol["episodes_per_task"]):
-                raise ValueError("RoboTwin formal episodes must match the benchmark protocol")
         return RoboTwinBenchmarkAdapter(
             RoboTwinRuntimeConfig(
                 sdk_python=Path(sys.executable),
@@ -210,17 +249,6 @@ class RoboTwinBenchmarkFactory:
         if tasks != ROBOTWIN_ALL_TASKS:
             raise ValueError("RoboTwin benchmark protocol tasks must match the official task order")
         return tasks
-
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", 1))
-        if value < 1:
-            raise ValueError("RoboTwin episodes must be positive")
-        return value
-
-
 
 
 __all__ = ["RoboTwinBenchmarkFactory"]

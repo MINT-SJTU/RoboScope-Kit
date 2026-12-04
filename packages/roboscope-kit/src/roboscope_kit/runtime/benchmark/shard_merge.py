@@ -42,6 +42,7 @@ from .output import reserve_output_directory
 from .queue import WorkQueue, atomic_json
 from .registry import benchmark_factory
 from .schema import WorkItem, WorkResult, validate_terminal_accounting
+from .selection import parse_tasks
 from .shard_validation import validate_shard_accounting, validate_shard_identity, validate_shard_set
 from .sharding import plan_shard, shard_build
 
@@ -65,6 +66,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--episodes",
         type=int,
         help="positive episode count overriding the manifest default; must match the shard runs",
+    )
+    parser.add_argument(
+        "--tasks",
+        metavar="TASK[,TASK...]",
+        help="the tasks the shard runs selected; must match the shard runs",
     )
     parser.add_argument(
         "--benchmark-manifest",
@@ -100,6 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 episodes=args.episodes,
                 manifest_path=args.benchmark_manifest,
                 shard_dirs=args.shard_dir,
+                tasks=parse_tasks(args.tasks),
             )
             atomic_json(args.output_dir / "result.json", merged)
     except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
@@ -130,6 +137,7 @@ def merge_shards(
     episodes: int | None,
     manifest_path: Path,
     shard_dirs: list[Path],
+    tasks: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     if benchmark is BenchmarkName.RLBENCH:
         raise ValueError("RLBench shard merging is unavailable until policy identity can be verified")
@@ -146,7 +154,9 @@ def merge_shards(
         episodes=episodes,
         quick_test=False,
         evaluation_config_path=_shard_evaluation_config(benchmark, shard_dirs),
+        tasks=tasks,
     )
+    selection = factory.selection(request, manifest).describe()
     adapter = factory.create(request, manifest)
     full_items = list(adapter.work_items())
     full_by_id = _index_full_items(full_items)
@@ -155,6 +165,9 @@ def merge_shards(
         (shard_dir, *_load_shard(shard_dir)) for shard_dir in shard_dirs
     ]
     _validate_shard_metadata(shards, adapter.metadata(), manifest)
+    for shard_dir, _, document in shards:
+        if document.get("selection") != selection and (selection["partial"] or "selection" in document):
+            raise ValueError(f"{shard_dir}: the shard ran other --tasks or --episodes than this merge")
     results_by_shard = _collect_results(shards, full_by_id)
     all_results = [result for shard_results in results_by_shard for result in shard_results]
     total_records = sum(item.expected_results for item in full_items)
@@ -190,6 +203,7 @@ def merge_shards(
             "build": shards[0][1]["shard"]["build"],
         },
         "benchmark": adapter.metadata(),
+        "selection": selection,
         **(
             {"policy_io": shards[0][2]["policy_io"]}
             if shards[0][2].get("policy_io") is not None
@@ -371,4 +385,9 @@ def _shard_summary(
 
 
 if __name__ == "__main__":
+    print(
+        "python -m roboscope_kit.runtime.benchmark.shard_merge is deprecated and will be removed in a later "
+        "version; use `roboscope merge`",
+        file=sys.stderr,
+    )
     raise SystemExit(main())

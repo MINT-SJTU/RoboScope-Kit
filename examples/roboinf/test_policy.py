@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+from managed_groot import LocalClient
 from policy import RoboInFPolicy
 from roboinf_benchmark.contracts import CAMERAS, EEF, JOINT
 from roboinf_benchmark.policies.adapters import Gr00t, OpenWAM, Pi05
@@ -32,6 +33,7 @@ def test_kit_to_native_policy(name, horizon):
         caps = wrapper.load(SimpleNamespace())
     assert caps.action_representations == {"roboinf": "roboinf." + JOINT.name}
     assert caps.supported_suites["roboinf"] == ("test", "test_random")
+    assert caps.policy_name == name
     wrapper.reset(EpisodeContext("one", "task", {"seed": 0}))
     with pytest.raises(ValueError, match="one active episode"):
         wrapper.reset(EpisodeContext("two", "task", {"seed": 0}))
@@ -55,3 +57,30 @@ def test_unsupported_native_description_is_rejected_at_load():
     with patch("policy.load_policy", return_value=native), pytest.raises(ValueError, match=JOINT.name):
         RoboInFPolicy("openwam", {"action_mode": "qpos"}, None, 1).load(SimpleNamespace())
     native.close.assert_called_once()
+
+
+def test_gr00t_loads_from_kit_checkpoint_without_a_client():
+    native = Mock()
+    native.describe.return_value.action_spec = JOINT.name
+    with patch("managed_groot.load_groot", return_value=native) as load:
+        caps = RoboInFPolicy("gr00t", None, None, 40).load(SimpleNamespace(checkpoint_path="/checkpoint"))
+    load.assert_called_once_with("/checkpoint")
+    assert caps.policy_name == "gr00t"
+    assert caps.max_batch_size == 1 and not caps.coalesce_action_requests
+
+
+def test_local_gr00t_client_delegates_only_singleton_operations():
+    endpoint = Mock()
+    client = LocalClient(endpoint)
+    options = {"policy_seed": 0, "session_protocol": 1}
+    assert client.reset(options) is endpoint.reset.return_value
+    endpoint.reset.assert_called_once_with(options)
+    obs = object()
+    assert client.get_action(obs, {"episode": "key"}) is endpoint.get_action.return_value
+    endpoint.get_action.assert_called_once_with(obs, {"episode": "key"})
+    assert client.call_endpoint("end_episode", {"episode": "key"}) is endpoint.end_episode.return_value
+    endpoint.end_episode.assert_called_once_with("key")
+    with pytest.raises(ValueError, match="get_actions"):
+        client.call_endpoint("get_actions", {})
+    client.close()
+    assert client.endpoint is None

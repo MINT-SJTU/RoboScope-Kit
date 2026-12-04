@@ -432,6 +432,93 @@ def test_adapter_builds_without_the_vulkan_check_but_workers_do_not_start(
         adapter.worker_process(SimpleNamespace())
 
 
+def test_vulkan_preflight_selects_nvidia_icd_automatically_when_other_icds_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.runtime.benchmarks.simpler_env import factory
+
+    usr_dir = tmp_path / "usr_icd"
+    etc_dir = tmp_path / "etc_icd"
+    usr_dir.mkdir()
+    etc_dir.mkdir()
+    usr_nvidia = usr_dir / "nvidia_icd.json"
+    etc_nvidia = etc_dir / "nvidia_icd.json"
+    mesa = usr_dir / "lvp_icd.x86_64.json"
+    usr_nvidia.write_text("{}\n", encoding="utf-8")
+    etc_nvidia.write_text("{}\n", encoding="utf-8")
+    mesa.write_text("{}\n", encoding="utf-8")
+    # Broken symlink, empty file, and hidden file are ignored.
+    (usr_dir / "broken.json").symlink_to(tmp_path / "does-not-exist.json")
+    (usr_dir / "empty.json").write_text("", encoding="utf-8")
+    (usr_dir / ".hidden.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(factory, "VULKAN_ICD_DIRS", (str(usr_dir), str(etc_dir)))
+
+    # Directory order is preserved (/usr before /etc).
+    assert factory.vulkan_preflight({}) == {"VK_ICD_FILENAMES": str(usr_nvidia)}
+    assert factory.vulkan_preflight({"VK_ICD_FILENAMES": "/custom/icd.json"}) == {}
+    assert factory.vulkan_preflight({"VK_DRIVER_FILES": "/custom/icd.json"}) == {}
+
+    # RPM-style nvidia_icd.x86_64.json is also recognized.
+    usr_nvidia.unlink()
+    etc_nvidia.unlink()
+    rpm_nvidia = usr_dir / "nvidia_icd.x86_64.json"
+    rpm_nvidia.write_text("{}\n", encoding="utf-8")
+    assert factory.vulkan_preflight({}) == {"VK_ICD_FILENAMES": str(rpm_nvidia)}
+
+    rpm_nvidia.unlink()
+    with pytest.raises(RuntimeError, match="no nvidia_icd.json"):
+        factory.vulkan_preflight({})
+
+    mesa.unlink()
+    assert factory.vulkan_preflight({}) == {}
+
+
+def test_simpler_env_self_test_injects_vulkan_icd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.benchmark_specs import BenchmarkName
+    from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+    from roboscope_kit.runtime.benchmarks.simpler_env import factory as se_factory
+
+    runtime = tmp_path / "rt"
+    (runtime / "src" / "simpler_env").mkdir(parents=True)
+    (runtime / "src" / "simpler_env" / "main_inference.py").write_text("", encoding="utf-8")
+    python = runtime / "python"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    manifest = BenchmarkManifest(
+        path=runtime / "benchmark-manifest.json",
+        supported_benchmarks=(BenchmarkName.SIMPLER_ENV,),
+        protocol_versions={BenchmarkName.SIMPLER_ENV: "simpler-env-v1"},
+        supported_suites={BenchmarkName.SIMPLER_ENV: ("widowx_visual_matching",)},
+        runtime={"python": "python", "simpler_env": "src"},
+        defaults={},
+        benchmark_protocols={},
+    )
+    seen_env: dict[str, str] = {}
+
+    def fake_run(cmd, cwd, env, capture_output, text, check):
+        seen_env.update(env)
+        return SimpleNamespace(returncode=0, stdout='{"variants": ["v1"]}\n', stderr="")
+
+    monkeypatch.setattr(se_factory, "vulkan_preflight", lambda: {"VK_ICD_FILENAMES": "/nv.json"})
+    monkeypatch.setattr(se_factory.subprocess, "run", fake_run)
+    report = se_factory.SimplerEnvBenchmarkFactory().self_test(manifest, tmp_path / "out")
+    assert report["checked_variants"] == ["v1"]
+    assert seen_env["VK_ICD_FILENAMES"] == "/nv.json"
+
+
+def test_simpler_env_worker_injects_vulkan_icd(monkeypatch: pytest.MonkeyPatch) -> None:
+    from roboscope_kit.runtime.benchmarks.simpler_env import factory
+
+    adapter = _factory_adapter(monkeypatch)
+    monkeypatch.setattr(factory, "vulkan_preflight", lambda: {"VK_ICD_FILENAMES": "/nv.json"})
+    context = SimpleNamespace(
+        worker_id=0, replica_socket=Path("/tmp/policy.sock"), gpu_device="0",
+        queue_dir=Path("/tmp/queue"), state_dir=Path("/tmp/state"),
+    )
+    assert adapter.worker_process(context).env["VK_ICD_FILENAMES"] == "/nv.json"
+
+
 def test_benchmark_identity_does_not_depend_on_the_host() -> None:
     adapter = _adapter(BRIDGE)
     other = SimplerEnvBenchmarkAdapter(

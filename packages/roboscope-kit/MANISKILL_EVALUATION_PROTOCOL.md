@@ -134,7 +134,7 @@ those same success-scored tasks. Mean returns remain per task, since reward scal
 Every expected profile, episode index and seed must appear exactly once. Aggregation rejects
 unknown or duplicate work items, missing or incorrectly identified records, wrong horizons and
 inconsistent scores. `formal` requires complete coverage of the named suite at its configured
-episode counts. `--quick-test` and reduced `--episodes` runs are incomplete supporting evidence.
+episode counts. `--quick-test` and runs reduced by `--episodes` or `--tasks` (profile ids) are incomplete supporting evidence.
 Record-tree shard merging follows the same coverage validation. JSON-only `shard_reduce` has
 a dedicated ManiSkill reducer keyed by profile ID. Each profile retains `return_sum` and
 `return_count`; merging computes its sample-weighted mean and never averages returns across
@@ -153,7 +153,7 @@ caches outside it. This binds the declared inputs, not every dependency imported
 environment. Absolute installation paths are not a substitute for content identity. Older
 shards without these identities must be rerun; a merger cannot reconstruct their provenance.
 
-`shard_merge` reads completed records, validates the deterministic WorkItem partition, episode
+`roboscope merge` reads completed records, validates the deterministic WorkItem partition, episode
 index/seed/lane/profile/record identity, actual boolean terminal masks, steps and per-shard
 summaries, then reaggregates them. Its coverage is `complete` only after those checks pass.
 `shard_reduce` reads only result documents: it rejects inconsistent counts, means, profiles,
@@ -182,12 +182,16 @@ logs and commands remain available. This native-reference strategy is not a Kit 
 
 ## Assets and build provenance
 
-`benchmarks/maniskill/build-runtime.sh <install-dir>` builds the simulator into a fresh directory.
-`MANISKILL_ASSET_SUITES` selects comma-separated named suites. `MANISKILL_ASSET_DIR` selects
+`roboscope build maniskill` (or `benchmarks/maniskill/build-runtime.sh <install-dir>`) builds the simulator into a fresh directory.
+`MANISKILL_ASSET_SUITES` selects comma-separated named suites ahead of time; when `roboscope eval maniskill`
+runs a suite whose task assets are not yet installed, the adapter runs `<install-dir>/prepare-assets.py --download`
+automatically for the selected tasks. `MANISKILL_ASSET_DIR` selects
 shared asset storage. `MANISKILL_ASSET_TASKS` adds comma-separated task IDs, and
 `MANISKILL_ASSET_ARCHIVE_DIR` selects an archive cache. The asset helper
 accepts repeated `--suite` and `--task-id`, estimates transfer size with `--estimate`, and records
-installed-file/tree hashes. Manifest asset IDs include robot downloads as well as task objects.
+installed-file/tree hashes. The build writes this record to `<install-dir>/asset-provenance.json`; each
+on-demand download during `roboscope eval` writes its own to `.asset-provenance/<time>-<pid>.json` in the
+asset directory. Manifest asset IDs include robot downloads as well as task objects.
 Source-supplied checksums and immutable official archive overrides are verified before use.
 
 ```bash
@@ -197,7 +201,7 @@ Source-supplied checksums and immutable official archive overrides are verified 
 ```
 
 The source/library cache overrides are `MANISKILL_SOURCE_ARCHIVE` and
-`MANISKILL_PHYSX_GPU_LIBRARY`. The required uv version is `0.11.14`. Assets and models retain
+`MANISKILL_PHYSX_GPU_LIBRARY`. The build needs `uv`. Assets and models retain
 their upstream licenses and download requirements. Their technical availability is tracked
 separately from license permission and real-policy/native acceptance.
 

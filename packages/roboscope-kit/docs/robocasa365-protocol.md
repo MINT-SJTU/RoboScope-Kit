@@ -33,7 +33,7 @@ environment configuration. [Pinned evaluation recipes](https://github.com/roboca
 are labeled with `full_suite: false`. `--quick-test` runs one five-slot group
 for the first task of the selected suite at its official horizon.
 `--episodes` accepts multiples of five up to
-50 for reduced runs with the native five-slot grouping. No dummy or padded
+50 for reduced runs with the native five-slot grouping, and `--tasks` selects tasks. No dummy or padded
 episodes are counted.
 
 Each task is one work item. Its five simulator slots and Policy RNG stream

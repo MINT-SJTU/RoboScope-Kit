@@ -144,10 +144,26 @@ def test_parse_inference_config_rejects_invalid_state_specs(bad_state: Any) -> N
         "robocasa365",
         "calvin",
         "metaworld",
+        "simpler_env",
     ],
 )
 def test_image_preprocessor_registers_all_supported_benchmarks(benchmark_name: str) -> None:
     assert callable(starvla_policy._image_preprocessor(benchmark_name))
+
+
+def test_metaworld_without_its_declared_camera_is_refused() -> None:
+    from roboscope_kit.benchmark_specs import METAWORLD_DEFAULT_CAMERA, MetaworldBenchmarkDefinition
+
+    def require(**fields: Any) -> None:
+        camera = {**METAWORLD_DEFAULT_CAMERA, **fields}
+        spec = MetaworldBenchmarkDefinition().spec("mt50", (camera,))
+        starvla_policy._require_declared_cameras(type(spec).from_dict(spec.to_dict()))
+
+    require(output_height=224, output_width=224)
+    require(output_height=256, output_width=256)
+    with pytest.raises(ValueError, match="benchmark-config.json, which was not applied"):
+        require()
+    starvla_policy._require_declared_cameras(get_benchmark_spec("libero", "libero_10"))
 
 
 def test_image_preprocessor_rejects_unknown_benchmark() -> None:
@@ -529,7 +545,7 @@ def test_robodojo_demo_yaml_is_present_and_well_formed() -> None:
         return
     demo = yaml.safe_load(text)
     assert demo["benchmark"] == "robodojo"
-    assert demo["suites"] == ["arx_x5", "arx_x5_randomized"]
+    assert demo["suites"] == ["arx_x5"]
     assert len(demo["checkpoint"]["revision"]) == 40
     assert len(demo["starvla_revision"]) == 40
     merged = {

@@ -28,7 +28,7 @@ startup.
 
 The MetaWorld simulator is not a dependency of `roboscope-kit`. Build it with
 [`benchmarks/metaworld/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/metaworld/build-runtime.sh) `<install-dir>`
-(Linux x86_64, uv 0.11.14, network access). The script installs a uv-managed CPython 3.12 under
+(Linux x86_64, uv, network access). The script installs a uv-managed CPython 3.12 under
 `<install-dir>/python` and a venv under `<install-dir>/env` with exactly
 [`runtime-requirements.txt`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/metaworld/runtime-requirements.txt) (`metaworld==3.1.1`,
 `mujoco==3.3.0`, `gymnasium==1.1.1`, `numpy==2.1.3`), verifies the frozen MT50 train-task digest of
@@ -40,14 +40,14 @@ its source tree through `PYTHONPATH`, so `roboscope-kit` is not installed into t
 Run an evaluation with the kit installed in any supported Python:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark metaworld --suite mt50 --checkpoint-source /models/my-checkpoint \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/metaworld-mt50
+roboscope eval metaworld mt50 \
+    --checkpoint ./models/my-checkpoint \
+    --runtime <install-dir> \
+    --policy my_policy.py \
+    --output-dir ./runs/metaworld-mt50
 ```
 
-`--self-test` with the same manifest checks that the environment imports `metaworld.evaluation`. Results,
+`roboscope check` with the same manifest checks that the environment imports `metaworld.evaluation`. Results,
 progress, and logs are written under `--output-dir`.
 
 Use a new or empty output directory for each evaluation or self-test. A directory containing only
@@ -58,7 +58,7 @@ Keep shell and scheduler logs outside the output directory.
 
 The user entrypoint installs `roboscope-kit`, implements `Policy`, and ends with
 `run(UserPolicy())`. The runtime starts one process per Policy replica with the command from
-`--policy-config` and injects a Unix socket through `ROBOSCOPE_INFERENCE_SOCKET`. The runtime then calls:
+`--policy` and injects a Unix socket through `ROBOSCOPE_INFERENCE_SOCKET`. The runtime then calls:
 
 1. `Policy.load(SessionContext)` once per replica with the resolved MetaWorld `BenchmarkSpec`;
 2. `Policy.reset(EpisodeContext)` before every evaluated episode;
@@ -91,8 +91,8 @@ belongs inside the user policy.
 
 ### Camera configuration
 
-The evaluation configuration has one JSON shape, shared by the Policy contract's
-`benchmark_config.metaworld` declaration and the resolved `<output-dir>/evaluation-config.json` the
+The evaluation configuration has one JSON shape, shared by the `metaworld` entry of
+the Policy's `benchmark-config.json` (section 8) and the resolved `<output-dir>/evaluation-config.json` the
 runtime writes for the workers:
 
 ```json
@@ -219,30 +219,27 @@ count. For example, all-easy success with everything else failing scores 25% whi
 all-task mean is 56%. The upstream cross-task `mean_success_rate` (the Farama all-task average) is not the
 RoboScope main score and is never used for ranking, qualification, or the displayed main score.
 
-Quick Test and single-task smoke runs do not produce a formal macro score. A formal score requires all 50
+Quick Test and runs reduced by `--tasks` or `--episodes N` (the first `N` goals of each task's seeded order)
+do not produce a formal macro score. A formal score requires all 50
 tasks and all four difficulty buckets; missing, duplicate, or failed workers must not be published as a
 score and must not shrink the denominator.
 
 ## 8. Configuration declaration and precedence
 
-The runtime reads the user Policy process contract from `--policy-config`; it has `schema_version: 2`:
+A `benchmark-config.json` beside the Policy script declares the cameras:
 
 ```json
-{
-  "schema_version": 2,
-  "command": ["/opt/user/bin/python", "/workspace/user_policy.py"],
-  "cwd": "/workspace",
-  "benchmark_config": {"metaworld": {"cameras": [ /* see section 3 */ ]}}
-}
+{"metaworld": {"cameras": [ /* see section 3 */ ]}}
 ```
 
-`benchmark_config` is optional and is read from the contract file without importing the Policy or loading
-a model. The final evaluation configuration is resolved once: the Policy contract's
-`benchmark_config.metaworld` declaration when present, otherwise the default camera. To evaluate the same
-Policy with another camera setup, use a second contract file with a different declaration.
+It is optional and is read without importing the Policy or loading a model; `roboscope eval` prints its path when
+it uses one. The Policy script is the first `.py` file the `--policy` command names. The final evaluation configuration
+is resolved once: the file's `metaworld` entry when present, otherwise the default camera. The deprecated
+`python -m roboscope_kit.runtime.benchmark` reads the same entry from `benchmark_config` in its `--policy-config`
+file.
 
 The camera list replaces the default as a whole; it is never merged by index. Every configured camera then
-has its missing fields filled from the default camera and is validated. A contract that omits the
+has its missing fields filled from the default camera and is validated. A file that omits the
 declaration (or sets it to `null`) uses the default camera; a provided object must contain a non-empty
 `cameras` list.
 The runtime writes the resolved configuration to `<output-dir>/evaluation-config.json` and passes that file
@@ -250,8 +247,7 @@ to every worker; every worker and the Policy `load` session consume that same re
 effective configuration is recorded as `evaluation_config` in the result metadata. A shard merge reads
 each shard's `evaluation-config.json` and requires all of them to match.
 
-Workers never re-resolve the configuration from the Policy contract. The contract's `schema_version` `2` is
-distinct from the benchmark protocol version `metaworld-v1`.
+Workers never re-resolve the configuration.
 
 ## 9. Validation sequence
 

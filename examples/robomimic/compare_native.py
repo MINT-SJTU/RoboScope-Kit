@@ -3,8 +3,8 @@
 
 """Compare a RoboScope Kit robomimic run with the pinned upstream ``run_trained_agent.py``.
 
-    python compare_native.py --runtime /sim/robomimic --checkpoint-dir /models/robomimic-zoo \\
-        --kit-run /runs/robomimic-full --output /runs/robomimic-native [--jobs 8] [--task lift ...]
+    python compare_native.py --runtime ./runtimes/robomimic --checkpoint-dir ./models/robomimic-zoo \\
+        --kit-run ./runs/robomimic-full --output ./runs/robomimic-native [--jobs 8] [--task lift ...]
 
 For every task and seed in the Kit run it executes, unmodified,
 
@@ -105,7 +105,7 @@ def main() -> int:
         "--checkpoint-dir",
         type=Path,
         required=True,
-        help="directory download_model_zoo.py filled; use the one the Kit run had as --checkpoint-source",
+        help="directory download_model_zoo.py filled; use the one the Kit run had as --checkpoint",
     )
     parser.add_argument("--kit-run", type=Path, required=True, help="Kit --output-dir to compare")
     parser.add_argument(

@@ -31,6 +31,10 @@ failed, so this replay provides no positive-case evidence for Orient Fan.
 This checks the judge on recorded actions, not the model on 861 fresh rollouts.
 [Predictions, receipts and offline verifier](https://github.com/SJTU-DeepVisionLab/RoboInF/tree/775d60ae22e604474dcd6f3091c5f5e94d8ce78e/reports/groot-clear-861/public-replay).
 
+**64 GR00T rollouts with live scoring.** Kit `e1cd6d1` ran the same 64 cases at K4/g1 with one shared GR00T
+model. All **64/64** matched the Kit and native records above on prediction bytes, TR and JR.
+[Per-case records and verifier](https://github.com/GuoCalix/RoboScope-Kit/tree/4c652610a59d477efa8a9cc43516a5bf36641420/reports/roboinf-review-64).
+
 A [maintainer independently built `bbd0d3f` in an empty directory](https://github.com/MINT-SJTU/RoboScope-Kit/pull/217#pullrequestreview-6102535125)
 on an RTX 4090D, self-tested both domains, checked 80 sample judgments, and
 physically replayed 56 historical cases. All 16 fresh first-round predictions
@@ -39,22 +43,32 @@ with the table; actions were not byte-identical across the two machines.
 
 ## Build and self-test
 
-Use Linux x86_64, Python 3.10 (`PYTHON310` can select it), a C++ toolchain, a
-CUDA compiler compatible with PyTorch 2.4.1, and an NVIDIA Vulkan driver.
-Obtain the separately licensed RoboTwin assets, including the expanded planner
-configurations. The builder makes an isolated environment from the
+Use Linux x86_64, Python 3.10 (`PYTHON310` can select it), `git`, `curl`, `unzip`, a C++
+toolchain, a CUDA compiler compatible with PyTorch 2.4.1, and an NVIDIA Vulkan driver.
+The builder checks these first. It then makes an isolated environment from the
 [direct requirements](requirements-sim.txt) and [version constraints](constraints-sim.txt),
 fetches the pinned CuRobo and RoboInF commits, verifies the bundled RoboTwin
-files, and installs the public joint-action judge. It needs only the public
-case and scene tables, not demonstrations, predictions or judgments.
+files, provides the separately licensed RoboTwin assets (about 15 GB) at a
+pinned revision, expands their planner configurations, installs the public
+joint-action judge, and runs the self-test. It needs only the public case and
+scene tables, not demonstrations, predictions or judgments.
 
 ```sh
-export ROBOINF_ASSETS=/path/to/expanded/RoboTwin/assets
-RT=/absolute/path/to/new/runtime
-benchmarks/roboinf/build-runtime.sh "$RT"
-python -m roboscope_kit.runtime.benchmark --benchmark roboinf --self-test \
-  --benchmark-manifest "$RT/benchmark-manifest.json" --output-dir /path/to/new/check
+roboscope build roboinf
 ```
+
+The examples below call the install directory `$RT`. The assets are the archives
+the Kit's RoboTwin runtime pins, and come from the first of:
+
+- `ROBOINF_ASSETS`, a RoboTwin assets directory already on the machine, which is
+  linked. It must hold `background_texture/`, `embodiments/` with expanded
+  planner configurations, and `objects/`.
+- A RoboTwin runtime built with `roboscope build robotwin`. Its assets are copied
+  with hard links, which takes no extra space on the same file system, so either
+  runtime can be removed later.
+- A download.
+
+`roboscope check roboinf` repeats the self-test at any time.
 
 Set `ROBOINF_EVALUATION_DIR` before building to reuse downloaded evaluation
 tables; the same release hashes are verified. On headless NVIDIA hosts where
@@ -72,28 +86,63 @@ export VK_ICD_FILENAMES="$RT/nvidia_egl_icd.json"
 
 ## Run and score
 
-Start a [joint-action policy](../../examples/roboinf/README.md) and set:
+Prepare a [joint-action Policy command](../../examples/roboinf/README.md):
 
 ```sh
-export ROBOSCOPE_ROBOINF_METHOD=gr00t
-export ROBOSCOPE_ROBOINF_JUDGE="$RT/replay-judge.sh"
-python -m roboscope_kit.runtime.benchmark --benchmark roboinf --suite test_random \
-  --benchmark-manifest "$RT/benchmark-manifest.json" --checkpoint-source "$CKPT" \
-  --policy-config "$POLICY_CONFIG" --output-dir "$OUT" \
+roboscope eval roboinf test_random \
+  --runtime "$RT" --checkpoint "$CKPT" \
+  --policy "$POLICY" --output-dir "$OUT" \
   --quick-test
 ```
 
 Replace `--quick-test` with `--concurrency 1 --replicas 1` for the full suite
-with one stateful endpoint; use a new output directory for each
-domain. The policy receives three RGB views, measured joint/gripper state and
+with one stateful endpoint, or with `--concurrency 4 --replicas 1` for managed
+GR00T. Kit loads the `--checkpoint` weights in each managed GR00T replica.
+Use a new output directory for each
+domain. `--episodes N` runs the first `N` cases of every task and `--tasks` selects
+tasks. The policy receives three RGB views, measured joint/gripper state and
 the instruction. Each episode uses seed 0, at most 20 executed actions per
 chunk and the native action limit followed by exactly 250 passive physics
 steps. The public judge binds its receipt to the case, domain and SHA-256
 of the executed prediction. Full-suite TR and JR are macro-averaged over
-tasks; generic Kit success is TR.
+tasks; generic Kit success is TR. Predictions use the Policy's declared `policy_name`
+(or `policy` when unspecified). Workers set OpenMP, MKL, OpenBLAS and NumExpr thread
+counts to one.
 
 To reproduce the sampled comparison, `run_review.py {kit,native} --round N
 [--task TASK] -- ...` selects cases after each CLI verifies the release table.
 For full judgment exports, `compare_clear.py --cases test-cases.jsonl
 --baseline native.jsonl --candidate kit.jsonl [--domain test_random]` requires
 each expected case exactly once and zero paired TR/JR disagreements.
+
+## Scoring and throughput
+
+The worker scores each rollout in its own simulator. The public checker samples from reset
+through the passive tail and writes `receipts/<case_id>.json`. The worker checks the case,
+domain, task, action count and prediction hash before accepting a score, and an absent or
+invalid receipt fails the episode. No checker state goes to the policy.
+
+The scheduler dispatches the selected release cases by descending task action budget and
+keeps release order within ties. This does not change quick-test membership, a task's action
+limit or macro scoring.
+
+Each worker keeps one simulator process and shares its SAPIEN engine and renderer across
+cases. Each case still gets a fresh scene, robot and cameras. The joint-action runner keeps
+MPLib TOPP and gripper interpolation, skips cuRobo warmup, and does not render the unread
+front camera. These changes do not shorten episodes. The GR00T example serves one
+observation per forward. Live scoring works in the Kit's default `strict` mode.
+
+To replay a saved prediction in a second simulator and keep the replay's per-step checker
+inputs, use a new audit directory:
+
+```sh
+"$RT/replay-judge.sh" "$OUT/predictions/$CASE.jsonl" --evidence "$AUDIT/evidence.json" > "$AUDIT/receipt.json"
+PYTHONPATH="$RT/RoboInF" "$RT/sim-env/bin/python" -m roboinf_benchmark.checker "$AUDIT/evidence.json" --judgment
+```
+
+Omit `--evidence` for a receipt only. Replay does not query the policy or overwrite the rollout
+receipt.
+
+On one A100, 16 episodes take 477 s at K4/g1, against 3,597 s with the previous replay-scored worker at
+K1/g1 (7.53×). [THROUGHPUT.md](THROUGHPUT.md) gives the full comparison, the time split and the agreement with
+the replay judge.

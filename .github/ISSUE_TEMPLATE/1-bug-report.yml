@@ -36,11 +36,11 @@ body:
       label: Where it fails
       options:
         - "build-runtime.sh (simulator environment build)"
-        - "--self-test"
+        - "roboscope check"
         - "--quick-test"
         - Autotune (K/g search)
         - Full evaluation
-        - Cross-instance sharding / shard_merge
+        - Cross-instance sharding / roboscope merge
         - Policy API (load / act / reset)
         - Other
     validations:
@@ -56,14 +56,14 @@ body:
     id: command
     attributes:
       label: Command
-      description: The exact command, including `--suite`, `--concurrency`/`--replicas` or `--autotune-strategy`, and any environment variables you set.
+      description: The exact command, including the benchmark and suite, `--concurrency`/`--replicas` or `--autotune-strategy`, and any environment variables you set.
       render: bash
       placeholder: |
-        python -m roboscope_kit.runtime.benchmark \
-            --benchmark libero --suite libero_10 --checkpoint-source /models/my-checkpoint \
-            --benchmark-manifest /sim/libero/benchmark-manifest.json \
-            --policy-config /path/to/roboscope-policy.json \
-            --output-dir /runs/libero_10
+        roboscope eval libero libero_10 \
+            --checkpoint ./models/my-checkpoint \
+            --runtime ./runtimes/libero \
+            --policy "/path/to/python my_policy.py" \
+            --output-dir ./runs/libero_10
     validations:
       required: true
   - type: textarea
@@ -112,12 +112,12 @@ body:
     id: policy
     attributes:
       label: Policy
-      description: The model or Policy example (for example `examples/starvla`, `examples/xvla`), checkpoint, and your `--policy-config` JSON.
+      description: The model or Policy example (for example `examples/starvla`, `examples/xvla`), checkpoint, and the command you passed to `--policy`.
   - type: checkboxes
     id: checks
     attributes:
       label: Checks
       options:
-        - label: "`--self-test --benchmark-manifest <install-dir>/benchmark-manifest.json` passes for this environment (or the failure is in the build itself)."
+        - label: "`roboscope check <benchmark> <install-dir>` passes for this environment (or the failure is in the build itself)."
         - label: I used a new or empty `--output-dir` for this run.
         - label: I searched existing issues for this failure.

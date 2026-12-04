@@ -37,7 +37,8 @@ from the available variations (`--all_variations=True`); they need not contain e
 episode replays the recorded variation. A formal `peract_18` evaluation runs
 test episodes 0–24 of every task, 450 episodes in total, as PerAct's README test command does
 (`framework.eval_episodes=25`, `eval_from_eps_number=0`). Quick Test runs `open_drawer` test episode 0
-only. `--episodes N` (1 to 25) runs episodes `0..N-1` of every task; values below 25 are non-formal. The
+only. `--episodes N` (1 to 25) runs episodes `0..N-1` of every task; values below 25 and `--tasks` are
+non-formal. The
 task list, episode count, cameras, action representation, and episode length are frozen in the kit's
 [task table](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/src/roboscope_kit/runtime/benchmarks/rlbench/tasks.py).
 
@@ -62,9 +63,9 @@ RLBench table only for the same test split and the same aggregation (section 7).
 
 ## 2. Environment, versions, and licence gates
 
-The RLBench simulator is not a dependency of `roboscope-kit`. Build it with
-[`benchmarks/rlbench/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/rlbench/build-runtime.sh) `--accept-licenses <install-dir>`
-(Linux x86_64, uv 0.11.14, git, curl, `tar` with xz, network access, and an Xvfb server; no GPU is needed
+The RLBench simulator is not a dependency of `roboscope-kit`. Build it with `roboscope build rlbench` (which runs
+[`benchmarks/rlbench/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/rlbench/build-runtime.sh),
+requiring Linux x86_64, uv, git, curl, `tar` with xz, and network access; no GPU is needed
 for the simulator). It installs a uv-managed CPython 3.11.15 under `<install-dir>/python` and a venv under
 `<install-dir>/env`:
 
@@ -98,7 +99,9 @@ an X display even in headless mode (`-h`); Qt's `offscreen` and `minimalegl` pla
 `CVisionSensorGlStuff`. Each worker therefore starts its own Xvfb server (`-displayfd`, so concurrent
 workers never collide), and CoppeliaSim renders with Mesa's llvmpipe in the worker process
 (`LP_NUM_THREADS` = the manifest's `client_cpu_threads`). The build links the host's Xvfb into
-`<install-dir>/bin/Xvfb`; install it from the distribution (Ubuntu: `xvfb`) or point `XVFB` at a binary.
+`<install-dir>/bin/Xvfb` when found on `PATH` (or in `XVFB`), and otherwise installs pinned
+`xorg-xvfb-server` and `mesalib` (for `swrast_dri.so` GLX) from conda-forge into `<install-dir>/tools`
+without root (CoppeliaSim still uses the host's client `libGL`/Mesa libraries).
 PerAct's test split was rendered by its authors on their own OpenGL stack, so the RGB images a worker renders
 are not bit-identical to the recorded ones; the Kit and PerAct's `eval.py` render with the same stack here,
 so the comparison in section 9 is paired.
@@ -116,8 +119,10 @@ so the comparison in section 9 is paired.
   which are under the ARM licence it ships (Imperial College London, non-commercial research use like
   RLBench's). OpenAI CLIP is MIT, torch is BSD-3-Clause.
 
-**Running `build-runtime.sh --accept-licenses` means that you have read the CoppeliaSim Edu and RLBench
-licences above and accept them.** Without `--accept-licenses` the build stops before downloading anything.
+**Accepting the interactive prompt on `roboscope build rlbench`, or passing `--accept-licenses` to
+`roboscope build rlbench` / `build-runtime.sh`, means that you have read the CoppeliaSim Edu and RLBench
+licences above and accept them.** Without prior acceptance in `<install-dir>/accepted-licenses.json` or
+`--accept-licenses`, the build stops before downloading anything.
 Nothing licensed is committed to this repository:
 CoppeliaSim, the RLBench sources, and the test split are downloaded from their official sources and checked
 against the pinned digests and commits. The model (the PerAct checkpoint and CLIP RN50) is not part of the
@@ -134,17 +139,17 @@ processes, by default half the CPUs and at most 6, with the per-episode results 
 [`benchmark-manifest.json`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/rlbench/benchmark-manifest.json)
 into `<install-dir>`. Its runtime paths (`python`, `coppeliasim`, `test_set`, `xvfb`) are relative to the
 manifest. Workers import the kit from its source tree through `PYTHONPATH`, so `roboscope-kit` is not
-installed into this environment. `--self-test` re-checks the `open_drawer` digest and renders its first
+installed into this environment. `roboscope check` re-checks the `open_drawer` digest and renders its first
 test episode.
 
 Run an evaluation with the kit installed in any supported Python:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark rlbench --suite peract_18 --checkpoint-source /models/peract \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/rlbench-peract-18
+roboscope eval rlbench peract_18 \
+    --checkpoint ./models/peract \
+    --runtime <install-dir> \
+    --policy my_policy.py \
+    --output-dir ./runs/rlbench-peract-18
 ```
 
 Use a new or empty output directory for each evaluation or self-test. A directory containing only
@@ -153,7 +158,7 @@ Use a new or empty output directory for each evaluation or self-test. A director
 ## 3. User policy lifecycle
 
 The user entrypoint implements `Policy` and calls `run(policy)`. The runtime starts one process per Policy
-replica with the command from `--policy-config` and calls `load(SessionContext)` once per replica,
+replica with the command from `--policy` and calls `load(SessionContext)` once per replica,
 `reset(EpisodeContext)` before every episode, `act(Observation)` before every action, `end_episode` when the
 episode ends or the worker stops, and `unload()` at the end. One replica serves many workers concurrently,
 so a Policy with per-episode state keys it by `episode_id`.
@@ -365,7 +370,7 @@ and actions/s.
 A record is identified by `<task>-episode-<episode:02d>`. The aggregate rejects records outside the work
 manifest, duplicates, out-of-range action counts, inconsistent terminations, and timeouts before 25 actions.
 A formal result requires all 450 records and verified test-episode digests (`test_episodes_verified: true`);
-Quick Test and runs of fewer than 25 episodes per task are not formal. RLBench sharding and both shard
+Quick Test and runs reduced by `--tasks` or `--episodes` are not formal. RLBench sharding and both shard
 merge paths are disabled: the shared runtime cannot yet verify that independent shards used identical
 Policy code, dependencies and checkpoint contents. Run this profile without sharding until that provenance
 is available. A partial result never establishes a formal score.
@@ -374,7 +379,7 @@ is available. A partial result never establishes a formal score.
 depends on which tasks and episodes the CoppeliaSim process ran before it. PerAct's `eval.py` runs all 18
 tasks in one process in its README order (`EVALUATION_ORDER` in `tasks.py`). A formal run is therefore one
 work item that runs the whole workload in one simulator worker in that order, whatever the concurrency;
-run it with `--concurrency 1 --replicas 1`. Quick Test and runs of fewer than 25 episodes per task split the
+run it with `--concurrency 1 --replicas 1`. Quick Test and runs reduced by `--tasks` or `--episodes` split the
 episodes over the workers, one episode per item, for speed. Their per-task results depend on that schedule
 and are not comparable with PerAct's numbers.
 
@@ -382,7 +387,7 @@ and are not comparable with PerAct's numbers.
 
 1. Build the runtime with `build-runtime.sh` in a fresh directory; it verifies versions, the test split's
    digests, a rendered reset, and every test episode's initial scene against the frozen list.
-2. `--self-test --benchmark-manifest <install-dir>/benchmark-manifest.json`.
+2. `roboscope check <benchmark> <install-dir>`.
 3. `--quick-test` with the real Policy (`open_drawer`, test episode 0).
 4. The full `peract_18` evaluation.
 5. `examples/peract/run_native.py` (PerAct's own `eval.py` on the same runtime, checkpoint, and test
@@ -455,22 +460,26 @@ With eight concurrent processes on the host, a formal Kit run took 6,946–7,140
 Build and run on a suitable authorized Linux machine. `--accept-licenses` accepts the CoppeliaSim Edu and RLBench licences (section 2).
 
 ```bash
-XVFB=/path/to/Xvfb KIT_PYTHON=/path/to/kit/python \
-    benchmarks/rlbench/build-runtime.sh --accept-licenses /sim/rlbench
-python examples/peract/download_assets.py /models/peract
-python -m roboscope_kit.runtime.benchmark --benchmark rlbench --self-test \
-    --benchmark-manifest /sim/rlbench/benchmark-manifest.json --output-dir /runs/rlbench-self-test
-python -m roboscope_kit.runtime.benchmark --benchmark rlbench --suite peract_18 --quick-test \
-    --checkpoint-source /models/peract --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir /runs/rlbench-quick
-python -m roboscope_kit.runtime.benchmark --benchmark rlbench --suite peract_18 \
-    --concurrency 1 --replicas 1 --checkpoint-source /models/peract \
-    --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir /runs/rlbench-full
-PYTHONPATH=packages/roboscope-kit/src /sim/rlbench/env/bin/python examples/peract/run_native.py \
-    --runtime /sim/rlbench --checkpoint-source /models/peract --output /runs/rlbench-native
-python examples/peract/compare_native.py --kit-run /runs/rlbench-full --native /runs/rlbench-native \
-    --output /runs/rlbench-compare.json
+roboscope build rlbench --accept-licenses ./runtimes/rlbench
+python examples/peract/download_assets.py ./models/peract
+roboscope check rlbench ./runtimes/rlbench --output-dir ./runs/rlbench-self-test
+roboscope eval rlbench peract_18 --quick-test \
+    --checkpoint ./models/peract --runtime ./runtimes/rlbench \
+    --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \
+        LD_LIBRARY_PATH=$PWD/runtimes/rlbench/coppeliasim \
+        ./runtimes/rlbench/env/bin/python examples/peract/peract_policy.py" \
+    --output-dir ./runs/rlbench-quick
+roboscope eval rlbench peract_18 \
+    --concurrency 1 --replicas 1 --checkpoint ./models/peract \
+    --runtime ./runtimes/rlbench \
+    --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \
+        LD_LIBRARY_PATH=$PWD/runtimes/rlbench/coppeliasim \
+        ./runtimes/rlbench/env/bin/python examples/peract/peract_policy.py" \
+    --output-dir ./runs/rlbench-full
+PYTHONPATH=packages/roboscope-kit/src ./runtimes/rlbench/env/bin/python examples/peract/run_native.py \
+    --runtime ./runtimes/rlbench --checkpoint-source ./models/peract --output ./runs/rlbench-native
+python examples/peract/compare_native.py --kit-run ./runs/rlbench-full --native ./runs/rlbench-native \
+    --output ./runs/rlbench-compare.json
 ```
 
 The native runner records each test episode's state digest, protocol and Python hash seed, and checks the

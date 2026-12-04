@@ -8,7 +8,7 @@ It is tracked in [issue #97](https://github.com/MINT-SJTU/RoboScope-Kit/issues/9
 
 ## Build and run
 
-Use Linux x86_64, Python 3.11, uv 0.11.14, Git, NVIDIA EGL libraries and a CUDA
+Use Linux x86_64, Python 3.11, uv, Git, NVIDIA EGL libraries and a CUDA
 GPU. Install the [official Diffusion Policy example](../../examples/robocasa365_diffusion/README.md)
 in its separate inference environment. The simulator uses CPU torch for
 imported playback utilities and excludes interactive device and training tools.
@@ -17,11 +17,11 @@ Allow space for six asset ZIPs (about 10.99 GB), their extracted files (about
 environments and model weights.
 
 ```bash
-python -m pip install ./packages/roboscope-kit
-KIT_PYTHON="$(command -v python)" \
-  ROBOSCOPE_ROBOCASA365_ASSETS_DIR=/data/robocasa365-downloads \
-  bash benchmarks/robocasa365/build-runtime.sh /sim/robocasa365
+ROBOSCOPE_ROBOCASA365_ASSETS_DIR=./data/robocasa365-downloads \
+  roboscope build robocasa365 ./runtimes/robocasa365
 ```
+
+Without `ROBOSCOPE_ROBOCASA365_ASSETS_DIR` the asset ZIPs are downloaded into `<install-dir>/downloads`.
 
 `ROBOSCOPE_ROBOCASA365_PYTHON` can select an existing absolute Python 3.11
 executable instead of downloading one; it must remain available after building.
@@ -61,17 +61,14 @@ scenario metadata digests: with a random hash seed, ArrangeTea's metadata
 serializes in a different order although its simulator state is the same.
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-  --benchmark robocasa365 \
-  --benchmark-manifest /sim/robocasa365/benchmark-manifest.json \
-  --self-test --output-dir /results/robocasa365-self-test
+roboscope check robocasa365 ./runtimes/robocasa365/benchmark-manifest.json \
+  --output-dir ./runs/robocasa365-self-test
 
-python -m roboscope_kit.runtime.benchmark \
-  --benchmark robocasa365 --suite target50 \
-  --benchmark-manifest /sim/robocasa365/benchmark-manifest.json \
-  --policy-config /workspace/robocasa365-policy.json \
-  --checkpoint-source /models/robocasa365-diffusion \
-  --quick-test --output-dir /results/robocasa365-quick-test
+roboscope eval robocasa365 target50 \
+  --runtime ./runtimes/robocasa365 \
+  --policy "./runtimes/robocasa365-policy/env/bin/python examples/robocasa365_diffusion/policy.py" \
+  --checkpoint ./models/robocasa365-diffusion \
+  --quick-test --output-dir ./runs/robocasa365-quick-test
 ```
 
 The self-test verifies the frozen registry and resets and renders one

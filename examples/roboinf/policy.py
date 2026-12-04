@@ -1,4 +1,4 @@
-"""Serve the released RoboInF policy clients or an original experiment method."""
+"""Serve managed GR00T, a released RoboInF client, or a historical method."""
 
 import argparse
 import json
@@ -28,19 +28,26 @@ class RoboInFPolicy(Policy):
             if method["description"]["input_mode"] != "task_instruction":
                 raise ValueError("Expected a task-instruction method")
             self.native = create_policy(method)
+        elif self.model == "gr00t" and self.config is None:
+            from managed_groot import load_groot
+
+            self.native = load_groot(context.checkpoint_path)
         else:
+            if self.config is None:
+                raise ValueError(f"{self.model} requires --client-config or --method")
             if self.model == "openwam" and self.config.get("action_mode") != "qpos":
                 raise ValueError("OpenWAM requires a joint checkpoint and explicit action_mode=qpos")
             self.native = load_policy(self.model, self.config)
         if self.native.describe().action_spec != JOINT.name:
             self.native.close()
-            raise ValueError(f"The RoboInF replay judge requires {JOINT.name} actions")
+            raise ValueError(f"The RoboInF checker requires {JOINT.name} actions")
         return PolicyCapabilities(
             ("roboinf",),
             (*("images." + key for key in CAMERAS), "state.joints", "language.instruction"),
             {"roboinf": ("test", "test_random")},
             supported_action_chunk_sizes=(self.chunk,),
             action_representations={"roboinf": "roboinf." + JOINT.name},
+            policy_name=self.model,
         )
 
     def reset(self, context):
@@ -93,9 +100,11 @@ if __name__ == "__main__":
         "openwam": 32 if args.method else 1,
         "gr00t": 40,
     }
-    config = json.loads(args.client_config.read_text()) if args.client_config else {}
+    config = json.loads(args.client_config.read_text()) if args.client_config else None
+    if args.client_config and not isinstance(config, dict):
+        parser.error("--client-config must contain a JSON object")
     run(
         RoboInFPolicy(
-            args.model, config, args.method, horizons[args.model] if args.chunk is None else args.chunk
+            args.model, config, args.method, horizons[args.model] if args.chunk is None else args.chunk,
         )
     )
