@@ -348,28 +348,16 @@ def main() -> None:
     if args.download and args.output is None and any(row.get("downloaded") for row in records):
         provenance_dir = args.asset_dir / ".asset-provenance"
         provenance_path = provenance_dir / f"{time.time_ns()}-{os.getpid()}.json"
-        temporary_path = None
         try:
-            provenance_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=provenance_dir, prefix=".tmp-", delete=False,
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-                json.dump({**result, "provenance_path": str(provenance_path)}, temporary, indent=2)
-                temporary.write("\n")
-            umask = os.umask(0)
-            os.umask(umask)
-            temporary_path.chmod(0o666 & ~umask)
-            os.replace(temporary_path, provenance_path)
+            provenance_dir.mkdir(exist_ok=True)
+            provenance_path.write_text(
+                json.dumps({**result, "provenance_path": str(provenance_path)}, indent=2) + "\n",
+                encoding="utf-8",
+            )
             result["provenance_path"] = str(provenance_path)
         except OSError as error:
             # The asset is installed; a shared asset directory may not let this user record provenance.
-            print(
-                f"Asset provenance not recorded at {provenance_path}: {error}", file=sys.stderr, flush=True,
-            )
-        finally:
-            if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+            print(f"Asset provenance not recorded at {provenance_path}: {error}", file=sys.stderr, flush=True)
     payload = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -378,4 +366,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # The Kit adapter reads this line to report why preparation failed.
+        print(json.dumps({"error": str(error)}))
+        raise

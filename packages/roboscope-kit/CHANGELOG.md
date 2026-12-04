@@ -6,7 +6,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Fixed
 
-- ManiSkill asset preparation preserves streamed download errors in structured CLI diagnostics, cleans abandoned staging directories under the download lock, accepts read-only foreign-owned lock files, and records on-demand asset provenance.
+- ManiSkill asset preparation keeps download failure reasons in structured CLI diagnostics, cleans abandoned staging directories under the download lock, accepts read-only foreign-owned lock files, and records on-demand asset provenance.
 
 ## 0.12.1 - 2026-12-03
 

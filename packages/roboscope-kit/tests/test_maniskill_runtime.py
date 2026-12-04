@@ -792,11 +792,12 @@ def test_maniskill_factory_prepare_runtime_and_self_test_env(
     )
     prepare_calls: list[list[str]] = []
 
-    def fake_prepare_run(command, env):
+    def fake_prepare_run(command, env, **kwargs):
         prepare_calls.append(command)
-        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        assert kwargs.get("stderr") is None
+        return SimpleNamespace(returncode=0, stdout="{}", stderr=None)
 
-    monkeypatch.setattr(ms_adapter, "_run_prepare_with_progress", fake_prepare_run)
+    monkeypatch.setattr(ms_adapter.subprocess, "run", fake_prepare_run)
     factory = ms_factory.ManiSkillBenchmarkFactory()
     request = BenchmarkRunRequest(
         benchmark=BenchmarkName.MANISKILL, suite="mixed", checkpoint_path=tmp_path,
@@ -1106,8 +1107,8 @@ def test_prepare_assets_provenance_record_follows_umask(
     assert json.loads(record.read_text(encoding="utf-8"))["provenance_path"] == str(record)
 
 
-def test_maniskill_asset_errors_stream_and_remain_in_failure_message(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+def test_maniskill_asset_error_reaches_failure_message(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str],
 ) -> None:
     import sys
 
@@ -1117,109 +1118,23 @@ def test_maniskill_asset_errors_stream_and_remain_in_failure_message(
     runtime.mkdir()
     manifest = runtime / "benchmark-manifest.json"
     manifest.write_text("{}\n", encoding="utf-8")
+    hint = "Place a verified archive in --archive-dir (MANISKILL_ASSET_ARCHIVE_DIR) and rerun."
     (runtime / "prepare-assets.py").write_text(
-        "import sys\nprint('download started', file=sys.stderr, flush=True)\n"
-        "print('use --archive-dir or MANISKILL_ASSET_ARCHIVE_DIR', file=sys.stderr)\n"
+        "import sys\n"
+        "print('YCB 50%', end='\\r', file=sys.stderr, flush=True)\n"
+        "print('Downloading https://example.com/ycb.zip')\n"
+        f"print({json.dumps({'error': hint})!r})\n"
         "raise SystemExit(1)\n",
         encoding="utf-8",
     )
-    with pytest.raises(RuntimeError, match="MANISKILL_ASSET_ARCHIVE_DIR"):
+    with pytest.raises(RuntimeError) as failure:
         ensure_maniskill_assets(
             python=Path(sys.executable), manifest_path=manifest, runtime_home=runtime / "home",
             asset_dir=runtime / "assets", profiles=[{"task_id": "PickCube-v1"}],
             stream_progress=True,
         )
-    captured = capsys.readouterr()
-    assert "download started" in captured.err
-    assert "MANISKILL_ASSET_ARCHIVE_DIR" in captured.err
-
-
-def _fake_prepare_runtime(tmp_path: Path, script: str) -> dict[str, Any]:
-    import sys
-
-    runtime = tmp_path / "runtime"
-    runtime.mkdir()
-    manifest = runtime / "benchmark-manifest.json"
-    manifest.write_text("{}\n", encoding="utf-8")
-    (runtime / "prepare-assets.py").write_text(script, encoding="utf-8")
-    return {
-        "python": Path(sys.executable), "manifest_path": manifest, "runtime_home": runtime / "home",
-        "asset_dir": runtime / "assets", "profiles": [{"task_id": "PickCube-v1"}], "stream_progress": True,
-    }
-
-
-@pytest.mark.parametrize("binary_stderr", [True, False], ids=["buffer", "text-only"])
-def test_maniskill_asset_progress_keeps_carriage_returns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary_stderr: bool,
-) -> None:
-    import io
-    import sys
-
-    from roboscope_kit.runtime.benchmarks.maniskill.adapter import ensure_maniskill_assets
-
-    kwargs = _fake_prepare_runtime(tmp_path, (
-        "import sys\n"
-        "for percent in (10, 50, 100):\n"
-        "    sys.stderr.write(f'YCB {percent}%\\r')\n"
-        "    sys.stderr.flush()\n"
-        "sys.stderr.write('\\nchecksum mismatch\\n')\n"
-        "raise SystemExit(1)\n"
-    ))
-    sink = (
-        io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="", write_through=True)
-        if binary_stderr else io.StringIO()
-    )
-    monkeypatch.setattr(sys, "stderr", sink)
-    with pytest.raises(RuntimeError, match="checksum mismatch"):
-        ensure_maniskill_assets(**kwargs)
-    forwarded = sink.buffer.getvalue().decode() if binary_stderr else sink.getvalue()
-    assert forwarded == "YCB 10%\rYCB 50%\rYCB 100%\r\nchecksum mismatch\n"
-
-
-def test_maniskill_asset_progress_keeps_draining_after_stderr_breaks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import signal
-    import sys
-    import threading
-
-    from roboscope_kit.runtime.benchmarks.maniskill.adapter import ensure_maniskill_assets
-
-    pid_file = tmp_path / "prepare.pid"
-    kwargs = _fake_prepare_runtime(tmp_path, (
-        "import os, sys\n"
-        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
-        "for _ in range(8192):\n"
-        "    sys.stderr.write('x' * 63 + '\\n')\n"
-        "sys.stderr.write('\\ndownload failed\\n')\n"
-        "raise SystemExit(1)\n"
-    ))
-
-    class BrokenStderr:
-        def write(self, _text: str) -> int:
-            raise BrokenPipeError("reader went away")
-
-        def flush(self) -> None:
-            raise BrokenPipeError("reader went away")
-
-    errors: list[BaseException] = []
-
-    def prepare() -> None:
-        try:
-            ensure_maniskill_assets(**kwargs)
-        except BaseException as error:
-            errors.append(error)
-
-    monkeypatch.setattr(sys, "stderr", BrokenStderr())
-    worker = threading.Thread(target=prepare, daemon=True)
-    worker.start()
-    worker.join(timeout=10)
-    hung = worker.is_alive()
-    if hung:
-        os.kill(int(pid_file.read_text()), signal.SIGKILL)
-        worker.join(timeout=10)
-    assert not hung, "asset preparation stopped draining stderr after the terminal went away"
-    assert len(errors) == 1 and "download failed" in str(errors[0])
+    assert str(failure.value) == f"ManiSkill could not prepare required assets for PickCube-v1: {hint}"
+    assert capfd.readouterr().err == "YCB 50%\r"
 
 
 def test_maniskill_vulkan_icd_auto_selection(

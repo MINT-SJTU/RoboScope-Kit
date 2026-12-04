@@ -4,13 +4,9 @@
 
 from __future__ import annotations
 
-import codecs
-import io
-import locale
+import json
 import os
 import subprocess
-import sys
-import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
@@ -23,46 +19,6 @@ from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
 from .metrics import overall_task_results
 from .profile import PROTOCOL_ID, fixed_size_cameras
-
-
-def _forward_stderr(chunk: bytes, text: str) -> None:
-    stream = getattr(sys.stderr, "buffer", None)
-    if stream is None:
-        sys.stderr.write(text)
-        sys.stderr.flush()
-    else:
-        sys.stderr.flush()
-        stream.write(chunk)
-        stream.flush()
-
-
-def _run_prepare_with_progress(command: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    tail = ""
-    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        assert process.stdout is not None and process.stderr is not None
-        stderr = process.stderr
-
-        def relay_stderr() -> None:
-            # Forward raw chunks so carriage returns keep redrawing a download progress bar in place.
-            nonlocal tail
-            decoder = codecs.getincrementaldecoder(locale.getpreferredencoding(False))(errors="replace")
-            forwarding = True
-            while chunk := stderr.read1():
-                text = decoder.decode(chunk)
-                if forwarding:
-                    try:
-                        _forward_stderr(chunk, text)
-                    except OSError:
-                        # Keep draining the pipe so the child never blocks on a full stderr buffer.
-                        forwarding = False
-                tail = (tail + text)[-2000:]
-
-        relay = threading.Thread(target=relay_stderr)
-        relay.start()
-        stdout = io.TextIOWrapper(process.stdout, errors="replace").read()
-        returncode = process.wait()
-        relay.join()
-    return subprocess.CompletedProcess(command, returncode, stdout, tail)
 
 
 @dataclass(frozen=True)
@@ -129,11 +85,22 @@ def ensure_maniskill_assets(
         "PYTHONDONTWRITEBYTECODE": "1",
     }
     if stream_progress:
-        result = _run_prepare_with_progress(command, env)
+        result = subprocess.run(
+            command, env=env, stdout=subprocess.PIPE, stderr=None, text=True, check=False,
+        )
     else:
         result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[-2000:]
+        # prepare-assets.py reports why it failed as a JSON line on stdout.
+        for line in reversed(result.stdout.splitlines()):
+            try:
+                report = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(report, dict) and "error" in report:
+                detail = report["error"]
+                break
         raise RuntimeError(
             f"ManiSkill could not prepare required assets for {', '.join(task_ids)}: {detail}"
         )
