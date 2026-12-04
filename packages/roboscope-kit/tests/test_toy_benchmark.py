@@ -318,14 +318,22 @@ def test_rerun_failed_episodes_keeps_source_and_record_ids(isolated) -> None:
     ]) == cli.EXIT_FAILED
     assert not nested_output.exists()
 
+    failed_dir = isolated / "failed-rerun"
+    failed = _evaluate(policy, failed_dir, "--rerun-failed", str(source_dir / "result.json"))
+    assert failed["result"]["episodes"] == 2 * len(TASKS)
+    assert failed["result"]["successes"] == 0
+    assert failed["selection"]["source_workload"] == {
+        "tasks": None, "episodes": 2, "quick_test": False,
+    }
+
     rerun_dir = isolated / "rerun"
-    rerun = _evaluate(EXAMPLE_POLICY, rerun_dir, "--rerun-failed", str(source_dir / "result.json"))
+    rerun = _evaluate(EXAMPLE_POLICY, rerun_dir, "--rerun-failed", str(failed_dir))
     assert rerun["result"]["episodes"] == rerun["result"]["successes"] == 2 * len(TASKS)
     assert set(rerun["record_success"]) == set(source["record_success"])
     assert rerun["selection"]["record_ids"] == list(source["record_success"])
     assert rerun["selection"]["partial"] is True
     assert rerun["selection"]["formal"] is False
-    assert rerun["selection"]["source_run"] == str(source_dir)
+    assert rerun["selection"]["source_run"] == str(failed_dir)
     assert rerun["official_result"]["formal"] is False
     assert rerun["run_cache"]["mode"] == "off"
     assert (source_dir / "result.json").read_bytes() == original_result

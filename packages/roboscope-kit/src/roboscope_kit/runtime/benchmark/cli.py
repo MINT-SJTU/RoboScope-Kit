@@ -52,9 +52,9 @@ from .output import reserve_output_directory
 from .policy_process import PolicyProcessAdapter
 from .queue import WorkQueue, atomic_json
 from .registry import benchmark_factory
+from .rerun import RerunAdapter, load_failed_items, restore_rerun_request
 from .resources import cpu_quota, host_memory_limit
 from .run_cache import CACHE_MODES, RunCache, checkpoint_identity, gpu_models, task_seconds_from_queues
-from .rerun import RerunAdapter, load_failed_items
 from .selection import Selection, parse_tasks
 from .sharding import DEFAULT_EPISODES_PER_SHARD, shard_build
 from .timing import BenchmarkTimingRecorder, PhaseTimingCallback, benchmark_phase
@@ -402,12 +402,15 @@ def _check_evaluation(
     evaluation_config = _resolve_evaluation_config(benchmark, policy)
     benchmark_spec = _build_benchmark_spec(benchmark, args.suite, evaluation_config)
     request = _run_request(args, benchmark, args.checkpoint_source)
+    if getattr(args, "rerun_failed", None) is not None:
+        request = restore_rerun_request(args.rerun_failed, request)
     selection = factory.selection(request, manifest)
     if getattr(args, "rerun_failed", None) is not None:
         adapter = factory.create(request, manifest)
         try:
             rerun = load_failed_items(
                 args.rerun_failed, benchmark, args.suite, tuple(adapter.work_items()), args.output_dir,
+                source_request=request,
             )
         finally:
             close = getattr(adapter, "close", None)
@@ -472,6 +475,13 @@ def _run_evaluation(
         evaluation_config_path = args.output_dir / "evaluation-config.json"
         atomic_json(evaluation_config_path, plan.evaluation_config)
     request = _run_request(args, benchmark, checkpoint, evaluation_config_path)
+    if plan.selection.rerun is not None:
+        source_request = plan.selection.rerun.source_request
+        assert source_request is not None
+        request = replace(
+            source_request, checkpoint_path=checkpoint, output_dir=args.output_dir,
+            evaluation_config_path=evaluation_config_path,
+        )
     policy = plan.policy
     benchmark_spec = plan.benchmark_spec
     gpu_devices = plan.gpu_devices

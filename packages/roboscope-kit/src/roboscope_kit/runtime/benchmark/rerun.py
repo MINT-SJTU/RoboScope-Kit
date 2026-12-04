@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
 
 from .adapters import BenchmarkAdapter
+from .factories import BenchmarkRunRequest
 from .queue import WorkQueue
 from .schema import WorkItem, WorkResult, validate_terminal_accounting
 
@@ -22,6 +23,7 @@ class RerunSelection:
     source_result: Path
     item_ids: tuple[str, ...]
     record_ids: tuple[str, ...]
+    source_request: BenchmarkRunRequest | None = None
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -60,12 +62,52 @@ def _source_result(path: Path, benchmark: BenchmarkName, suite: str) -> tuple[Pa
     return matches[0]
 
 
+def restore_rerun_request(source: Path, request: BenchmarkRunRequest) -> BenchmarkRunRequest:
+    """Rebuild the source workload before comparing WorkItems, including quick-test semantics."""
+
+    _, result = _source_result(source, request.benchmark, request.suite)
+    selection = result.get("selection", {})
+    if not isinstance(selection, dict):
+        raise ValueError("rerun source has invalid selection metadata")
+    workload = selection.get("source_workload")
+    if workload is None:
+        # Original evaluations record their workload in selection and their quick-test mode in autotune.
+        episodes = selection.get("episodes_per_task")
+        if isinstance(episodes, dict):
+            # Nonuniform full task sizes are resolved by the benchmark, not a uniform --episodes value.
+            episodes = None
+        autotune = result.get("autotune") or {}
+        if not isinstance(autotune, dict):
+            raise ValueError("rerun source has invalid autotune metadata")
+        workload = {
+            "tasks": selection.get("tasks"), "episodes": episodes,
+            "quick_test": autotune.get("mode") == "quick-test",
+        }
+    if not isinstance(workload, dict):
+        raise ValueError("rerun source has invalid source_workload metadata")
+    tasks, episodes, quick_test = (workload.get(key) for key in ("tasks", "episodes", "quick_test"))
+    if tasks is not None and (
+        not isinstance(tasks, list) or not tasks
+        or any(not isinstance(task, str) or not task for task in tasks)
+    ):
+        raise ValueError("rerun source workload tasks must be a nonempty list of task names or null")
+    if episodes is not None and (type(episodes) is not int or episodes < 1):
+        raise ValueError("rerun source workload episodes must be a positive integer or null")
+    if type(quick_test) is not bool:
+        raise ValueError("rerun source workload quick_test must be a boolean")
+    return replace(
+        request, tasks=tuple(tasks) if tasks is not None else None, episodes=episodes, quick_test=quick_test,
+    )
+
+
 def load_failed_items(
     source: Path,
     benchmark: BenchmarkName,
     suite: str,
     current_items: tuple[WorkItem, ...],
     output_dir: Path,
+    *,
+    source_request: BenchmarkRunRequest | None = None,
 ) -> RerunSelection:
     result_path, result = _source_result(source, benchmark, suite)
     run_dir = result_path.parent
@@ -129,7 +171,7 @@ def load_failed_items(
             )
     ordered = tuple(item.item_id for item in current_items if item.item_id in selected)
     records = tuple(record_id for item_id in ordered for record_id in selected[item_id])
-    return RerunSelection(result_path, ordered, records)
+    return RerunSelection(result_path, ordered, records, source_request)
 
 
 class RerunAdapter:
@@ -150,7 +192,9 @@ class RerunAdapter:
 
     def aggregate(self, results: tuple[WorkResult, ...]) -> dict[str, Any]:
         aggregate_partial = getattr(self.adapter, "aggregate_partial", None)
-        output = aggregate_partial(results) if callable(aggregate_partial) else self.adapter.aggregate(results)
+        output = (
+            aggregate_partial(results) if callable(aggregate_partial) else self.adapter.aggregate(results)
+        )
         return {**output, "formal": False}
 
     def __getattr__(self, name: str) -> Any:

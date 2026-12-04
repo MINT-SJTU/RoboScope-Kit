@@ -45,7 +45,13 @@ class Selection:
         """The ``selection`` object of ``result.json``: the requested workload, before any sharding."""
 
         if self.rerun is not None:
+            request = self.rerun.source_request
+            workload = {} if request is None else {"source_workload": {
+                "tasks": list(request.tasks) if request.tasks is not None else None,
+                "episodes": request.episodes, "quick_test": request.quick_test,
+            }}
             return {
+                **workload,
                 "partial": True, "formal": False,
                 "episodes": len(self.rerun.record_ids),
                 "full_episodes": sum(self.full.values()),

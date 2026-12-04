@@ -229,7 +229,9 @@ roboscope eval toy reach --policy ./reach_policy.py --rerun-failed ./previous-ru
 
 The source run must retain its `manifest.json` and `queue/completed` records; a directory containing several
 suite runs is accepted when exactly one matches the requested benchmark and suite. The rerun selects the exact
-failed record IDs and leaves the source untouched. A WorkItem containing both failed and other episodes is
+failed record IDs and leaves the source untouched. It restores the source's task selection, episodes per task,
+and quick-test semantics before validating or executing WorkItems. `selection.source_workload` retains these
+settings when rerunning an already partial rerun. A WorkItem containing both failed and other episodes is
 rejected before Policy load because it cannot be rerun at episode granularity. If there are no failures, the
 command reports that fact and does not start the Policy. Reruns are marked `partial: true`, `formal: false` in
 `result.json`, default to `K=1, g=1` unless both concurrency flags are given, and do not use the run cache.
