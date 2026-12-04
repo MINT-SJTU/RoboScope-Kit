@@ -127,7 +127,12 @@ def asset_dir_lock(asset_dir: Path):
         try:
             for stage in asset_dir.glob(".prepare-stage-*"):
                 if stage.is_dir() and not stage.is_symlink():
-                    shutil.rmtree(stage)
+                    try:
+                        shutil.rmtree(stage)
+                    except OSError as error:
+                        # Another user's stage (mkdtemp creates it 0700) cannot be removed; it never
+                        # becomes an installed asset, so the download continues without it.
+                        print(f"Leaving stale asset stage {stage}: {error}", file=sys.stderr, flush=True)
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

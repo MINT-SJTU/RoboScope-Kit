@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -930,6 +931,36 @@ def test_prepare_assets_lock_cleans_stale_stages_and_accepts_read_only_file(
         assert not stale.exists()
     assert opened == ["a+", "r"]
     assert operations == [mod.fcntl.LOCK_EX, mod.fcntl.LOCK_UN]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can remove a stage without permissions")
+def test_prepare_assets_lock_leaves_stale_stages_it_cannot_remove(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[3] / "benchmarks/maniskill/prepare-assets.py"
+    spec = importlib.util.spec_from_file_location("prepare_assets_foreign_stage_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    # A stage left by another user's killed run: mkdtemp makes it 0700, so nobody else can list it.
+    foreign = asset_dir / ".prepare-stage-foreign"
+    (foreign / "partial").mkdir(parents=True)
+    abandoned = asset_dir / ".prepare-stage-abandoned"
+    abandoned.mkdir()
+    (abandoned / "partial").write_bytes(b"partial")
+    foreign.chmod(0)
+    try:
+        with mod.asset_dir_lock(asset_dir):
+            assert not abandoned.exists()
+            assert foreign.is_dir()
+    finally:
+        foreign.chmod(0o700)
+    assert str(foreign) in capsys.readouterr().err
 
 
 def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
