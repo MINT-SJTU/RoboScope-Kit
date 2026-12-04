@@ -118,9 +118,21 @@ def asset_dir_lock(asset_dir: Path):
     """Serialize concurrent downloads into ``asset_dir`` via an advisory file lock."""
     asset_dir.mkdir(parents=True, exist_ok=True)
     lock_path = asset_dir / ".prepare-assets.lock"
-    with lock_path.open("a+", encoding="utf-8") as handle:
+    try:
+        handle = lock_path.open("a+", encoding="utf-8")
+    except PermissionError:
+        handle = lock_path.open("r", encoding="utf-8")
+    with handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         try:
+            for stage in asset_dir.glob(".prepare-stage-*"):
+                if stage.is_dir() and not stage.is_symlink():
+                    try:
+                        shutil.rmtree(stage)
+                    except OSError as error:
+                        # Another user's stage (mkdtemp creates it 0700) cannot be removed; it never
+                        # becomes an installed asset, so the download continues without it.
+                        print(f"Leaving stale asset stage {stage}: {error}", file=sys.stderr, flush=True)
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -313,6 +325,7 @@ def main() -> None:
                 record["present"] = asset_present(target)
                 if not record["present"]:
                     raise RuntimeError(f"Asset download did not populate {target}")
+                record["downloaded"] = True
             if args.download and record["present"]:
                 record.update(tree_digest(target))
             record["availability"] = "installed" if record["present"] else "not_installed"
@@ -332,6 +345,19 @@ def main() -> None:
         "elapsed_s": time.perf_counter() - started,
         "note": "Bundled assets are pinned by the source archive; external sources retain upstream terms.",
     }
+    if args.download and args.output is None and any(row.get("downloaded") for row in records):
+        provenance_dir = args.asset_dir / ".asset-provenance"
+        provenance_path = provenance_dir / f"{time.time_ns()}-{os.getpid()}.json"
+        try:
+            provenance_dir.mkdir(exist_ok=True)
+            provenance_path.write_text(
+                json.dumps({**result, "provenance_path": str(provenance_path)}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            result["provenance_path"] = str(provenance_path)
+        except OSError as error:
+            # The asset is installed; a shared asset directory may not let this user record provenance.
+            print(f"Asset provenance not recorded at {provenance_path}: {error}", file=sys.stderr, flush=True)
     payload = json.dumps(result, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -340,4 +366,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as error:
+        # The Kit adapter reads this line to report why preparation failed.
+        print(json.dumps({"error": str(error)}))
+        raise

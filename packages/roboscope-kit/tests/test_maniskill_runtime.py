@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -890,9 +891,82 @@ def test_prepare_assets_atomic_staging_and_robot_uid(tmp_path: Path) -> None:
     assert not list(asset_dir.glob(".prepare-stage-*"))
 
 
-def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+def test_prepare_assets_lock_cleans_stale_stages_and_accepts_read_only_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[3] / "benchmarks/maniskill/prepare-assets.py"
+    spec = importlib.util.spec_from_file_location("prepare_assets_lock_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    lock = asset_dir / ".prepare-assets.lock"
+    lock.write_text("", encoding="utf-8")
+    stale = asset_dir / ".prepare-stage-abandoned"
+    stale.mkdir()
+    (stale / "partial").write_bytes(b"partial")
+    original_open = Path.open
+    opened: list[str] = []
+
+    def read_only_open(path, mode="r", *args, **kwargs):
+        if path == lock:
+            opened.append(mode)
+            if mode == "a+":
+                raise PermissionError("foreign-owned lock")
+        return original_open(path, mode, *args, **kwargs)
+
+    operations: list[int] = []
+    original_flock = mod.fcntl.flock
+
+    def tracked_flock(fd, operation):
+        operations.append(operation)
+        return original_flock(fd, operation)
+
+    monkeypatch.setattr(Path, "open", read_only_open)
+    monkeypatch.setattr(mod.fcntl, "flock", tracked_flock)
+    with mod.asset_dir_lock(asset_dir):
+        assert not stale.exists()
+    assert opened == ["a+", "r"]
+    assert operations == [mod.fcntl.LOCK_EX, mod.fcntl.LOCK_UN]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can remove a stage without permissions")
+def test_prepare_assets_lock_leaves_stale_stages_it_cannot_remove(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[3] / "benchmarks/maniskill/prepare-assets.py"
+    spec = importlib.util.spec_from_file_location("prepare_assets_foreign_stage_mod", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    asset_dir = tmp_path / "assets"
+    asset_dir.mkdir()
+    # A stage left by another user's killed run: mkdtemp makes it 0700, so nobody else can list it.
+    foreign = asset_dir / ".prepare-stage-foreign"
+    (foreign / "partial").mkdir(parents=True)
+    abandoned = asset_dir / ".prepare-stage-abandoned"
+    abandoned.mkdir()
+    (abandoned / "partial").write_bytes(b"partial")
+    foreign.chmod(0)
+    try:
+        with mod.asset_dir_lock(asset_dir):
+            assert not abandoned.exists()
+            assert foreign.is_dir()
+    finally:
+        foreign.chmod(0o700)
+    assert str(foreign) in capsys.readouterr().err
+
+
+def _prepare_assets_with_fake_robot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Any, Path, list[str]]:
     import importlib.util
     import sys
     import types
@@ -968,11 +1042,21 @@ def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
         "--task-id", "AnymalC-Reach-v1",
         "--download",
     ])
+    return mod, asset_dir, downloaded
+
+
+def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod, asset_dir, downloaded = _prepare_assets_with_fake_robot(tmp_path, monkeypatch)
     mod.main()
     first = json.loads(capsys.readouterr().out)
     assert downloaded == ["robots/anymal_c"]
     assert first["assets"][0]["uid"] == "anymal_c_src"
     assert first["assets"][0]["present"] is True
+    provenance = list((asset_dir / ".asset-provenance").glob("*.json"))
+    assert len(provenance) == 1
+    assert json.loads(provenance[0].read_text(encoding="utf-8"))["assets"][0]["downloaded"] is True
 
     # Lock-free fast path: when all assets are already present, asset_dir_lock is never entered.
     def fail_lock(_path):
@@ -982,6 +1066,75 @@ def test_prepare_assets_resolves_robot_uid_and_skips_lock_when_present(
     mod.main()
     second = json.loads(capsys.readouterr().out)
     assert second["assets"][0]["present"] is True
+    assert len(list((asset_dir / ".asset-provenance").glob("*.json"))) == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write into a read-only directory")
+def test_prepare_assets_installs_when_provenance_dir_is_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod, asset_dir, downloaded = _prepare_assets_with_fake_robot(tmp_path, monkeypatch)
+    # Another user created the shared provenance directory under umask 0022.
+    provenance_dir = asset_dir / ".asset-provenance"
+    provenance_dir.mkdir()
+    provenance_dir.chmod(0o555)
+    try:
+        mod.main()
+    finally:
+        provenance_dir.chmod(0o755)
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert downloaded == ["robots/anymal_c"]
+    assert result["assets"][0]["present"] is True
+    assert "provenance_path" not in result
+    assert f"Asset provenance not recorded at {provenance_dir}" in captured.err
+    assert not list(provenance_dir.iterdir())
+
+
+def test_prepare_assets_provenance_record_follows_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    import stat
+
+    mod, _asset_dir, _downloaded = _prepare_assets_with_fake_robot(tmp_path, monkeypatch)
+    previous_umask = os.umask(0o002)
+    try:
+        mod.main()
+    finally:
+        os.umask(previous_umask)
+    record = Path(json.loads(capsys.readouterr().out)["provenance_path"])
+    assert stat.S_IMODE(record.stat().st_mode) == 0o666 & ~0o002
+    assert json.loads(record.read_text(encoding="utf-8"))["provenance_path"] == str(record)
+
+
+def test_maniskill_asset_error_reaches_failure_message(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+
+    from roboscope_kit.runtime.benchmarks.maniskill.adapter import ensure_maniskill_assets
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    manifest = runtime / "benchmark-manifest.json"
+    manifest.write_text("{}\n", encoding="utf-8")
+    hint = "Place a verified archive in --archive-dir (MANISKILL_ASSET_ARCHIVE_DIR) and rerun."
+    (runtime / "prepare-assets.py").write_text(
+        "import sys\n"
+        "print('YCB 50%', end='\\r', file=sys.stderr, flush=True)\n"
+        "print('Downloading https://example.com/ycb.zip')\n"
+        f"print({json.dumps({'error': hint})!r})\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError) as failure:
+        ensure_maniskill_assets(
+            python=Path(sys.executable), manifest_path=manifest, runtime_home=runtime / "home",
+            asset_dir=runtime / "assets", profiles=[{"task_id": "PickCube-v1"}],
+            stream_progress=True,
+        )
+    assert str(failure.value) == f"ManiSkill could not prepare required assets for PickCube-v1: {hint}"
+    assert capfd.readouterr().err == "YCB 50%\r"
 
 
 def test_maniskill_vulkan_icd_auto_selection(

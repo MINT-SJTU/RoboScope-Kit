@@ -189,7 +189,9 @@ automatically for the selected tasks. `MANISKILL_ASSET_DIR` selects
 shared asset storage. `MANISKILL_ASSET_TASKS` adds comma-separated task IDs, and
 `MANISKILL_ASSET_ARCHIVE_DIR` selects an archive cache. The asset helper
 accepts repeated `--suite` and `--task-id`, estimates transfer size with `--estimate`, and records
-installed-file/tree hashes. Manifest asset IDs include robot downloads as well as task objects.
+installed-file/tree hashes. The build writes this record to `<install-dir>/asset-provenance.json`; each
+on-demand download during `roboscope eval` writes its own to `.asset-provenance/<time>-<pid>.json` in the
+asset directory. Manifest asset IDs include robot downloads as well as task objects.
 Source-supplied checksums and immutable official archive overrides are verified before use.
 
 ```bash
