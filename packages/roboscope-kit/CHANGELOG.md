@@ -6,8 +6,11 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Added
 
+- `roboscope build BENCHMARK [INSTALL_DIR] --hosts a,b` runs `roboscope build` across every registered or SSH host in parallel, detached from SSH, supporting all 14 buildable benchmarks and built-in `toy`. A host that is unreachable, runs another kit version, lacks required OS support (e.g., glibc >= 2.35 for `robodojo`) or has too little disk is skipped while the others build; rerunning follows active builds, keeps built hosts, and retries failures. Supports `--env NAME=VALUE`, `--detach`, `--dry-run`, `--json`, and single-prompt / forwarded `--accept-licenses`.
+- `roboscope hosts add` installs this machine's `roboscope-kit` version on the host in `~/.local/share/roboscope-kit/<version>` unless the host's `PATH` already provides it (`--wheel` and `--index-url` choose the package source, `--no-install` skips auto-install, `--roboscope` uses an existing command as given).
 - `roboscope eval ... --hosts a,b` runs shard *i* of `len(hosts)` on host *i* over SSH across one, multiple, or default benchmark suites and merges the shards on the first host; `roboscope hosts add NAME DESTINATION` sets up key login, probes the kit there and registers the host in `~/.roboscope/hosts.json` (`$ROBOSCOPE_HOME/hosts.json`), `roboscope hosts` lists registered hosts, `roboscope hosts remove NAME` forgets one, and `roboscope hosts probe` inspects the local machine. Before starting, `--dry-run` verifies identical kit versions, manifests, checkpoints, and GPU availability (skipped when `requires_gpu` is false, such as `toy`) across hosts using consistent login-directory resolution for `--policy`, `--checkpoint`, and `--runtime`. Unreachable hosts time out gracefully after 600 s instead of polling forever, and rerunning the same `--output-dir` resumes live or already-finished attempts and retries incomplete shards.
 - `roboscope eval --dry-run` validates arguments and prints the resolved evaluation configuration (kit version, manifest SHA-256, checkpoint summary, `requires_gpu`, output-directory status, GPUs, and runtime argv) as JSON without requiring a GPU or writing `./roboscope-runs/.gitignore`.
+- `roboscope build --dry-run` validates the host OS, disk space, license status, and install directory without building.
 
 ### Changed
 

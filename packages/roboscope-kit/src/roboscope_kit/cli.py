@@ -1203,12 +1203,15 @@ def _check_build_host(benchmark: BenchmarkName) -> None:
         )
 
 
-def confirm_licenses(
-    benchmark: BenchmarkName, install_dir: Path, accepted: bool, *, explicit_dir: bool = True,
+def prompt_licenses(
+    benchmark: BenchmarkName,
+    pending: Sequence[Any],
+    install_dir: Path,
+    *,
+    explicit_dir: bool = True,
 ) -> None:
-    """Refuse to build until the benchmark's licenses are accepted, asking on a terminal."""
+    """Ask interactively for ``pending`` licenses, or explain non-interactive acceptance."""
 
-    pending = [] if accepted else pending_licenses(benchmark, install_dir)
     if not pending:
         return
     if sys.stdin is None or not sys.stdin.isatty():
@@ -1230,9 +1233,40 @@ def confirm_licenses(
         raise UsageError("the license terms were not accepted. Nothing was downloaded.")
 
 
+def confirm_licenses(
+    benchmark: BenchmarkName, install_dir: Path, accepted: bool, *, explicit_dir: bool = True,
+) -> None:
+    """Refuse to build until the benchmark's licenses are accepted, asking on a terminal."""
+
+    pending = [] if accepted else pending_licenses(benchmark, install_dir)
+    prompt_licenses(benchmark, pending, install_dir, explicit_dir=explicit_dir)
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
+    if args.hosts is not None:
+        from roboscope_kit import build_hosts
+
+        return build_hosts.run(args)
+    for flag, given in (("--env", args.env), ("--detach", args.detach)):
+        if given:
+            raise UsageError(f"{flag} needs --hosts")
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
+        install_dir = install_dir_for(benchmark, args.install_dir)
+        source = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
+        if source is None:
+            raise UsageError(
+                f"this roboscope-kit installation carries no {benchmark.value} benchmark; reinstall it"
+            )
+        if args.dry_run:
+            report = {
+                "command": "build", "dry_run": True, "benchmark": benchmark.value,
+                "kit_version": kit_version(), "python": str(_absolute(sys.executable)), "script": None,
+                "install_dir": str(install_dir), "built": (install_dir / MANIFEST_NAME).is_file(),
+                "licenses_accepted": True,
+            }
+            print(json.dumps(report, sort_keys=True, indent=None if args.json else 2))
+            return EXIT_OK
         return build_builtin(benchmark, args.install_dir)
     if benchmark not in BUILDABLE_BENCHMARKS:
         given = str(install_dir_for(benchmark, args.install_dir)) if args.install_dir else "<install-dir>"
@@ -1241,6 +1275,15 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     script = build_script(benchmark)
     check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
     _check_build_host(benchmark)
+    if args.dry_run:
+        accepted = bool(args.accept_licenses) or not pending_licenses(benchmark, install_dir)
+        report = {
+            "command": "build", "dry_run": True, "benchmark": benchmark.value, "kit_version": kit_version(),
+            "python": str(_absolute(sys.executable)), "script": str(script), "install_dir": str(install_dir),
+            "built": (install_dir / MANIFEST_NAME).is_file(), "licenses_accepted": accepted,
+        }
+        print(json.dumps(report, sort_keys=True, indent=None if args.json else 2))
+        return EXIT_OK
     confirm_licenses(benchmark, install_dir, args.accept_licenses, explicit_dir=args.install_dir is not None)
     options = [ACCEPT_OPTION] if benchmark in BENCHMARK_LICENSES else []
     env = {
@@ -1412,6 +1455,25 @@ def build_parser() -> argparse.ArgumentParser:
             for item, licenses in BENCHMARK_LICENSES.items()
         ),
     )
+    build.add_argument(
+        "--hosts", metavar="HOSTS", help="build on each of these comma-separated registered hosts or SSH "
+        "destinations; INSTALL_DIR names a directory on each host (see `roboscope hosts`)",
+    )
+    build.add_argument(
+        "--env", action="append", default=[], metavar="NAME=VALUE", help="with --hosts: an environment "
+        "variable for the build on every host, such as a proxy or mirror; repeat for more",
+    )
+    build.add_argument(
+        "--detach", action="store_true", help="with --hosts: start the builds and return; run the same "
+        "command to follow them",
+    )
+    build.add_argument(
+        "--dry-run", action="store_true", help="check the arguments and the disk and print what would be "
+        "built; with --hosts, check every host",
+    )
+    build.add_argument(
+        "--json", action="store_true", help="with --hosts or --dry-run: print the result as one JSON line",
+    )
     build.set_defaults(handler=command_build)
 
     merge = commands.add_parser(
@@ -1461,8 +1523,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="SSH destination: an ~/.ssh/config host, user@host or ssh://user@host:port",
     )
     add.add_argument(
-        "--roboscope", default="roboscope", metavar="COMMAND",
-        help="the roboscope command on the host (default: roboscope on its PATH)",
+        "--roboscope", metavar="COMMAND",
+        help="the roboscope command on the host, used as it is (default: roboscope on its PATH if it is this "
+        "machine's version, else an installation of this version that `hosts add` makes)",
+    )
+    add.add_argument(
+        "--no-install", action="store_true", help="do not install roboscope-kit on the host",
+    )
+    add.add_argument(
+        "--wheel", type=Path, metavar="FILE", help="install this roboscope-kit wheel from this machine "
+        "instead of this machine's version from the package index",
+    )
+    add.add_argument(
+        "--index-url", metavar="URL", help="package index for the installation (default: the host's own)",
     )
     add.add_argument(
         "--dir", default="roboscope-runs", metavar="DIR",
