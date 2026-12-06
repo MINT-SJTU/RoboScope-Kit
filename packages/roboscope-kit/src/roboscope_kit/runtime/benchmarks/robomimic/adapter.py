@@ -126,16 +126,20 @@ class RobomimicBenchmarkAdapter:
             },
         )
 
+    def _task_rows(self, per_task: dict[str, list]) -> list[dict[str, Any]]:
+        return [self._row(task, per_task.get(task, [])) for task in self.config.tasks]
+
     def aggregate(self, results: Sequence[WorkResult]) -> dict[str, Any]:
         per_task = self._collect(results)
-        rows = [self._row(task, per_task.get(task, [])) for task in self.config.tasks]
+        rows = self._task_rows(per_task)
+        missing = [row["task"] for row in rows if row["episodes"] != self.config.episodes_per_task]
+        formal = self.config.formal and not missing
         official: dict[str, Any] = {
             "metric": "per_task_success_rate",
-            "formal": self.config.formal,
+            "formal": formal,
             "tasks": rows,
         }
-        missing = [row["task"] for row in rows if row["episodes"] != self.config.episodes_per_task]
-        if self.config.formal and not missing:
+        if formal:
             for task in self.config.tasks:
                 actual = initial_states_sha256(
                     (int(record.metadata["seed"]), str(record.metadata["initial_state_sha256"]))
@@ -149,6 +153,17 @@ class RobomimicBenchmarkAdapter:
                     )
             official["initial_states_verified"] = True
         return official
+
+    def aggregate_partial(self, results: Sequence[WorkResult]) -> dict[str, Any]:
+        """Report one shard's per-task counts; no single shard is a formal evaluation."""
+
+        per_task = self._collect(results)
+        return {
+            "metric": "per_task_success_rate",
+            "formal": False,
+            "partial": True,
+            "tasks": self._task_rows(per_task),
+        }
 
     def _row(self, task: str, records: list) -> dict[str, Any]:
         episodes = len(records)

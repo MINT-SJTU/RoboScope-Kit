@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from statistics import mean
 from typing import Any
 
 from roboscope_kit.policy import DEFAULT_EVAL_MODE
@@ -159,7 +160,63 @@ def _merge_official(benchmark: str, partials: Sequence[Mapping[str, Any]]) -> di
         return merge_sequence_lengths(list(partials))
     if benchmark == "metaworld":
         return merge_task_results(list(partials))
+    if benchmark == "roboinf":
+        return _merge_roboinf_results(partials)
     raise ValueError(f"no shard reducer for benchmark {benchmark!r}")
+
+
+def _roboinf_partial_counts(partial: Mapping[str, Any]) -> tuple[int, dict[str, tuple[int, int, int]]]:
+    if partial.get("partial") is not True or partial.get("formal") is not False:
+        raise ValueError("RoboInF shard official_result is not a partial aggregate")
+    expected_cases = require_count(partial.get("expected_cases"), "RoboInF expected_cases", minimum=1)
+    tasks = partial.get("tasks")
+    if not isinstance(tasks, Mapping):
+        raise ValueError("RoboInF shard tasks must be an object")
+    parsed: dict[str, tuple[int, int, int]] = {}
+    for task_name, row in tasks.items():
+        if not isinstance(row, Mapping):
+            raise ValueError(f"RoboInF shard task {task_name} must be an object")
+        cases = require_count(row.get("cases"), f"RoboInF {task_name} cases")
+        tr = require_count(row.get("successes"), f"RoboInF {task_name} successes")
+        jr = require_count(row.get("joint_successes"), f"RoboInF {task_name} joint_successes")
+        if tr > cases or jr > tr:
+            raise ValueError(f"RoboInF {task_name} partial counts are inconsistent")
+        parsed[str(task_name)] = (cases, tr, jr)
+    return expected_cases, parsed
+
+
+def _merge_roboinf_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    expected_cases_set: set[int] = set()
+    totals: dict[str, list[int]] = {}
+    for partial in partials:
+        expected_cases, parsed = _roboinf_partial_counts(partial)
+        expected_cases_set.add(expected_cases)
+        for task_name, (cases, tr, jr) in parsed.items():
+            acc = totals.setdefault(task_name, [0, 0, 0])
+            acc[0] += cases
+            acc[1] += tr
+            acc[2] += jr
+    if len(expected_cases_set) != 1:
+        raise ValueError("RoboInF shards disagree on expected case counts")
+    expected_cases = expected_cases_set.pop()
+    total_cases = sum(acc[0] for acc in totals.values())
+    if total_cases != expected_cases or total_cases < 1:
+        raise ValueError("RoboInF shard coverage is incomplete")
+    tasks = {
+        task_name: {
+            "cases": acc[0],
+            "TR": acc[1] / acc[0],
+            "JR": acc[2] / acc[0],
+        }
+        for task_name, acc in sorted(totals.items())
+        if acc[0] > 0
+    }
+    return {
+        "tasks": tasks,
+        "formal": total_cases == 861,
+        "macro_TR": mean(row["TR"] for row in tasks.values()),
+        "macro_JR": mean(row["JR"] for row in tasks.values()),
+    }
 
 
 def _sum_task_tables(
@@ -227,6 +284,12 @@ def _validate_partial_counts(benchmark: str, shard: Mapping[str, Any]) -> None:
     if benchmark == "calvin":
         lengths = partial["sequence_success_lengths_by_index"].values()
         episodes, successes = len(lengths), sum(length == 5 for length in lengths)
+    elif benchmark == "roboinf":
+        expected_cases, parsed = _roboinf_partial_counts(partial)
+        if expected_cases != shard_metadata(shard)["full_total_records"]:
+            raise ValueError("RoboInF shard expected_cases disagrees with full_total_records")
+        episodes = sum(values[0] for values in parsed.values())
+        successes = sum(values[1] for values in parsed.values())
     else:
         rows = partial["tasks"].values() if benchmark == "metaworld" else partial["tasks"]
         episodes = sum(row["episodes"] for row in rows)
@@ -242,6 +305,15 @@ def _validate_official_counts(
     if benchmark == "maniskill":
         validate_task_results(official)
         _validate_maniskill_counts(official, standard)
+        return
+    if benchmark == "roboinf":
+        rows = official["tasks"].values()
+        episodes = sum(row["cases"] for row in rows)
+        tr_total = sum(row["TR"] * row["cases"] for row in rows)
+        if episodes != standard["episodes"] or not math.isclose(
+            tr_total, standard["successes"], rel_tol=1e-12, abs_tol=1e-12
+        ):
+            raise ValueError("official result counts disagree with terminal record counts")
         return
     if benchmark == "calvin":
         episodes = official["num_sequences"]

@@ -274,3 +274,112 @@ def test_simulator_oom_stderr_is_classified_as_worker_oom(tmp_path):
         assert managed.failure_kind() == ProcessFailureKind.OOM
     finally:
         managed.stop()
+
+
+@pytest.mark.parametrize("full_formal", [False, True])
+def test_roboinf_partial_shard_aggregate_and_merge_match_whole(tmp_path, monkeypatch, full_formal):
+    from types import SimpleNamespace
+
+    import roboscope_kit.runtime.benchmarks.roboinf.factory as roboinf_factory
+    from roboscope_kit.benchmark_specs import BenchmarkName
+    from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+    from roboscope_kit.runtime.benchmark.orchestrator import aggregate_standard_results
+    from roboscope_kit.runtime.benchmark.queue import WorkQueue, item_filename
+    from roboscope_kit.runtime.benchmark.schema import EvaluationRecord, WorkResult
+    from roboscope_kit.runtime.benchmark.shard_merge import merge_shards
+    from roboscope_kit.runtime.benchmark.sharding import plan_shard, shard_build
+
+    counts = (
+        {"turn_switch": 101, "open_laptop": 160, "place_bottle": 600}
+        if full_formal
+        else {"turn_switch": 3, "open_laptop": 4}
+    )
+    rows = [{"case_id": f"{t}-{i}", "task": t} for t, n in counts.items() for i in range(n)]
+    monkeypatch.setattr(roboinf_factory, "cases", lambda _manifest: rows)
+    manifest_path = Path(__file__).resolve().parents[3] / "benchmarks/roboinf/benchmark-manifest.json"
+    manifest = load_benchmark_manifest(manifest_path)
+    request = SimpleNamespace(
+        benchmark=BenchmarkName.ROBOINF,
+        suite="test",
+        checkpoint_path=tmp_path / "ckpt",
+        output_dir=tmp_path / "unused",
+        episodes=None,
+        quick_test=False,
+        evaluation_config_path=None,
+        tasks=None,
+    )
+    adapter = Factory().create(request, manifest)
+    full_items = list(adapter.work_items())
+
+    def result_for(index, item):
+        tr = index % 3 == 0
+        jr = tr and index % 2 == 0
+        record = EvaluationRecord(
+            record_id=item.item_id,
+            success=tr,
+            steps=50,
+            elapsed_s=0.25,
+            metadata={
+                "case_id": item.item_id,
+                "task": item.group_id,
+                "domain": "test",
+                "task_success": tr,
+                "instruction_success": jr,
+            },
+        )
+        return WorkResult(item.item_id, item.group_id, 0, (record,))
+
+    results_by_id = {item.item_id: result_for(i, item) for i, item in enumerate(full_items)}
+    whole_official = adapter.aggregate([results_by_id[item.item_id] for item in full_items])
+    assert whole_official["formal"] is full_formal
+
+    build = shard_build(manifest)
+    shard_dirs = []
+    for shard_index in range(2):
+        selected, meta = plan_shard(full_items, shard_index, 2, 500, build=build)
+        shard_results = [results_by_id[item.item_id] for item in selected]
+        with pytest.raises(ValueError, match="Incomplete RoboInF workload"):
+            adapter.aggregate(shard_results)
+        partial = adapter.aggregate_partial(shard_results)
+        assert partial["partial"] is True
+        assert partial["formal"] is False
+        shard_dir = tmp_path / f"shard-{shard_index}"
+        completed = WorkQueue(shard_dir / "queue").completed_dir
+        completed.mkdir(parents=True)
+        for item, res in zip(selected, shard_results, strict=True):
+            (completed / item_filename(item)).write_text(json.dumps(res.to_dict()), encoding="utf-8")
+        total = sum(item.expected_results for item in selected)
+        (shard_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "sdk_version": 1,
+                    "benchmark": adapter.metadata(),
+                    "items": [item.to_dict() for item in selected],
+                    "total_records": total,
+                    "shard": meta,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (shard_dir / "result.json").write_text(
+            json.dumps(
+                {
+                    "sdk_version": 1,
+                    "benchmark": adapter.metadata(),
+                    "shard": meta,
+                    "result": aggregate_standard_results(shard_results, total),
+                    "official_result": partial,
+                }
+            ),
+            encoding="utf-8",
+        )
+        shard_dirs.append(shard_dir)
+
+    merged = merge_shards(
+        benchmark=BenchmarkName.ROBOINF,
+        suite="test",
+        episodes=None,
+        manifest_path=manifest_path,
+        shard_dirs=shard_dirs,
+    )
+    assert merged["official_result"] == whole_official
