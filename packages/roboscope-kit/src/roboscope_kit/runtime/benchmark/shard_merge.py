@@ -292,6 +292,12 @@ def _validate_shard_metadata(
         validate_shard_accounting(result)
 
 
+def _item_content_key(item: WorkItem) -> tuple[str, str, dict[str, Any], int]:
+    """Everything defining a work item except its execution dispatch ordinal."""
+
+    return (item.item_id, item.group_id, item.payload, item.expected_results)
+
+
 def _validate_shard_items(
     shard_dir: Path, manifest: dict[str, Any], full_items: list[WorkItem]
 ) -> list[WorkItem]:
@@ -306,7 +312,18 @@ def _validate_shard_items(
     if meta != expected_meta:
         raise ValueError(f"{shard_dir}: shard metadata disagrees with the full workload")
     items = [WorkItem.from_dict(payload) for payload in manifest["items"]]
-    if [item.to_dict() for item in items] != [item.to_dict() for item in expected]:
+    expected_by_id = {item.item_id: _item_content_key(item) for item in expected}
+    items_by_id = {item.item_id: _item_content_key(item) for item in items}
+    ordinals = {item.ordinal for item in items}
+    # Longest-first scheduling from autotune or the run cache reorders shard items and renumbers
+    # their local dispatch ordinals; merge still checks the exact partitioned item set and restores
+    # canonical workload order from ``full_by_id``.
+    if (
+        len(items) != len(expected)
+        or len(items_by_id) != len(items)
+        or len(ordinals) != len(items)
+        or items_by_id != expected_by_id
+    ):
         raise ValueError(f"{shard_dir}: items disagree with the deterministic shard partition")
     if sum(item.expected_results for item in items) != manifest["total_records"]:
         raise ValueError(f"{shard_dir}: manifest item records do not sum to total_records")

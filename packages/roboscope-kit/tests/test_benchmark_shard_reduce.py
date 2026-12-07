@@ -28,6 +28,7 @@ from roboscope_kit.runtime.benchmarks.libero import adapter as libero
 from roboscope_kit.runtime.benchmarks.libero_plus import adapter as libero_plus
 from roboscope_kit.runtime.benchmarks.metaworld import adapter as metaworld
 from roboscope_kit.runtime.benchmarks.robocasa import adapter as robocasa
+from roboscope_kit.runtime.benchmarks.roboinf import factory as roboinf
 from roboscope_kit.runtime.benchmarks.robotwin import adapter as robotwin
 
 SHARD_COUNTS = (1, 2, 3, 4)
@@ -137,6 +138,36 @@ def _metaworld(formal: bool) -> Workload:
     return adapter, "metaworld", items, result
 
 
+def _roboinf(formal: bool) -> Workload:
+    counts = (
+        {"turn_switch": 101, "open_laptop": 160, "place_bottle": 600}
+        if formal
+        else {"turn_switch": 5, "open_laptop": 6}
+    )
+    rows = [{"case_id": f"{task}-{i}", "task": task} for task, n in counts.items() for i in range(n)]
+    budgets = {k: 400 + i for i, k in enumerate(counts)}
+    manifest = SimpleNamespace(benchmark_protocols={"roboinf": {"task_budgets": budgets}})
+    adapter = roboinf.Adapter(manifest, rows, "test")
+    items = list(adapter.work_items())
+
+    def result(item: WorkItem) -> WorkResult:
+        index = item.ordinal
+        tr = (index + len(item.group_id)) % 3 != 0
+        jr = tr and index % 2 == 0
+        record = _record(
+            item.item_id,
+            tr,
+            case_id=item.item_id,
+            task=item.group_id,
+            domain="test",
+            task_success=tr,
+            instruction_success=jr,
+        )
+        return WorkResult(item.item_id, item.group_id, 0, (record,))
+
+    return adapter, "roboinf", items, result
+
+
 WORKLOADS: dict[str, Callable[[], Workload]] = {
     "libero": lambda: _libero_like(libero, "libero"),
     "libero_plus": lambda: _libero_like(libero_plus, "libero_plus"),
@@ -146,6 +177,8 @@ WORKLOADS: dict[str, Callable[[], Workload]] = {
     "calvin-chunk4": lambda: _calvin(4),
     "metaworld-smoke": lambda: _metaworld(False),
     "metaworld-formal": lambda: _metaworld(True),
+    "roboinf-partial": lambda: _roboinf(False),
+    "roboinf-formal": lambda: _roboinf(True),
 }
 
 
@@ -215,17 +248,22 @@ def test_merged_counts_equal_the_whole_workload(name: str) -> None:
     assert "elapsed_s" not in merged and "steps_per_s" not in merged
 
 
-@pytest.mark.parametrize("name", ["calvin-chunk1", "metaworld-smoke", "metaworld-formal"])
+@pytest.mark.parametrize(
+    "name", ["calvin-chunk1", "metaworld-smoke", "metaworld-formal", "roboinf-partial", "roboinf-formal"],
+)
 def test_shard_mode_emits_partials_not_final_metrics(name: str) -> None:
     """A subset of sequences or tasks has no official metric; only raw partials may be reported."""
 
     document = _shard_document(WORKLOADS[name](), 0, 2)
     official = document["official_result"]
     assert official["partial"] is True
-    assert not {"avg_seq_len", "success_at_5", "score", "difficulty_rates"} & official.keys()
+    disallowed = {"avg_seq_len", "success_at_5", "score", "difficulty_rates", "macro_TR", "macro_JR"}
+    assert not disallowed & official.keys()
 
 
-@pytest.mark.parametrize("name", ["calvin-chunk1", "metaworld-smoke", "metaworld-formal"])
+@pytest.mark.parametrize(
+    "name", ["calvin-chunk1", "metaworld-smoke", "metaworld-formal", "roboinf-partial", "roboinf-formal"],
+)
 def test_merge_rejects_an_unsharded_official_result(name: str) -> None:
     workload = WORKLOADS[name]()
     documents = _documents(workload, 2)
@@ -394,15 +432,33 @@ def _whole_and_partial_agree(adapter: Any, results: Sequence[WorkResult]) -> Non
     assert adapter.aggregate_partial(results)["partial"] is True
 
 
-@pytest.mark.parametrize("name", ["calvin-chunk1", "metaworld-smoke", "metaworld-formal"])
+@pytest.mark.parametrize(
+    "name", ["calvin-chunk1", "metaworld-smoke", "metaworld-formal", "roboinf-partial", "roboinf-formal"],
+)
 def test_full_aggregate_still_demands_complete_coverage(name: str) -> None:
     """Relaxing the shard path must not relax the single-instance guarantee."""
 
     adapter, _, items, make_result = WORKLOADS[name]()
     subset = [make_result(item) for item in select_shard_items(items, 0, 2)]
-    with pytest.raises(RuntimeError):
+    with pytest.raises((RuntimeError, ValueError)):
         adapter.aggregate(subset)
     _whole_and_partial_agree(adapter, subset)
+
+
+def test_roboinf_inconsistent_partials_are_rejected() -> None:
+    documents = _documents(WORKLOADS["roboinf-partial"](), 2)
+    bad_expected = copy.deepcopy(documents)
+    bad_expected[1]["official_result"]["expected_cases"] += 1
+    with pytest.raises(ValueError, match="disagree"):
+        merge_shard_results(bad_expected)
+
+    bad_joint = copy.deepcopy(documents)
+    task = next(iter(bad_joint[0]["official_result"]["tasks"]))
+    bad_joint[0]["official_result"]["tasks"][task]["joint_successes"] = (
+        bad_joint[0]["official_result"]["tasks"][task]["successes"] + 1
+    )
+    with pytest.raises(ValueError, match="inconsistent"):
+        merge_shard_results(bad_joint)
 
 
 def test_shards_must_share_the_policy_execution_contract() -> None:

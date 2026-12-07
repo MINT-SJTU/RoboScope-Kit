@@ -77,7 +77,7 @@ class Adapter:
             },
         )
 
-    def aggregate(self, results):
+    def _collect_by_task(self, results):
         expected = {r["case_id"]: r["task"] for r in self.rows}
         seen = set()
         by_task = defaultdict(list)
@@ -96,6 +96,10 @@ class Adapter:
                     raise ValueError("Invalid or repeated RoboInF case")
                 seen.add(r.record_id)
                 by_task[task].append((r.success, r.success and r.metadata["instruction_success"]))
+        return expected, seen, by_task
+
+    def aggregate(self, results):
+        expected, seen, by_task = self._collect_by_task(results)
         if seen != expected.keys():
             raise ValueError("Incomplete RoboInF workload")
         tasks = {
@@ -106,6 +110,24 @@ class Adapter:
             "tasks": tasks,
             "formal": len(seen) == 861,
             **{"macro_" + k: mean(r[k] for r in tasks.values()) for k in ("TR", "JR")},
+        }
+
+    def aggregate_partial(self, results):
+        """Report one shard's validated case counts; macro rates wait until every shard is merged."""
+        expected, _seen, by_task = self._collect_by_task(results)
+        tasks = {
+            k: {
+                "cases": len(v),
+                "successes": sum(p[0] for p in v),
+                "joint_successes": sum(p[1] for p in v),
+            }
+            for k, v in sorted(by_task.items())
+        }
+        return {
+            "partial": True,
+            "formal": False,
+            "expected_cases": len(expected),
+            "tasks": tasks,
         }
 
 

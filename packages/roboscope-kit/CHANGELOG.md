@@ -10,6 +10,9 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Fixed
 
+- `roboscope merge` accepts shard manifests reordered longest-first by autotune or the run cache while validating the exact shard partition and restoring canonical workload order.
+- RoboInF shards write partial results and merge cleanly instead of failing with `Incomplete RoboInF workload`.
+- robomimic marks per-shard and incomplete results as `formal: false`, reserving `formal: true` (and `initial_states_verified: true`) for complete full-suite and merged results.
 - ManiSkill native comparison scripts exit cleanly after successful evaluation, avoiding SAPIEN 3 renderer teardown crashes; the upstream PPO source remains checksum-verified and runs through a clean-exit launcher.
 - ManiSkill asset preparation keeps download failure reasons in structured CLI diagnostics, cleans abandoned staging directories under the download lock, accepts read-only foreign-owned lock files, and records on-demand asset provenance.
 
