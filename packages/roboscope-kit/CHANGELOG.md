@@ -6,6 +6,13 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Added
 
+- `roboscope build BENCHMARK [INSTALL_DIR] --hosts a,b` runs `roboscope build` across every registered or SSH host in parallel, detached from SSH, supporting all 14 buildable benchmarks and built-in `toy`. A host that is unreachable, runs another kit version, lacks required OS support (e.g., glibc >= 2.35 for `robodojo`) or has too little disk is skipped while the others build; rerunning follows active builds, keeps built hosts, and retries failures. Failed host summaries trim the trailing disk-relocation hint and show up to 10 lines of stderr (plus 5 lines of stdout) so real build errors are visible directly. Supports `--env NAME=VALUE` and host-scoped `--env HOST:NAME=VALUE` (which always overrides global variables), `--detach`, `--dry-run`, `--json`, and single-prompt / forwarded `--accept-licenses`.
+- `roboscope hosts add` installs this machine's `roboscope-kit` version on the host in `~/.local/share/roboscope-kit/<version>` unless the host's `PATH` already provides it (`--wheel` copies a wheel from this machine, printing a status line before transfer, `--index-url` sets the package index, `--env NAME=VALUE` sets variables such as `https_proxy=` for the installation, `--no-install` skips auto-install, `--roboscope` uses an existing command as given).
+- `roboscope eval ... --hosts a,b` runs shard *i* of `len(hosts)` on host *i* over SSH across one, multiple, or default benchmark suites and merges the shards on the first host; `roboscope hosts add NAME DESTINATION` sets up key login, probes the kit there and registers the host in `~/.roboscope/hosts.json` (`$ROBOSCOPE_HOME/hosts.json`), `roboscope hosts` lists registered hosts, `roboscope hosts remove NAME` forgets one, and `roboscope hosts probe` inspects the local machine. Before starting, `--dry-run` verifies identical kit versions, manifests, checkpoints, and GPU availability (skipped when `requires_gpu` is false, such as `toy`) across hosts using consistent login-directory resolution for `--policy`, `--checkpoint`, and `--runtime`. Shard polling ramps up from 5 s to 30 s so fast runs and early failures report promptly, unreachable hosts time out gracefully after 600 s instead of polling forever, and rerunning the same `--output-dir` resumes live or already-finished attempts and retries incomplete shards.
+- `roboscope eval --dry-run` validates arguments and prints the resolved evaluation configuration (kit version, manifest SHA-256, checkpoint summary, `requires_gpu`, output-directory status, GPUs, and runtime argv) as JSON without requiring a GPU or writing `./roboscope-runs/.gitignore`.
+- `roboscope build --dry-run` validates the host OS, disk space, license status, and install directory without building.
+- `roboscope eval ... --output-dir RUN --resume` continues an interrupted evaluation in its directory: it keeps the completed work items, requeues the ones that were running, and refuses before the Policy loads a directory without a run, a running run, a complete run, or a command that differs from the run's `manifest.json` (naming the differing fields). MetaWorld and RoboCasa365 also keep the finished episodes of an interrupted task and replay their resets to continue with the next one. With several suites, complete suites are skipped. `result.json` records every resume under `resume`.
+- A killed `roboscope eval` no longer leaves its Workers, Policy Servers or CUDA MPS daemon running: a watcher process stops them and keeps the directory locked until they exit. The run lock is an `flock`, so the lock file of a killed run no longer blocks the directory.
 - Add Evo-DexBench (`evo_dexbench`, suites `single_hand` and `bimanual`) with `roboscope build evo_dexbench`:
   the standard `evaluation_v1` protocol of the pinned source (`03503ec`, including upstream PRs #3/#4/#5/#7;
   30 tasks, 100 episodes per task over five conditions), run as upstream waves of four CPU environments
@@ -29,6 +36,27 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   and native on an upstream `physical` actor bug), every Kit-vs-Native SR difference is within `1.95`
   standard errors (`max |z| = 1.95 < 2.0`; 29-task mean SR `11.17%` vs `12.10%`, StageScore `0.2636` vs
   `0.2726`).
+
+### Changed
+
+- The XPolicyLab example's `compare_native.py` describes every option in `--help`.
+
+### Fixed
+
+- The Policy socket keeps 0-d NumPy arrays 0-d in both JSON and MessagePack frames, including the RoboTwin launcher's own encoder; they used to arrive with shape `(1,)`.
+- `roboscope merge` accepts shard manifests reordered longest-first by autotune or the run cache while validating the exact shard partition and restoring canonical workload order.
+- RoboInF shards write partial results and merge cleanly instead of failing with `Incomplete RoboInF workload`.
+- robomimic marks per-shard and incomplete results as `formal: false`, reserving `formal: true` (and `initial_states_verified: true`) for complete full-suite and merged results.
+- ManiSkill native comparison scripts exit cleanly after successful evaluation, avoiding SAPIEN 3 renderer teardown crashes; the upstream PPO source remains checksum-verified and runs through a clean-exit launcher.
+- LIBERO, LIBERO-Plus, LIBERO-Pro, MetaWorld, RoboCasa GR-1 Tabletop and RoboCasa365 Workers choose their MuJoCo EGL device themselves: each asks EGL which device is its CUDA device 0 (`EGL_CUDA_DEVICE_NV`) instead of taking the physical GPU index, so Workers on any GPU but the first no longer fail at import when the driver's EGL applies `CUDA_VISIBLE_DEVICES` (as in multi-GPU containers), and no longer depend on EGL and CUDA listing GPUs in the same order.
+- CALVIN Workers choose PyBullet's EGL device themselves: each sets `EGL_VISIBLE_DEVICES` to the EGL device that reports its CUDA device 0 (`EGL_CUDA_DEVICE_NV`) instead of the hardcoded `0`, so a Worker on any GPU but the first no longer renders on the first GPU when the driver's EGL lists every GPU on the host.
+- ManiSkill asset preparation keeps download failure reasons in structured CLI diagnostics, cleans abandoned staging directories under the download lock, accepts read-only foreign-owned lock files, and records on-demand asset provenance.
+
+## 0.12.1 - 2026-12-03
+
+### Fixed
+
+- `roboscope eval`, `roboscope check` and `roboscope merge` write a `*` `.gitignore` into the default `./roboscope-runs` directory when none exists, so results written inside a Git checkout stay untracked. An explicit `--output-dir` is left as given.
 
 ## 0.12.0 - 2026-12-02
 

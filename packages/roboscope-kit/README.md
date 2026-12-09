@@ -173,13 +173,14 @@ before every run. Without `--runtime`, the runtime `roboscope build` registered 
 scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
 `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
-under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`. The command ends with
-one summary line (successes, evaluation time, output directory), or one JSON line with `--json`; it exits
+under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`; `./roboscope-runs` gets
+a `*` `.gitignore` when it has none, so runs inside a Git checkout stay untracked. The command ends with one
+summary line (successes, evaluation time, output directory), or one JSON line with `--json`; it exits
 0 on success, 1 when the run fails or the runtime refuses it, 2 when the command refuses its arguments, and
 128 plus the signal number after SIGTERM or SIGHUP. Use a new or empty directory for each evaluation or check.
 A directory containing only `errors.jsonl` can be retried; new errors are appended to preserve earlier
 failures. Pure preflight checks run before any evaluation artifacts are written. Once a run has produced
-other artifacts, choose a new directory: restarting the CLI does not resume it.
+other artifacts, choose a new directory, or continue the run with [`--resume`](#resuming-an-interrupted-run).
 
 ### Suites, tasks and episodes
 
@@ -214,18 +215,41 @@ In the LIBERO benchmarks and RLBench an episode also depends on the episodes its
 RoboCasa GR-1 Tabletop does not seed its resets, so there a reduced run may not reproduce the full
 evaluation's episodes.
 
+### Resuming an interrupted run
+
+```bash
+roboscope eval robotwin demo_clean --policy ... --checkpoint ... --output-dir runs/rt     # stopped halfway
+roboscope eval robotwin demo_clean --policy ... --checkpoint ... --output-dir runs/rt --resume
+```
+
+`--resume` continues the run in `--output-dir` after a timeout, a lost SSH session, a crash or a kill: it keeps
+every completed work item and evaluates the rest with the run's concurrency and replicas, unless
+`--concurrency` and `--replicas` are given. Before the Policy loads it refuses, in one line, a directory without
+a run, a run that is still running (its lock is held), a complete run, and a command that differs from the run's
+(naming the fields: benchmark, suite, tasks, episodes, quick test, eval mode, shard, Policy command,
+checkpoint, Kit version or benchmark manifest). With several suites it skips those already complete, continues
+the interrupted one and starts those not reached.
+
+Items that were running start over, except in MetaWorld and RoboCasa365, which keep an interrupted task's
+finished episodes: the Worker replays their resets without the Policy and continues with the next episode,
+from the same state as an uninterrupted run. Every other benchmark seeds each item, so a resumed run
+evaluates the same episodes, except where noted above for reduced runs: in the LIBERO benchmarks, RLBench and
+RoboCasa GR-1 Tabletop `--resume` prints the same warning, and RLBench's formal mode, which evaluates the
+whole suite as one item, starts over. `resume` in `result.json` lists each resume with its time and the items
+requeued and episodes kept.
+
 `selection` in `result.json` records `partial`, `episodes` and `full_episodes`, and for a partial run its
 tasks and episodes per task. It describes the requested workload, before sharding. The summary marks a run
 reduced by `--tasks` or `--episodes` as partial, or, for a shard of it, names the shard and that workload. `--quick-test --tasks A,B` tests the first of them.
 
-The CLI reserves the directory with an exclusively created `.run.lock` and removes it on normal exit,
+The CLI reserves the directory with an exclusive lock on `.run.lock` and removes the file on normal exit,
 handled failure, or interruption. Ctrl-C, SIGTERM and SIGHUP (unless already ignored, as under `nohup`)
 stop the Workers, Policy Servers and CUDA MPS daemon before the CLI exits; SIGTERM and SIGHUP exit with
 status 128 plus the signal number. Further SIGTERM and SIGHUP are ignored while they stop, so only SIGKILL
-ends a slow cleanup. A clean run does not create `errors.jsonl`. After an uncatchable kill
-or machine crash, remove a leftover lock only after confirming that its process and children have stopped;
-existing run artifacts still require a new directory. Keep shell `tee` output and scheduler logs outside
-`--output-dir`, since files created before launch also prevent reuse.
+ends a slow cleanup. A clean run does not create `errors.jsonl`. After a SIGKILL, a small watcher process
+stops the run's Workers, Policy Servers and CUDA MPS daemon and holds the lock until they have exited; a lock
+file left by a killed run or a crashed machine is free again and does not block `--resume`. Keep shell `tee`
+output and scheduler logs outside `--output-dir`, since files created before launch also prevent reuse.
 
 The runtime is built on three ideas:
 
@@ -641,6 +665,72 @@ when you need that guarantee.
 ManiSkill keeps return-scored profiles outside the success-rate denominator and merges each
 profile's return sum and sample count into a weighted mean. Its shards also bind checkpoint
 and Policy content identities; see the [ManiSkill scoring and shard protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/MANISKILL_EVALUATION_PROTOCOL.md#scoring-and-coverage).
+
+### Running the shards on SSH hosts
+
+`roboscope eval ... --hosts a,b,c` runs shard *i* on host *i* over SSH and merges the shards once all have
+succeeded. The machine running it needs only the kit and SSH access to the hosts. Register each host once:
+
+```bash
+roboscope hosts add gpu1 ssh://root@gpu1.example.com:2222
+roboscope hosts add gpu2 gpu2 --roboscope /opt/kit/bin/roboscope --dir /data/roboscope-runs
+roboscope hosts
+```
+
+`hosts add` installs this machine's SSH key on the host if it still asks for a password, so you type the
+password once. Unless the host's `PATH` already has `roboscope` in this machine's version, it installs that
+version there in `~/.local/share/roboscope-kit/<version>`, with the first of a Python 3.11+, uv, and conda or
+micromamba it finds; the host's other Pythons stay as they are. `--index-url` sets the package index,
+`--wheel` copies a wheel from this machine instead, and `--env NAME=VALUE` sets an environment variable for
+the installation (for example `--env https_proxy=` to disable a host proxy). After upgrading the kit here, run
+`hosts add` again.
+`--roboscope` names the host's `roboscope` command yourself and `--no-install` skips the installation. It then
+runs `roboscope hosts probe` there and records the host in `~/.roboscope/hosts.json` (or
+`$ROBOSCOPE_HOME/hosts.json`). `--dir` is the host's directory for shard runs (default: `roboscope-runs` under its
+home). `roboscope hosts` lists each host with its kit version, GPUs, CPU quota, built runtimes and free space,
+and `roboscope hosts remove NAME` forgets one. `--hosts` also takes SSH destinations that are not registered.
+
+Build the benchmark runtime on all of them with one command:
+
+```bash
+roboscope build robotwin /data/robotwin --hosts gpu1,gpu2
+```
+
+Each host runs its own `roboscope build robotwin /data/robotwin`, detached from the SSH session, so it checks its
+disk, host OS (such as glibc >= 2.35 for `robodojo`), self-test and registers its runtime as a local build does.
+For benchmarks with license terms (`rlbench`, `robodojo`), confirm the terms once when prompted or pass
+`--accept-licenses` (or `--env OMNI_KIT_ACCEPT_EULA=YES` for `robodojo`). A host that is unreachable, runs
+another kit version, lacks required OS support or has too little disk is skipped, and the others build. The
+command follows the builds and prints each host's last output line every minute. Running it again follows the
+builds still running, leaves the hosts that are built alone, and builds again where it failed. Ctrl-C stops
+every build; closing the terminal leaves them running. `--env NAME=VALUE` sets a proxy or mirror variable for the
+builds (`--env HOST:NAME=VALUE` scopes it to one host in `--hosts` and overrides global variables regardless of
+argument order), `--dry-run` only checks the hosts, and
+`--detach` starts the builds and returns. Each host keeps the
+output in `<dir>/builds/<benchmark>-<kit version>-<digest>`.
+
+```bash
+roboscope eval robotwin demo_clean --policy /opt/policy/serve.py --checkpoint /models/ckpt \
+    --hosts gpu1,gpu2
+```
+
+Every host needs the same kit version, the benchmark runtime and (except built-in `toy`) the checkpoint, and
+paths in the command name files on the hosts. Before starting, the command runs `roboscope eval --dry-run`
+for each suite and shard on its host in the host login directory. It starts nothing when a host is
+unreachable, runs another kit version, has a different benchmark manifest, has checkpoint files of other
+names or sizes, or lacks an NVIDIA GPU for a GPU benchmark. Each shard runs detached from the SSH session in
+`<dir>/<run name>/shard-<i>` (or `<dir>/<run name>/<suite>/shard-<i>` for multi-suite runs), so a dropped
+connection does not stop it, and the command prints each shard's progress every 300 s (and on changes).
+If a host stays unreachable beyond `UNREACHABLE_GRACE_SECONDS` (600 s), that shard stops blocking as
+`unreachable` while healthy shards finish; rerunning the same command checks whether the remote attempt
+finished or is still alive before starting a retry attempt for any incomplete shard and merging.
+
+When all shards of a suite have succeeded, it copies the records the merge reads (`manifest.json`,
+`result.json`, `evaluation-config.json`, `queue/completed`) from the other hosts to the first through this
+machine, runs `roboscope merge` there, and writes the merged `result.json` to the local `--output-dir`.
+With `--output-dir` omitted, results go under `./roboscope-runs/<benchmark>-...` (and `./roboscope-runs`
+gets a `*` `.gitignore` if none exists). Ctrl-C stops every running shard; closing the terminal leaves them
+running. `--detach` starts the shards and returns.
 
 ## Python support
 

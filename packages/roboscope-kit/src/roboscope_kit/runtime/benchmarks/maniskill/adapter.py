@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from collections.abc import Sequence
@@ -91,6 +92,15 @@ def ensure_maniskill_assets(
         result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[-2000:]
+        # prepare-assets.py reports why it failed as a JSON line on stdout.
+        for line in reversed(result.stdout.splitlines()):
+            try:
+                report = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(report, dict) and "error" in report:
+                detail = report["error"]
+                break
         raise RuntimeError(
             f"ManiSkill could not prepare required assets for {', '.join(task_ids)}: {detail}"
         )

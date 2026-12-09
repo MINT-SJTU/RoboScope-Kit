@@ -72,7 +72,7 @@ def decode_ee_action(action):
 
 def encode(value):
     if isinstance(value, np.ndarray):
-        contiguous = np.ascontiguousarray(value)
+        contiguous = np.asarray(value, order="C")
         return {
             TYPE_KEY: "ndarray",
             "dtype": contiguous.dtype.str,

@@ -75,6 +75,58 @@ class WorkQueue:
         for item in items:
             atomic_json(self.pending_dir / item_filename(item), item.to_dict())
 
+    def resume(self, *, keep_partial: bool) -> dict[str, int]:
+        """Continue an interrupted run: items it left running are pending again, completed ones stay.
+
+        ``keep_partial`` keeps the episodes an interrupted item published, for a Worker that continues
+        the item after them (:meth:`kept_partial`); otherwise the item starts over. A partial result of
+        an item that is pending or running is kept; one of an item that completed is redundant.
+        """
+
+        for directory in (self.pending_dir, self.running_dir, self.partial_dir, self.completed_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+            for temporary in directory.glob("*.tmp"):
+                temporary.unlink()
+        (self.root / "start").unlink(missing_ok=True)
+        (self.root / "stop").unlink(missing_ok=True)
+        requeued = 0
+        for claimed_path in sorted(self.running_dir.glob("worker-*-item-*.json")):
+            name = claimed_path.name.split("-", 2)[2]
+            if (self.completed_dir / name).exists():
+                claimed_path.unlink()
+                continue
+            claimed_path.replace(self.pending_dir / name)
+            requeued += 1
+        kept = discarded = 0
+        for partial_path in sorted(self.partial_dir.glob("item-*.json")):
+            if keep_partial and not (self.completed_dir / partial_path.name).exists():
+                kept += len(json.loads(partial_path.read_text(encoding="utf-8"))["records"])
+                continue
+            if not (self.completed_dir / partial_path.name).exists():
+                discarded += len(json.loads(partial_path.read_text(encoding="utf-8"))["records"])
+            partial_path.unlink()
+        return {
+            "completed_items": len(list(self.completed_dir.glob("item-*.json"))),
+            "pending_items": len(list(self.pending_dir.glob("item-*.json"))),
+            "requeued_items": requeued,
+            "kept_partial_episodes": kept,
+            "discarded_partial_episodes": discarded,
+        }
+
+    def kept_partial(self, item: WorkItem) -> WorkResult | None:
+        """The episodes of ``item`` an interrupted run published, kept by :meth:`resume`."""
+
+        path = self.partial_dir / item_filename(item)
+        try:
+            result = WorkResult.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return None
+        self._validate_result(item, result)
+        return result
+
+    def discard_partial(self, item: WorkItem) -> None:
+        (self.partial_dir / item_filename(item)).unlink(missing_ok=True)
+
     def start(self) -> None:
         (self.root / "start").touch()
 

@@ -18,6 +18,8 @@ import numpy as np
 from roboscope_kit import EpisodeContext, Observation, PolicyClient
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
 
+from ..mujoco_egl import select_egl_visible_device
+
 CALVIN_RELATIVE_ACTION = "calvin.relative-v1"
 CALVIN_ABSOLUTE_ACTION = "calvin.absolute-compact-quat-v1"
 
@@ -231,6 +233,8 @@ def main() -> None:
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     # Runtimes may live on read-only or inode-limited storage; never write pyc.
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    # PyBullet's eglRenderer would otherwise render on the first EGL device, not this Worker's GPU.
+    select_egl_visible_device()
 
     import hydra
     from calvin_agent.evaluation.evaluate_policy import evaluate_sequence

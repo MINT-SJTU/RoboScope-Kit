@@ -32,6 +32,8 @@ set -Eeuo pipefail
 # <install-dir>/tools without root. CoppeliaSim renders the cameras with Mesa's llvmpipe on a
 # private Xvfb display per worker (using the host client libGL/Mesa libraries); no GPU is used
 # by the simulator.
+# Set CONDARC to a mirror configuration when conda-forge is slow: the isolated HOME used for
+# micromamba/conda below does not read your ~/.condarc. Explicit CONDARC is preserved.
 #
 # The test set is about 15 GB of zip files. Set RLBENCH_PERACT_TEST_ZIPS to a directory that
 # already holds verified <task>.zip files to skip their download; otherwise they are

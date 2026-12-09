@@ -151,6 +151,48 @@ def test_missing_manifest_is_a_usage_error(home, capsys):
     assert "benchmark manifest not found" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("quick_test", "concurrency", "all_profiles"),
+    [(False, None, True), (True, None, False), (False, 2, False)],
+)
+def test_runtime_cli_prepares_assets_before_running(
+    tmp_path, monkeypatch, quick_test, concurrency, all_profiles,
+):
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.touch()
+    request = object()
+    monkeypatch.setattr(runtime_cli, "_run_request", lambda *args: request)
+    calls = []
+
+    class StopAfterPreparation(Exception):
+        pass
+
+    class Factory:
+        def prepare_runtime(self, received, manifest, *, all_suite_profiles):
+            calls.append((received, manifest, all_suite_profiles))
+            raise StopAfterPreparation
+
+    args = SimpleNamespace(
+        checkpoint_source=checkpoint, output_dir=tmp_path / "out",
+        quick_test=quick_test, concurrency=concurrency,
+    )
+    manifest = object()
+    plan = SimpleNamespace(
+        evaluation_config=None, policy=None, benchmark_spec=None,
+        gpu_devices=(), shard_kwargs={},
+    )
+    with pytest.raises(StopAfterPreparation):
+        runtime_cli._run_evaluation(args, BenchmarkName.TOY, manifest, Factory(), plan, None)
+    assert calls == [(request, manifest, all_profiles)]
+
+
+def test_rlbench_build_pins_mesa_and_documents_condarc():
+    script = Path(__file__).resolve().parents[3] / "benchmarks/rlbench/build-runtime.sh"
+    source = script.read_text(encoding="utf-8")
+    assert "XVFB_CONDA_SPEC=(xorg-xvfb-server=21.1.26 mesalib=26.3.1)" in source
+    assert "Set CONDARC" in source
+
+
 def _policy(args, benchmark=BenchmarkName.LIBERO, **kwargs) -> dict:
     return json.loads(cli.policy_from_args(args, benchmark, **kwargs).read_text())
 
@@ -844,7 +886,7 @@ def test_eval_passes_the_signal_exit_code_through(home, monkeypatch, capsys):
     code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
                      "--runtime", str(home / "sim"), "--output-dir", "out"])
     assert code == 143
-    assert "cannot be resumed" in capsys.readouterr().err
+    assert "Run the command again with a new --output-dir" in capsys.readouterr().err
 
 
 def test_eval_runs_through_the_runtime_with_a_generated_policy_config(home, monkeypatch):
@@ -1457,6 +1499,34 @@ def test_merge_finds_the_runtime_and_defaults_the_output(home):
     assert invocation.argv.count("--shard-dir") == 2
 
 
+def test_default_run_directory_gets_a_gitignore_and_an_explicit_one_does_not(home, monkeypatch):
+    from roboscope_kit.runtime.benchmark import shard_merge
+
+    runtime = _runtime(home / "sim")
+    monkeypatch.setattr(cli, "run_runtime", lambda invocation: cli.EXIT_OK)
+    monkeypatch.setattr(shard_merge, "main", lambda argv: 0)
+    runs = Path.cwd() / cli.RUNS_DIR_NAME
+
+    # --output-dir is the user's choice: nothing is written beside it and no ./roboscope-runs appears.
+    explicit = home / "report"
+    assert cli.command_check(_parse("check", "libero", str(runtime), "--output-dir", str(explicit))) == 0
+    merge = ["merge", "libero", "libero_10", "--shard-dir", "s0", "--runtime", str(runtime)]
+    assert cli.command_merge(_parse(*merge, "--output-dir", str(home / "merged"))) == 0
+    assert not runs.exists() and not explicit.exists()
+
+    for argv in (["check", "libero", str(runtime)], merge):
+        if runs.exists():
+            shutil.rmtree(runs)
+        command = cli.command_check if argv[0] == "check" else cli.command_merge
+        assert command(_parse(*argv)) == cli.EXIT_OK
+        assert (runs / ".gitignore").read_text(encoding="utf-8") == cli.RUNS_GITIGNORE_TEXT
+
+    # A .gitignore the user wrote is kept.
+    (runs / ".gitignore").write_text("custom\n", encoding="utf-8")
+    assert cli.command_check(_parse("check", "libero", str(runtime))) == cli.EXIT_OK
+    assert (runs / ".gitignore").read_text(encoding="utf-8") == "custom\n"
+
+
 def test_merge_refuses_an_unknown_suite(home, capsys):
     assert cli.main(["merge", "robotwin", "demo_nope", "--shard-dir", "s0"]) == cli.EXIT_USAGE
     assert "robotwin has no suite 'demo_nope'" in capsys.readouterr().err
@@ -1600,3 +1670,84 @@ def test_build_scripts_check_their_own_benchmark():
 def test_options_are_not_abbreviated(home, capsys, argv):
     assert cli.main(argv) == cli.EXIT_USAGE
     assert "error: " in capsys.readouterr().err
+
+
+def _run_state(directory: Path, *, complete: bool) -> None:
+    directory.mkdir(parents=True)
+    (directory / "manifest.json").write_text(json.dumps({"request": {"suite": directory.name}}))
+    if complete:
+        (directory / "result.json").write_text(json.dumps({
+            "result": {"state": "complete", "episodes": 10, "successes": 9, "success_rate": 0.9},
+        }))
+
+
+def test_resume_skips_complete_suites_and_continues_the_interrupted_one(home, monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr(runtime_cli, "check_resume_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: ran.append(argv) or 0)
+    argv = _eval_suites(home, "--resume")
+    _run_state(Path.cwd() / "out" / "libero_spatial", complete=True)
+    _run_state(Path.cwd() / "out" / "libero_goal", complete=False)
+    assert cli.main(argv) == cli.EXIT_OK
+    (only,) = ran
+    assert _flag(only, "--suite") == "libero_goal" and "--resume" in only
+    out = capsys.readouterr().out
+    assert "libero_spatial: already complete, not evaluated again" in out
+    assert "2 of 2 suites finished" in out.splitlines()[-1]
+
+
+def test_resume_starts_the_suites_an_interrupted_command_had_not_reached(home, monkeypatch):
+    ran = []
+    monkeypatch.setattr(runtime_cli, "check_resume_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "check_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: ran.append(argv) or 0)
+    argv = _eval_suites(home, "--resume")
+    _run_state(Path.cwd() / "out" / "libero_spatial", complete=False)
+    assert cli.main(argv) == cli.EXIT_OK
+    assert [("--resume" in item, _flag(item, "--suite")) for item in ran] == [
+        (True, "libero_spatial"), (False, "libero_goal"),
+    ]
+
+
+@pytest.mark.parametrize("states, expected", [
+    ({"libero_spatial": True, "libero_goal": True}, "every suite in"),
+    ({}, "holds no run to resume"),
+])
+def test_resume_refuses_a_command_with_nothing_to_continue(home, monkeypatch, capsys, states, expected):
+    monkeypatch.setattr(runtime_cli, "check_resume_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "check_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: pytest.fail("a suite ran"))
+    argv = _eval_suites(home, "--resume")
+    (Path.cwd() / "out").mkdir()
+    for suite, complete in states.items():
+        _run_state(Path.cwd() / "out" / suite, complete=complete)
+    assert cli.main(argv) == cli.EXIT_FAILED
+    assert expected in capsys.readouterr().err
+
+
+def test_resume_refuses_every_suite_before_any_runs_when_one_differs(home, monkeypatch, capsys):
+    monkeypatch.setattr(runtime_cli, "check_resume_request",
+                        lambda argv: "--resume: this command differs from the run in /x in episodes"
+                        if _flag(argv, "--suite") == "libero_goal" else None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: pytest.fail("a suite ran"))
+    argv = _eval_suites(home, "--resume")
+    _run_state(Path.cwd() / "out" / "libero_spatial", complete=True)
+    _run_state(Path.cwd() / "out" / "libero_goal", complete=False)
+    assert cli.main(argv) == cli.EXIT_FAILED
+    expected = "libero_goal: --resume: this command differs from the run in /x in episodes"
+    assert expected in capsys.readouterr().err
+
+
+def test_resume_needs_the_output_directory(home, capsys):
+    _runtime(home / "sim")
+    code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
+                     "--runtime", str(home / "sim"), "--resume"])
+    assert code == cli.EXIT_USAGE
+    assert "--resume needs --output-dir" in capsys.readouterr().err
+
+
+def test_one_suite_always_passes_resume_to_the_runtime(home):
+    runtime = _runtime(home / "sim")
+    args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
+                  "--runtime", str(runtime), "--output-dir", "out", "--resume")
+    assert "--resume" in cli.plan_eval(args).argv

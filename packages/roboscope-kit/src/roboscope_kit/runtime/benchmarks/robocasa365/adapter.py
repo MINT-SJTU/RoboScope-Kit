@@ -74,6 +74,9 @@ class RoboCasa365RuntimeConfig:
 
 
 class RoboCasa365BenchmarkAdapter:
+    # A Worker continues an interrupted task after its published groups (``--resume``).
+    resumes_within_item = True
+
     def __init__(self, config: RoboCasa365RuntimeConfig) -> None:
         self.config = config
 
@@ -114,7 +117,6 @@ class RoboCasa365BenchmarkAdapter:
                 ),
                 "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl",
-                "MUJOCO_EGL_DEVICE_ID": context.gpu_device,
                 "OMP_NUM_THREADS": threads, "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads, "NUMEXPR_NUM_THREADS": threads,
                 "NUMBA_NUM_THREADS": threads, "TOKENIZERS_PARALLELISM": "false",

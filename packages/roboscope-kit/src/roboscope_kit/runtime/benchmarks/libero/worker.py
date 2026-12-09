@@ -17,6 +17,7 @@ import numpy as np
 from roboscope_kit import EpisodeContext, Observation, PolicyClient
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
 
+from ..mujoco_egl import select_mujoco_egl_device
 from .camera import ChunkCameraGate
 
 LIBERO_DUMMY_ACTION = np.asarray([0.0] * 6 + [-1.0], dtype=np.float32)
@@ -374,6 +375,7 @@ def main() -> None:
     if args.poll_interval <= 0:
         raise ValueError("poll-interval must be positive")
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    select_mujoco_egl_device()
     from libero.libero import benchmark
 
     task_suite = benchmark.get_benchmark_dict()[args.suite]()

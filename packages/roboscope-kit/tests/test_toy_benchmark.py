@@ -323,6 +323,28 @@ def test_an_error_in_act_is_named_in_the_summary(isolated, capsys) -> None:
     assert "Traceback (most recent call last)" in json.loads(records[-1])["traceback"]
 
 
+def test_default_run_directory_keeps_a_git_checkout_clean(isolated, monkeypatch) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    checkout = isolated / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    monkeypatch.chdir(checkout)
+    evaluate = ["eval", "toy", "reach", "--policy", str(EXAMPLE_POLICY), "--episodes", "1"]
+    assert cli.main(evaluate) == cli.EXIT_OK
+    assert cli.main(["check", "toy"]) == cli.EXIT_OK
+    runs = checkout / cli.RUNS_DIR_NAME
+    assert (runs / ".gitignore").read_text(encoding="utf-8") == cli.RUNS_GITIGNORE_TEXT
+    (evaluation,) = runs.glob("toy-reach-*")
+    (check,) = runs.glob("toy-self-test-*")
+    assert (evaluation / "result.json").is_file() and (check / "self-test.json").is_file()
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=checkout, check=True,
+        capture_output=True, text=True,
+    ).stdout
+    assert status == ""
+
+
 def test_check_passes(isolated) -> None:
     assert cli.main(["check", "toy", "--output-dir", str(isolated / "check")]) == cli.EXIT_OK
     report = json.loads((isolated / "check" / "self-test.json").read_text(encoding="utf-8"))
@@ -413,6 +435,60 @@ def test_reduced_runs_reproduce_the_full_evaluations_episodes(isolated, capsys) 
     assert cli.main([*merge, *words, "--output-dir", str(isolated / "merged")]) == cli.EXIT_OK
     assert {**_records(isolated / "shard-0"), **_records(isolated / "shard-1")} == _records(isolated / "a")
     assert cli.main([*merge, "--episodes", "3", "--output-dir", str(isolated / "bad")]) == cli.EXIT_FAILED
+
+
+def test_merging_two_autotuned_shards_with_reordered_manifests(isolated, monkeypatch) -> None:
+    from roboscope_kit.runtime.benchmark.sharding import plan_shard
+
+    policy = isolated / "mixed_policy.py"
+    policy.write_text(MIXED_POLICY, encoding="utf-8")
+    autotuned_manifest = isolated / "autotuned-manifest.json"
+    manifest_data = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    manifest_data["defaults"].pop("concurrency", None)
+    manifest_data["defaults"].pop("replicas", None)
+    manifest_data["defaults"]["autotune_throughput_estimator"] = "elapsed"
+    manifest_data["defaults"]["default_checkpoint"] = str(MANIFEST.parent / "checkpoint")
+    autotuned_manifest.write_text(json.dumps(manifest_data), encoding="utf-8")
+
+    # Baseline full run for comparison.
+    baseline_dir = isolated / "baseline"
+    assert cli.main([
+        "eval", "toy", "reach", "--policy", str(policy),
+        "--runtime", str(autotuned_manifest), "--checkpoint", str(MANIFEST.parent / "checkpoint"),
+        "--output-dir", str(baseline_dir), "--run-cache", "off",
+    ]) == cli.EXIT_OK
+    baseline_result = json.loads((baseline_dir / "result.json").read_text(encoding="utf-8"))
+
+    loaded = load_benchmark_manifest(autotuned_manifest)
+    full_items = list(benchmark_factory(BenchmarkName.TOY).create(_request(isolated), loaded).work_items())
+
+    # Separate ROBOSCOPE_HOME per host so each shard runs autotune probes independently.
+    shard_dirs: list[Path] = []
+    for index in ("0", "1"):
+        monkeypatch.setenv("ROBOSCOPE_HOME", str(isolated / f"host-{index}"))
+        shard_dir = isolated / f"autotuned-shard-{index}"
+        assert cli.main([
+            "eval", "toy", "reach", "--policy", str(policy),
+            "--runtime", str(autotuned_manifest), "--checkpoint", str(MANIFEST.parent / "checkpoint"),
+            "--output-dir", str(shard_dir), "--shard-index", index, "--shard-count", "2",
+        ]) == cli.EXIT_OK
+        shard_result = json.loads((shard_dir / "result.json").read_text(encoding="utf-8"))
+        assert shard_result["autotune"]["mode"] == "dynamic-probe"
+        shard_manifest = json.loads((shard_dir / "manifest.json").read_text(encoding="utf-8"))
+        default_selected, _ = plan_shard(full_items, int(index), 2, 500)
+        assert [row["item_id"] for row in shard_manifest["items"]] != [
+            item.item_id for item in default_selected
+        ]
+        shard_dirs.append(shard_dir)
+
+    merged_dir = isolated / "autotuned-merged"
+    assert cli.main([
+        "merge", "toy", "reach", "--runtime", str(autotuned_manifest),
+        *[f"--shard-dir={d}" for d in shard_dirs], "--output-dir", str(merged_dir),
+    ]) == cli.EXIT_OK
+    merged_result = json.loads((merged_dir / "result.json").read_text(encoding="utf-8"))
+    assert {**_records(shard_dirs[0]), **_records(shard_dirs[1])} == _records(baseline_dir)
+    assert merged_result["official_result"] == baseline_result["official_result"]
 
 
 @pytest.mark.parametrize("options, problem", [

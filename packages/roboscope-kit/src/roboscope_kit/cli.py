@@ -1,12 +1,13 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""The ``roboscope`` command: evaluate a Policy, check or build a benchmark runtime, merge shards.
+"""The ``roboscope`` command: evaluate a Policy, check or build a benchmark runtime, merge shards, hosts.
 
 ``roboscope`` and ``python -m roboscope_kit`` are the same program. It only assembles arguments: ``eval``
 and ``check`` call the unchanged benchmark runtime (:mod:`roboscope_kit.runtime.benchmark.cli`) with the
 argument list ``python -m roboscope_kit.runtime.benchmark`` takes, and ``merge`` calls the unchanged shard
-merge with its own arguments. Those two module commands are deprecated.
+merge with its own arguments. ``eval --hosts`` and ``hosts`` (:mod:`roboscope_kit.hosts`) run those same
+commands on registered SSH hosts. Those two module commands are deprecated.
 
 Exit codes: 0 success; 1 the evaluation, check, build or merge failed, also when the runtime refused it before
 the first episode (a missing checkpoint, an output directory in use); 2 this command refused its arguments or
@@ -29,6 +30,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version
 from itertools import takewhile
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,7 @@ from roboscope_kit.licenses import (
 )
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
+from roboscope_kit.runtime.benchmark.resume import has_run_state, is_complete
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
 
 PROG = "roboscope"
@@ -53,6 +56,9 @@ EXIT_FAILED = 1
 EXIT_USAGE = 2
 MANIFEST_NAME = "benchmark-manifest.json"
 RUNTIME_GITIGNORE_TEXT = "# Created by roboscope build.\n*\n"
+# Where eval, check and merge write their results when --output-dir is not given.
+RUNS_DIR_NAME = "roboscope-runs"
+RUNS_GITIGNORE_TEXT = "# Created by roboscope.\n*\n"
 REPOSITORY_URL = "https://github.com/MINT-SJTU/RoboScope-Kit"
 
 # Benchmarks whose build script reads only the shipped ``benchmarks/`` tree, so the copy in the wheel can run
@@ -578,6 +584,9 @@ class EvalPlan:
 
     output_dir: Path
     runs: dict[str, Invocation]
+    # With --resume: the suites whose runs are already complete, which this command skips.
+    complete: tuple[str, ...] = ()
+    resume: bool = False
 
 
 def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPlan:
@@ -593,21 +602,29 @@ def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPla
         if not shipped:
             raise UsageError("give the checkpoint with --checkpoint PATH")
         args = argparse.Namespace(**{**vars(args), "checkpoint": manifest.parent / str(shipped)})
+    if getattr(args, "resume", False) and args.output_dir is None:
+        raise UsageError("--resume needs --output-dir, the directory of the run to continue")
     suites = args.suites or default_suites(benchmark, manifest)
     label = suites[0] if len(suites) == 1 else ""
     if args.quick_test:
         label = f"{label}-quick" if label else "quick"
     root = (
         _absolute(args.output_dir) if args.output_dir is not None
-        else default_output_dir(benchmark, label, now or datetime.now(), Path.cwd() / "roboscope-runs")
+        else default_output_dir(benchmark, label, now or datetime.now(), Path.cwd() / RUNS_DIR_NAME)
     )
     runs = {}
+    complete = []
     for suite in suites:
         output_dir = root if len(suites) == 1 else root / suite
-        runs[suite] = Invocation(
-            eval_runtime_argv(args, benchmark, suite, manifest, output_dir, policy), output_dir, manifest
-        )
-    return EvalPlan(root, runs)
+        argv = eval_runtime_argv(args, benchmark, suite, manifest, output_dir, policy)
+        if getattr(args, "resume", False):
+            # A suite with a run continues it; one that had not started yet starts.
+            if len(suites) == 1 or has_run_state(output_dir):
+                argv.append("--resume")
+            if len(suites) > 1 and has_run_state(output_dir) and is_complete(output_dir):
+                complete.append(suite)
+        runs[suite] = Invocation(argv, output_dir, manifest)
+    return EvalPlan(root, runs, tuple(complete), bool(getattr(args, "resume", False)))
 
 
 def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
@@ -652,7 +669,7 @@ def eval_summary(
         selection = result.get("selection") or {}
         if reduced and selection.get("partial"):
             summary["selection"] = selection
-            if shard := result.get("shard"):
+            if (shard := result.get("shard")) and "index" in shard:
                 summary["shard"] = {"index": shard["index"], "count": shard["count"]}
             recovery = result.get("recovery") or {}
             if recovery.get("oom_events") or recovery.get("worker_failures"):
@@ -690,10 +707,16 @@ def format_eval_summary(summary: dict) -> str:
     lines = [line.strip() for line in str(summary.get("error") or "").splitlines() if line.strip()]
     # ``package.module.SomeError: text`` reads better as ``SomeError: text``.
     cause = f" ({re.sub(r'^(?:[A-Za-z_][A-Za-z0-9_]*[.])+', '', lines[-1])})" if lines else ""
+    if has_run_state(Path(summary["output_dir"])):
+        hint = (
+            f"to continue the run, give the same command with --resume --output-dir {summary['output_dir']}; "
+            "to start over, run it with a new --output-dir (the default creates one)"
+        )
+    else:
+        hint = "run the command again with a new --output-dir (the default creates one)"
     return (
         f"{PROG} eval {target}: failed with exit code {summary['exit_code']}{cause}; the traceback is in "
-        f"{summary['output_dir']}/errors.jsonl. A run cannot be resumed: run the command again with a new "
-        "--output-dir (the default creates one) to start over"
+        f"{summary['output_dir']}/errors.jsonl. {hint[0].upper()}{hint[1:]}"
     )
 
 
@@ -731,10 +754,139 @@ def require_nvidia_driver() -> None:
         raise UsageError("nvidia-smi was not found; evaluation needs an NVIDIA GPU with its driver installed")
 
 
+def kit_version() -> str:
+    try:
+        return version("roboscope-kit")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def gpu_names() -> list[str]:
+    """The NVIDIA GPUs ``nvidia-smi`` lists, or none when it is missing or fails."""
+
+    if shutil.which("nvidia-smi") is None:
+        return []
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def checkpoint_summary(checkpoint: Path) -> dict[str, Any]:
+    """Whether the checkpoint exists, its file count and size, and a digest of its file names and sizes."""
+
+    if not checkpoint.exists():
+        return {"path": str(checkpoint), "exists": False}
+    files = [checkpoint] if checkpoint.is_file() else sorted(p for p in checkpoint.rglob("*") if p.is_file())
+    entries = [[str(p.relative_to(checkpoint)) if p != checkpoint else "", p.stat().st_size] for p in files]
+    encoded = json.dumps(entries, separators=(",", ":")).encode("utf-8")
+    return {
+        "path": str(checkpoint),
+        "exists": True,
+        "files": len(entries),
+        "bytes": sum(size for _, size in entries),
+        "digest": hashlib.sha256(encoded).hexdigest(),
+    }
+
+
+def output_dir_in_use(output_dir: Path) -> bool:
+    """Whether the runtime would refuse ``output_dir``: it holds anything but an error-only retry."""
+
+    if not output_dir.is_dir():
+        return output_dir.exists()
+    return any(entry.name != "errors.jsonl" for entry in output_dir.iterdir())
+
+
+def _flag_value(argv: Sequence[str], flag: str) -> str:
+    return argv[argv.index(flag) + 1]
+
+
+def _invocation_dry_run_report(
+    benchmark: str, suite: str, invocation: Invocation, gpus: list[str],
+) -> dict[str, Any]:
+    argv = invocation.argv
+    manifest = invocation.manifest
+    checkpoint = Path(_flag_value(argv, "--checkpoint-source"))
+    policy_config = Path(_flag_value(argv, "--policy-config"))
+    policy_cwd = None
+    try:
+        loaded_policy = json.loads(policy_config.read_text(encoding="utf-8"))
+        if isinstance(loaded_policy, dict):
+            policy_cwd = loaded_policy.get("cwd")
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {
+        "command": "eval",
+        "dry_run": True,
+        "benchmark": benchmark,
+        "suite": suite,
+        "kit_version": kit_version(),
+        "python": str(_absolute(sys.executable)),
+        "benchmark_manifest": str(manifest),
+        "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        "checkpoint": checkpoint_summary(checkpoint),
+        "policy_config": str(policy_config),
+        "policy_cwd": policy_cwd,
+        "requires_gpu": bool(manifest_defaults(manifest).get("requires_gpu", True)),
+        "output_dir": str(invocation.output_dir),
+        "output_dir_in_use": output_dir_in_use(invocation.output_dir),
+        "gpus": gpus,
+        "runtime_argv": argv,
+    }
+
+
+def dry_run_report(args: argparse.Namespace, plan: EvalPlan) -> dict[str, Any]:
+    """What ``eval`` would run here, with what a multi-host run compares across hosts."""
+
+    if (args.concurrency is None) != (args.replicas is None):
+        raise UsageError("--concurrency and --replicas must be given together")
+    gpus = gpu_names()
+    if len(plan.runs) == 1:
+        ((suite, invocation),) = plan.runs.items()
+        return _invocation_dry_run_report(args.benchmark, suite, invocation, gpus)
+    runs = {
+        suite: _invocation_dry_run_report(args.benchmark, suite, invocation, gpus)
+        for suite, invocation in plan.runs.items()
+    }
+    return {
+        "command": "eval",
+        "dry_run": True,
+        "benchmark": args.benchmark,
+        "suites": list(plan.runs),
+        "kit_version": kit_version(),
+        "python": str(_absolute(sys.executable)),
+        "output_dir": str(plan.output_dir),
+        "requires_gpu": any(item["requires_gpu"] for item in runs.values()),
+        "gpus": gpus,
+        "runs": runs,
+    }
+
+
 def command_eval(args: argparse.Namespace) -> int:
+    if args.hosts is not None:
+        if getattr(args, "resume", False):
+            raise UsageError(
+                "--resume cannot be combined with --hosts; rerun the same --hosts command with the same "
+                "--output-dir to follow or retry shards"
+            )
+        from roboscope_kit import hosts
+
+        return hosts.run(args)
+    if args.detach:
+        raise UsageError("--detach needs --hosts")
     plan = plan_evals(args)
+    if args.dry_run:
+        print(json.dumps(dry_run_report(args, plan), sort_keys=True, indent=None if args.json else 2))
+        return EXIT_OK
     if any(manifest_defaults(run.manifest).get("requires_gpu", True) for run in plan.runs.values()):
         require_nvidia_driver()
+    prepare_default_runs_dir(args, "eval")
     if len(plan.runs) > 1:
         return run_suites(args, plan)
     ((suite, invocation),) = plan.runs.items()
@@ -764,13 +916,25 @@ def check_suites(plan: EvalPlan) -> list[str]:
     from roboscope_kit.runtime.benchmark import cli as runtime_cli
 
     refused: dict[str, list[str]] = {}
+    resuming = [suite for suite, invocation in plan.runs.items() if "--resume" in invocation.argv]
     for suite, invocation in plan.runs.items():
-        problem = runtime_cli.check_request(invocation.argv)
+        if suite in resuming:
+            problem = runtime_cli.check_resume_request(invocation.argv)
+        else:
+            problem = runtime_cli.check_request(invocation.argv)
         if problem is not None:
             refused.setdefault(problem, []).append(suite)
     problems = [f"{', '.join(suites)}: {problem}" for problem, suites in refused.items()]
-    if plan.output_dir.exists() and (not plan.output_dir.is_dir() or any(plan.output_dir.iterdir())):
-        problems.append(f"--output-dir {plan.output_dir} must be new or empty for several suites")
+    if plan.resume:
+        if not resuming:
+            problems.append(f"--resume: {plan.output_dir} holds no run to resume")
+        elif len(plan.complete) == len(plan.runs):
+            problems.append(f"--resume: every suite in {plan.output_dir} is already complete")
+    elif plan.output_dir.exists() and (not plan.output_dir.is_dir() or any(plan.output_dir.iterdir())):
+        problems.append(
+            f"--output-dir {plan.output_dir} must be new or empty for several suites, or hold their "
+            "interrupted run to continue with --resume"
+        )
     return problems
 
 
@@ -798,6 +962,17 @@ def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
         with runtime_cli.exit_on_termination():
             for suite, invocation in plan.runs.items():
                 begun.append(suite)
+                if suite in plan.complete:
+                    summary = eval_summary(args.benchmark, suite, invocation.output_dir, EXIT_OK, 0.0)
+                    summary["skipped"] = "complete"
+                    if not args.json:
+                        print(
+                            f"{PROG} eval {args.benchmark}/{suite}: already complete, not evaluated again; "
+                            f"results in {invocation.output_dir}",
+                            flush=True,
+                        )
+                    summaries.append(summary)
+                    continue
                 summary = run_suite(args, suite, invocation)
                 summaries.append(summary)
                 if summary["exit_code"] > 128:
@@ -872,7 +1047,7 @@ def plan_merge(args: argparse.Namespace, now: datetime | None = None) -> Invocat
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
         else default_output_dir(
-            benchmark, f"{args.suite}-merged", now or datetime.now(), Path.cwd() / "roboscope-runs",
+            benchmark, f"{args.suite}-merged", now or datetime.now(), Path.cwd() / RUNS_DIR_NAME,
         )
     )
     argv = ["--benchmark", benchmark.value, "--suite", args.suite]
@@ -891,6 +1066,7 @@ def command_merge(args: argparse.Namespace) -> int:
     from roboscope_kit.runtime.benchmark import shard_merge
 
     invocation = plan_merge(args)
+    prepare_default_runs_dir(args, "merge")
     exit_code = EXIT_OK if shard_merge.main(invocation.argv) == 0 else EXIT_FAILED
     if exit_code == EXIT_OK:
         result = invocation.output_dir / "result.json"
@@ -907,7 +1083,7 @@ def plan_check(args: argparse.Namespace, now: datetime | None = None) -> Invocat
     manifest = resolve_manifest(benchmark, args.runtime)
     output_dir = (
         _absolute(args.output_dir) if args.output_dir is not None
-        else default_output_dir(benchmark, "self-test", now or datetime.now(), Path.cwd() / "roboscope-runs")
+        else default_output_dir(benchmark, "self-test", now or datetime.now(), Path.cwd() / RUNS_DIR_NAME)
     )
     argv = [
         "--benchmark", benchmark.value, "--self-test",
@@ -918,6 +1094,7 @@ def plan_check(args: argparse.Namespace, now: datetime | None = None) -> Invocat
 
 def command_check(args: argparse.Namespace) -> int:
     invocation = plan_check(args)
+    prepare_default_runs_dir(args, "check")
     # The runtime is often found through the registry, so say which one was checked.
     runtime = invocation.manifest.parent
     exit_code = run_runtime(invocation)
@@ -952,11 +1129,16 @@ def unsupported_build_message(benchmark: BenchmarkName, install_dir: str) -> str
     )
 
 
+RELOCATE_HINT_HEADER = (
+    "To continue on a larger disk, move the directory there and link it back, then run the build again:"
+)
+
+
 def relocate_hint(benchmark: BenchmarkName, install_dir: Path) -> str:
     """How to continue a build on another disk without downloading again what ``install_dir`` holds."""
 
     return (
-        "To continue on a larger disk, move the directory there and link it back, then run the build again:\n"
+        f"{RELOCATE_HINT_HEADER}\n"
         f"  mv {install_dir} <dir-on-larger-disk>\n"
         f"  ln -s <dir-on-larger-disk> {install_dir}\n"
         f"  {PROG} build {benchmark.value} {install_dir}"
@@ -981,21 +1163,34 @@ def check_disk(benchmark: BenchmarkName, install_dir: Path, required_gb: int) ->
         )
 
 
-def ensure_runtime_gitignore(install_dir: Path) -> None:
-    """Write a ``*`` ``.gitignore`` in ``install_dir`` so builds inside a Git tree stay untracked.
+def ensure_gitignore(directory: Path, text: str, command: str) -> None:
+    """Write a ``*`` ``.gitignore`` in ``directory`` so what it holds inside a Git tree stays untracked.
 
     Existing ``.gitignore`` files and Git repository roots (directories holding ``.git``) are untouched.
     """
 
-    if not install_dir.is_dir() or (install_dir / ".git").exists():
+    if not directory.is_dir() or (directory / ".git").exists():
         return
-    gitignore = install_dir / ".gitignore"
+    gitignore = directory / ".gitignore"
     if gitignore.exists() or gitignore.is_symlink():
         return
     try:
-        gitignore.write_text(RUNTIME_GITIGNORE_TEXT, encoding="utf-8")
+        gitignore.write_text(text, encoding="utf-8")
     except OSError as exc:
-        print(f"{PROG} build: could not write {gitignore}: {exc}", file=sys.stderr)
+        print(f"{PROG} {command}: could not write {gitignore}: {exc}", file=sys.stderr)
+
+
+def prepare_default_runs_dir(args: argparse.Namespace, command: str) -> None:
+    """Create ``./roboscope-runs`` with a ``*`` ``.gitignore`` when the command writes its results there."""
+
+    if args.output_dir is not None:
+        return
+    runs = Path.cwd() / RUNS_DIR_NAME
+    try:
+        runs.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return  # The runtime names the output directory it cannot create.
+    ensure_gitignore(runs, RUNS_GITIGNORE_TEXT, command)
 
 
 def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
@@ -1019,7 +1214,7 @@ def build_builtin(benchmark: BenchmarkName, given: Path | None) -> int:
         source, install_dir, dirs_exist_ok=True,
         ignore=lambda directory, names: kept & set(names) if Path(directory) == source else (),
     )
-    ensure_runtime_gitignore(install_dir)
+    ensure_gitignore(install_dir, RUNTIME_GITIGNORE_TEXT, "build")
     registry = register_runtime(benchmark, install_dir)
     print(f"{PROG} build {benchmark.value}: built {install_dir}; registered in {registry}")
     for policy in sorted(install_dir.glob("*_policy.py")):
@@ -1060,12 +1255,15 @@ def _check_build_host(benchmark: BenchmarkName) -> None:
         )
 
 
-def confirm_licenses(
-    benchmark: BenchmarkName, install_dir: Path, accepted: bool, *, explicit_dir: bool = True,
+def prompt_licenses(
+    benchmark: BenchmarkName,
+    pending: Sequence[Any],
+    install_dir: Path,
+    *,
+    explicit_dir: bool = True,
 ) -> None:
-    """Refuse to build until the benchmark's licenses are accepted, asking on a terminal."""
+    """Ask interactively for ``pending`` licenses, or explain non-interactive acceptance."""
 
-    pending = [] if accepted else pending_licenses(benchmark, install_dir)
     if not pending:
         return
     if sys.stdin is None or not sys.stdin.isatty():
@@ -1087,9 +1285,40 @@ def confirm_licenses(
         raise UsageError("the license terms were not accepted. Nothing was downloaded.")
 
 
+def confirm_licenses(
+    benchmark: BenchmarkName, install_dir: Path, accepted: bool, *, explicit_dir: bool = True,
+) -> None:
+    """Refuse to build until the benchmark's licenses are accepted, asking on a terminal."""
+
+    pending = [] if accepted else pending_licenses(benchmark, install_dir)
+    prompt_licenses(benchmark, pending, install_dir, explicit_dir=explicit_dir)
+
+
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
+    if args.hosts is not None:
+        from roboscope_kit import build_hosts
+
+        return build_hosts.run(args)
+    for flag, given in (("--env", args.env), ("--detach", args.detach)):
+        if given:
+            raise UsageError(f"{flag} needs --hosts")
     benchmark = BenchmarkName(args.benchmark)
     if benchmark in BUILTIN_BENCHMARKS:
+        install_dir = install_dir_for(benchmark, args.install_dir)
+        source = shipped_benchmark_dir(benchmark, MANIFEST_NAME)
+        if source is None:
+            raise UsageError(
+                f"this roboscope-kit installation carries no {benchmark.value} benchmark; reinstall it"
+            )
+        if args.dry_run:
+            report = {
+                "command": "build", "dry_run": True, "benchmark": benchmark.value,
+                "kit_version": kit_version(), "python": str(_absolute(sys.executable)), "script": None,
+                "install_dir": str(install_dir), "built": (install_dir / MANIFEST_NAME).is_file(),
+                "licenses_accepted": True,
+            }
+            print(json.dumps(report, sort_keys=True, indent=None if args.json else 2))
+            return EXIT_OK
         return build_builtin(benchmark, args.install_dir)
     if benchmark not in BUILDABLE_BENCHMARKS:
         given = str(install_dir_for(benchmark, args.install_dir)) if args.install_dir else "<install-dir>"
@@ -1098,6 +1327,15 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     script = build_script(benchmark)
     check_disk(benchmark, install_dir, BUILDABLE_BENCHMARKS[benchmark])
     _check_build_host(benchmark)
+    if args.dry_run:
+        accepted = bool(args.accept_licenses) or not pending_licenses(benchmark, install_dir)
+        report = {
+            "command": "build", "dry_run": True, "benchmark": benchmark.value, "kit_version": kit_version(),
+            "python": str(_absolute(sys.executable)), "script": str(script), "install_dir": str(install_dir),
+            "built": (install_dir / MANIFEST_NAME).is_file(), "licenses_accepted": accepted,
+        }
+        print(json.dumps(report, sort_keys=True, indent=None if args.json else 2))
+        return EXIT_OK
     confirm_licenses(benchmark, install_dir, args.accept_licenses, explicit_dir=args.install_dir is not None)
     options = [ACCEPT_OPTION] if benchmark in BENCHMARK_LICENSES else []
     env = {
@@ -1108,7 +1346,7 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
     try:
         result = run(["bash", str(script), *options, str(install_dir)], env=env, check=False)
     finally:
-        ensure_runtime_gitignore(install_dir)
+        ensure_gitignore(install_dir, RUNTIME_GITIGNORE_TEXT, "build")
     if result.returncode != 0:
         print(
             f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}. Run the same "
@@ -1173,6 +1411,11 @@ def build_parser() -> argparse.ArgumentParser:
         "with several suites, each has its own directory <suite> in it",
     )
     evaluate.add_argument(
+        "--resume", action="store_true",
+        help="continue the interrupted run in --output-dir with the run's own command: keep its completed "
+        "episodes and evaluate the rest; with several suites, skip those already complete",
+    )
+    evaluate.add_argument(
         "--tasks", metavar="TASK[,TASK...]",
         help="evaluate only these tasks of every suite (default: all); LIBERO benchmarks take task ids",
     )
@@ -1218,6 +1461,18 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--shard-episodes", type=int, metavar="EPISODES", help="episode budget per derived shard",
     )
+    evaluate.add_argument(
+        "--hosts", metavar="HOSTS", help="run one shard on each of these comma-separated registered hosts or "
+        "SSH destinations and merge them; paths name files on the hosts (see `roboscope hosts`)",
+    )
+    evaluate.add_argument(
+        "--detach", action="store_true", help="with --hosts: start the shards and return; run the same "
+        "command with the same --output-dir to follow and merge them",
+    )
+    evaluate.add_argument(
+        "--dry-run", action="store_true", help="check the arguments and print what would run, as JSON, "
+        "without running it; with --hosts, check every host",
+    )
     evaluate.add_argument("--json", action="store_true", help="print the final summary as one JSON line")
     evaluate.set_defaults(handler=command_eval)
 
@@ -1257,6 +1512,26 @@ def build_parser() -> argparse.ArgumentParser:
             for item, licenses in BENCHMARK_LICENSES.items()
         ),
     )
+    build.add_argument(
+        "--hosts", metavar="HOSTS", help="build on each of these comma-separated registered hosts or SSH "
+        "destinations; INSTALL_DIR names a directory on each host (see `roboscope hosts`)",
+    )
+    build.add_argument(
+        "--env", action="append", default=[], metavar="[HOST:]NAME=VALUE",
+        help="with --hosts: an environment variable for the build on every host, or HOST:NAME=VALUE for "
+        "one host in --hosts (overrides global variables); repeat for more",
+    )
+    build.add_argument(
+        "--detach", action="store_true", help="with --hosts: start the builds and return; run the same "
+        "command to follow them",
+    )
+    build.add_argument(
+        "--dry-run", action="store_true", help="check the arguments and the disk and print what would be "
+        "built; with --hosts, check every host",
+    )
+    build.add_argument(
+        "--json", action="store_true", help="with --hosts or --dry-run: print the result as one JSON line",
+    )
     build.set_defaults(handler=command_build)
 
     merge = commands.add_parser(
@@ -1287,7 +1562,68 @@ def build_parser() -> argparse.ArgumentParser:
         "--tasks", metavar="TASK[,TASK...]", help="tasks the shard runs selected, if not all",
     )
     merge.set_defaults(handler=command_merge)
+
+    hosts = commands.add_parser(
+        "hosts", help="register the SSH hosts `eval --hosts` runs shards on",
+        description="List the registered hosts with their kit version, GPUs, runtimes and free space; add or "
+        "remove one. `roboscope eval ... --hosts a,b` runs one shard on each.",
+    )
+    hosts.add_argument("--json", action="store_true", help="print JSON")
+    host_actions = hosts.add_subparsers(dest="hosts_action", metavar="ACTION")
+    add = host_actions.add_parser(
+        "add", help="set up key login to a host, check it and register it",
+        description="Set up SSH key login to DESTINATION (asking its password once if needed), check the kit "
+        "there and register it as NAME.",
+    )
+    add.add_argument("name", metavar="NAME", help="name to give the host in --hosts")
+    add.add_argument(
+        "destination", metavar="DESTINATION",
+        help="SSH destination: an ~/.ssh/config host, user@host or ssh://user@host:port",
+    )
+    add.add_argument(
+        "--roboscope", metavar="COMMAND",
+        help="the roboscope command on the host, used as it is (default: roboscope on its PATH if it is this "
+        "machine's version, else an installation of this version that `hosts add` makes)",
+    )
+    add.add_argument(
+        "--no-install", action="store_true", help="do not install roboscope-kit on the host",
+    )
+    add.add_argument(
+        "--wheel", type=Path, metavar="FILE", help="install this roboscope-kit wheel from this machine "
+        "instead of this machine's version from the package index",
+    )
+    add.add_argument(
+        "--index-url", metavar="URL", help="package index for the installation (default: the host's own)",
+    )
+    add.add_argument(
+        "--env", action="append", default=[], metavar="NAME=VALUE",
+        help="environment variable for the kit installation on the host, such as a proxy or mirror (e.g. "
+        "https_proxy= to disable a host proxy); repeat for more",
+    )
+    add.add_argument(
+        "--dir", default="roboscope-runs", metavar="DIR",
+        help="directory on the host for shard runs; relative to its home (default: roboscope-runs)",
+    )
+    add.add_argument("--json", action="store_true", help="print JSON")
+    remove = host_actions.add_parser("remove", help="remove a registered host")
+    remove.add_argument("name", metavar="NAME", help="registered host name")
+    probe = host_actions.add_parser(
+        "probe", help="describe this machine as a host, as JSON",
+        description="Print this machine's kit version, Python, GPUs, CPU quota, built runtimes and free "
+        "space; `hosts add` and `hosts` run it on each host.",
+    )
+    probe.add_argument(
+        "--dir", metavar="DIR", help="directory whose free space to report (default: roboscope-runs)",
+    )
+    probe.add_argument("--json", action="store_true", help="print one JSON line")
+    hosts.set_defaults(handler=_command_hosts)
     return parser
+
+
+def _command_hosts(args: argparse.Namespace) -> int:
+    from roboscope_kit import hosts
+
+    return hosts.command_hosts(args)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1306,6 +1642,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         exc.parser.print_usage(sys.stderr)
         print(f"{exc.parser.prog}: error: {message}", file=sys.stderr)
         return _usage_failure(command, message, as_json)
+    args.argv = arguments
     try:
         return args.handler(args)
     except UsageError as exc:
