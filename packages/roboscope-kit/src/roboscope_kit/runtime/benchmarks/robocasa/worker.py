@@ -22,6 +22,8 @@ from roboscope_kit.runtime.benchmark import (
     WorkResult,
 )
 
+from ..mujoco_egl import select_mujoco_egl_device
+
 ACTION_DIMENSION = 29
 STATE_KEYS = ("state.left_arm", "state.right_arm", "state.left_hand", "state.right_hand", "state.waist")
 IMAGE_KEYS = ("video.ego_view", "video.ego_view_bg_crop_pad_res256_freq20")
@@ -206,6 +208,7 @@ def main() -> None:
     args = parse_args()
     if args.action_steps < 1 or args.max_episode_steps < 1 or args.poll_interval <= 0:
         raise ValueError("RoboCasa worker numeric arguments must be positive")
+    select_mujoco_egl_device()
     WorkerLoop(
         worker_id=args.worker_id,
         queue_dir=args.queue_dir,

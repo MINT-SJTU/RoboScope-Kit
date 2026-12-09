@@ -15,6 +15,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - RoboInF shards write partial results and merge cleanly instead of failing with `Incomplete RoboInF workload`.
 - robomimic marks per-shard and incomplete results as `formal: false`, reserving `formal: true` (and `initial_states_verified: true`) for complete full-suite and merged results.
 - ManiSkill native comparison scripts exit cleanly after successful evaluation, avoiding SAPIEN 3 renderer teardown crashes; the upstream PPO source remains checksum-verified and runs through a clean-exit launcher.
+- LIBERO, LIBERO-Plus, LIBERO-Pro, MetaWorld, RoboCasa GR-1 Tabletop and RoboCasa365 Workers choose their MuJoCo EGL device themselves: each asks EGL which device is its CUDA device 0 (`EGL_CUDA_DEVICE_NV`) instead of taking the physical GPU index, so Workers on any GPU but the first no longer fail at import when the driver's EGL applies `CUDA_VISIBLE_DEVICES` (as in multi-GPU containers), and no longer depend on EGL and CUDA listing GPUs in the same order.
 - ManiSkill asset preparation keeps download failure reasons in structured CLI diagnostics, cleans abandoned staging directories under the download lock, accepts read-only foreign-owned lock files, and records on-demand asset provenance.
 
 ## 0.12.1 - 2026-12-03

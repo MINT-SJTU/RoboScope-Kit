@@ -231,7 +231,6 @@ class MetaworldBenchmarkAdapter:
                 "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 "MUJOCO_GL": self.config.render_backend,
                 "PYOPENGL_PLATFORM": self.config.render_backend,
-                "MUJOCO_EGL_DEVICE_ID": context.gpu_device,
                 "OMP_NUM_THREADS": threads,
                 "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads,

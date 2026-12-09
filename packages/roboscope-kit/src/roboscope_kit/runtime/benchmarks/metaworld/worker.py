@@ -30,6 +30,7 @@ from roboscope_kit.runtime.benchmark import (
     WorkResult,
 )
 
+from ..mujoco_egl import select_mujoco_egl_device
 from .adapter import (
     EPISODE_HORIZON,
     MT50_GOALS_PER_TASK,
@@ -335,6 +336,7 @@ def main() -> None:
         raise ValueError("MetaWorld worker numeric arguments must be positive")
     # Runtimes may live on read-only or inode-limited storage; never write pyc.
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    select_mujoco_egl_device()
 
     import metaworld
     from metaworld.env_dict import ALL_V3_ENVIRONMENTS
