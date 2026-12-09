@@ -117,6 +117,7 @@ class Harness:
         self.vectors: list[FakeVector] = []
         self.agent_calls = 0
         self.agent_created_after: list[list[str]] = []
+        self.agent_episode_indices: list[int] = []
         self.first_observations: list[float] = []
         self.published: list[int] = []
         self.discarded = 0
@@ -124,8 +125,9 @@ class Harness:
         harness = self
 
         class Agent:
-            def __init__(self, **_) -> None:
+            def __init__(self, *, episode_index: int = 0, **_) -> None:
                 harness.agent_created_after.append(list(harness.log))
+                harness.agent_episode_indices.append(episode_index)
                 self.new_episode = False
 
             def reset(self, mask) -> None:
@@ -203,6 +205,7 @@ class Harness:
         self.agent_calls = 0
         self.first_observations.clear()
         self.agent_created_after.clear()
+        self.agent_episode_indices.clear()
         self.log.clear()
         self.builds = 0
 
@@ -240,6 +243,7 @@ def test_resume_replays_kept_resets_without_the_policy(uninterrupted, kept: int)
     assert harness.discarded == 0
     # The replay only resets the environment, once per kept episode, before the Policy exists.
     assert harness.agent_created_after == [["reset"] * kept]
+    assert harness.agent_episode_indices == [kept]
     assert harness.agent_calls == (EPISODES - kept) * STEPS
     assert harness.first_observations == full_first_observations[kept:]
     assert harness.published == list(range(kept + 1, EPISODES + 1))

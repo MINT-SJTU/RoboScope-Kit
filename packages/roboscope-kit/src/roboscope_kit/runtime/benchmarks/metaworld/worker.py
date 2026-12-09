@@ -381,6 +381,7 @@ def _evaluate_task(
             slug=slug,
             instruction=INSTRUCTIONS[slug],
             cameras=cameras,
+            episode_index=len(kept),
         )
         remaining = episodes - len(kept)
         metrics = metaworld_evaluation.evaluation(agent, recorder, num_episodes=remaining)
