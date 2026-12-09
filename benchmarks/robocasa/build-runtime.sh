@@ -226,9 +226,19 @@ fi
 if [[ ! -d "${STARVLA_ROOT}" ]]; then
   # Fetch the source archive rather than cloning: starVLA does not serve an
   # arbitrary SHA over git fetch, and the runtime needs only the working tree.
-  curl --fail --location --silent --show-error \
-    --output "${STAGING}/starvla.tar.gz" \
-    "${STARVLA_URL}/archive/${STARVLA_COMMIT}.tar.gz"
+  STARVLA_ARCHIVE_URL="${STARVLA_URL}/archive/${STARVLA_COMMIT}.tar.gz"
+  if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" && -z "${ROBOSCOPE_STARVLA_URL:-}" ]]; then
+    curl --fail --location --silent --show-error \
+      --output "${STAGING}/starvla.tar.gz" \
+      "${ROBOSCOPE_GITHUB_MIRROR%/}/${STARVLA_ARCHIVE_URL}" || \
+    curl --fail --location --silent --show-error \
+      --output "${STAGING}/starvla.tar.gz" \
+      "${STARVLA_ARCHIVE_URL}"
+  else
+    curl --fail --location --silent --show-error \
+      --output "${STAGING}/starvla.tar.gz" \
+      "${STARVLA_ARCHIVE_URL}"
+  fi
   tar -xzf "${STAGING}/starvla.tar.gz" -C "${STAGING}"
   STARVLA_EXTRACT="$(find "${STAGING}" -maxdepth 1 -type d -name 'starVLA-*' | head -n 1)"
   [[ -n "${STARVLA_EXTRACT}" ]] || {

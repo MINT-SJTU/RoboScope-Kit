@@ -152,7 +152,7 @@ done
   echo "conda or micromamba is required to build the RoboTwin runtime" >&2
   exit 3
 }
-TORCH_INDEX_URL="https://download.pytorch.org/whl/cu121"
+TORCH_INDEX_URL="${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cu121"
 
 # conda-specs.txt keeps the exact conda-meta directory names, which use the
 # legacy name-version-build form. conda understands that spelling but micromamba
@@ -267,7 +267,9 @@ PY
   # without depending on huggingface_hub being importable on the build host. The
   # dataset has changed since the original tree was built; the pinned revision
   # defines the restored runtime rather than claiming the original bytes are known.
-  ASSETS_URL_BASE="https://huggingface.co/datasets/${ASSETS_SOURCE}/resolve/${ASSETS_REVISION}"
+  HF_ENDPOINT_BASE="${HF_ENDPOINT:-https://huggingface.co}"
+  HF_ENDPOINT_BASE="${HF_ENDPOINT_BASE%/}"
+  ASSETS_URL_BASE="${HF_ENDPOINT_BASE}/datasets/${ASSETS_SOURCE}/resolve/${ASSETS_REVISION}"
   ASSETS_CACHE="${ROBOSCOPE_ROBOTWIN_ASSETS_DIR:-}"
   for archive in background_texture embodiments objects; do
     zip_path="${STAGING}/RoboTwin/assets/${archive}.zip"

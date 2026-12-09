@@ -38,7 +38,7 @@ PYTHON="${INSTALL_DIR}/env/bin/python"
 SOURCE_ROOT="${INSTALL_DIR}/src"
 KIT_PYTHON="${KIT_PYTHON:-python3}"
 EXISTING_PYTHON="${ROBOSCOPE_ROBOCASA365_PYTHON:-}"
-PYPI_INDEX="${ROBOSCOPE_PYPI_INDEX:-https://pypi.org/simple}"
+PYPI_INDEX="${ROBOSCOPE_PYPI_INDEX:-${ROBOSCOPE_PYPI_INDEX_URL:-${UV_DEFAULT_INDEX:-${UV_INDEX_URL:-${PIP_INDEX_URL:-https://pypi.org/simple}}}}}"
 export UV_PYTHON_INSTALL_DIR="${INSTALL_DIR}/python"
 export PIP_CONFIG_FILE=/dev/null
 export PYTHONNOUSERSITE=1
@@ -91,8 +91,10 @@ else
 fi
 # CPU torch is required by RoboCasa's imported playback utilities, although
 # simulation itself uses MuJoCo/EGL. Policy inference has its own environment.
-"${UV_BIN}" pip install --python "${PYTHON}" --no-progress --no-deps \
-  --index-url https://download.pytorch.org/whl/cpu 'torch==2.5.1+cpu'
+# Clear UV_DEFAULT_INDEX / UV_INDEX_URL so a configured PyPI mirror does not shadow the PyTorch CPU index.
+env -u UV_INDEX -u UV_INDEX_URL -u UV_EXTRA_INDEX_URL -u UV_DEFAULT_INDEX -u UV_FIND_LINKS \
+  "${UV_BIN}" pip install --python "${PYTHON}" --no-progress --no-deps \
+  --default-index "${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cpu" 'torch==2.5.1+cpu'
 "${UV_BIN}" pip install --python "${PYTHON}" --no-progress \
   --index-url "${PYPI_INDEX}" \
   --requirements "${SCRIPT_DIR}/runtime-requirements.txt"

@@ -76,7 +76,13 @@ if [[ -z "$ARCHIVE" ]]; then
   install -d "$INSTALL_DIR/downloads"
   ARCHIVE="$INSTALL_DIR/downloads/maniskill-$SOURCE_COMMIT.tar.gz"
   if [[ ! -f "$ARCHIVE" ]]; then
-    curl --fail --location --retry 3 --output "$ARCHIVE.part" "$SOURCE_URL"
+    if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" ]]; then
+      MIRROR_SOURCE_URL="${ROBOSCOPE_GITHUB_MIRROR%/}/https://github.com/mani-skill/ManiSkill/archive/$SOURCE_COMMIT.tar.gz"
+      curl --fail --location --retry 2 --output "$ARCHIVE.part" "$MIRROR_SOURCE_URL" || \
+        curl --fail --location --retry 3 --output "$ARCHIVE.part" "$SOURCE_URL"
+    else
+      curl --fail --location --retry 3 --output "$ARCHIVE.part" "$SOURCE_URL"
+    fi
     mv -- "$ARCHIVE.part" "$ARCHIVE"
   fi
 fi
@@ -132,7 +138,12 @@ if [[ ! -f "$PHYSX_LIBRARY" ]]; then
     install -d "$INSTALL_DIR/downloads"
     PHYSX_ARCHIVE="$INSTALL_DIR/downloads/physx-$PHYSX_VERSION-linux-so.zip"
     if [[ ! -f "$PHYSX_ARCHIVE" ]]; then
-      curl --fail --location --retry 3 --output "$PHYSX_ARCHIVE.part" "$PHYSX_URL"
+      if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" ]]; then
+        curl --fail --location --retry 2 --output "$PHYSX_ARCHIVE.part" "${ROBOSCOPE_GITHUB_MIRROR%/}/$PHYSX_URL" || \
+          curl --fail --location --retry 3 --output "$PHYSX_ARCHIVE.part" "$PHYSX_URL"
+      else
+        curl --fail --location --retry 3 --output "$PHYSX_ARCHIVE.part" "$PHYSX_URL"
+      fi
       mv -- "$PHYSX_ARCHIVE.part" "$PHYSX_ARCHIVE"
     fi
     "$ENV_PYTHON" - "$PHYSX_ARCHIVE" "$PHYSX_LIBRARY" <<'PY'

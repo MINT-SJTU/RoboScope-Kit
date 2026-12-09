@@ -127,13 +127,14 @@ install_packages() {
     uv --no-config pip install --python "${ENV_PYTHON}" --no-deps --default-index "${index}" "$@"
 }
 
-PYPI_INDEX="https://pypi.org/simple"
+PYPI_INDEX="${ROBOSCOPE_PYPI_INDEX_URL:-${ROBOSCOPE_PYPI_INDEX:-${UV_DEFAULT_INDEX:-${UV_INDEX_URL:-${PIP_INDEX_URL:-https://pypi.org/simple}}}}}"
+TORCH_INDEX="${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cpu"
 # Seed the build backend before installing any source distributions.
 install_packages "${PYPI_INDEX}" --require-hashes --requirement "${BUILD_REQUIREMENTS}"
 
-# Install the pinned CPU wheel from the official PyTorch index. EGL rendering
+# Install the pinned CPU wheel from the PyTorch CPU index (or its configured mirror). EGL rendering
 # uses the GPU independently of PyTorch, and the Policy runs in its own process.
-install_packages https://download.pytorch.org/whl/cpu --require-hashes \
+install_packages "${TORCH_INDEX}" --require-hashes \
   --requirement "${TORCH_REQUIREMENTS}"
 install_packages "${PYPI_INDEX}" --require-hashes --no-build-isolation \
   --requirement "${REQUIREMENTS}"
@@ -213,8 +214,15 @@ PY
 
 sequences_sha256() { sha256sum "$1" | awk '{print $1}'; }
 if [[ ! -f "${EVAL_SEQUENCES}" || "$(sequences_sha256 "${EVAL_SEQUENCES}")" != "${EVAL_SEQUENCES_SHA256}" ]]; then
-  curl --fail --location --silent --show-error \
-    --output "${EVAL_SEQUENCES}.tmp" "${EVAL_SEQUENCES_URL}"
+  if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" && -z "${ROBOSCOPE_CALVIN_EVAL_SEQUENCES_URL:-}" ]]; then
+    curl --fail --location --silent --show-error \
+      --output "${EVAL_SEQUENCES}.tmp" "${ROBOSCOPE_GITHUB_MIRROR%/}/${EVAL_SEQUENCES_URL}" || \
+    curl --fail --location --silent --show-error \
+      --output "${EVAL_SEQUENCES}.tmp" "${EVAL_SEQUENCES_URL}"
+  else
+    curl --fail --location --silent --show-error \
+      --output "${EVAL_SEQUENCES}.tmp" "${EVAL_SEQUENCES_URL}"
+  fi
   mv -- "${EVAL_SEQUENCES}.tmp" "${EVAL_SEQUENCES}"
 fi
 ACTUAL_SEQUENCES_SHA256="$(sequences_sha256 "${EVAL_SEQUENCES}")"

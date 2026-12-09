@@ -94,7 +94,7 @@ fi
 "${UV_BIN}" pip install \
   --python "${PYTHON}" \
   --no-progress \
-  --index-url https://pypi.org/simple \
+  --index-url "${ROBOSCOPE_PYPI_INDEX_URL:-${UV_DEFAULT_INDEX:-${UV_INDEX_URL:-${PIP_INDEX_URL:-https://pypi.org/simple}}}}" \
   --requirements "${LOCK}"
 "${UV_BIN}" pip freeze --python "${PYTHON}" > "${INSTALL_DIR}/pip-freeze.txt"
 

@@ -148,6 +148,17 @@ directory and leave a symbolic link at the old path. After the build
 it records the install directory in `~/.roboscope/runtimes.json` (or `$ROBOSCOPE_HOME/runtimes.json`), where `roboscope eval`
 and `roboscope check` find it. `roboscope build` covers every benchmark in this package.
 
+Before running the build script, `roboscope build` probes the benchmark's upstream endpoints (`pypi.org`,
+`download.pytorch.org`, `github.com`, `huggingface.co`, `conda.anaconda.org`) with a short startup timeout.
+When direct upstream access is fast, upstream defaults stay untouched. When an upstream endpoint is
+unreachable or degraded and a verified mirror responds faster, `roboscope build` configures the mirror
+transport (`PIP_INDEX_URL`, `UV_DEFAULT_INDEX`/`UV_INDEX_URL`, `ROBOSCOPE_PYTORCH_INDEX_BASE`,
+`UV_PYTHON_INSTALL_MIRROR`, `ROBOSCOPE_GITHUB_MIRROR`/`GIT_CONFIG_PARAMETERS`, `HF_ENDPOINT`,
+`ROBODOJO_ASSET_TRANSPORT`, and an isolated `CONDARC`/`MAMBARC`) while keeping every pinned commit, lock file,
+and SHA-256 check unchanged, and adds selected mirror hosts to `no_proxy` when a proxy is active. Explicit
+mirror or proxy environment variables are never overwritten; pass `--no-mirror` to disable probing and keep
+upstream endpoints.
+
 RoboDojo (under the
 [NVIDIA Omniverse License Agreement](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html))
 and RLBench (under the
