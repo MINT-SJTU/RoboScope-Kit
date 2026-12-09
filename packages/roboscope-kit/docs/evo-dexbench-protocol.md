@@ -14,6 +14,11 @@ their horizons (1,000 to 5,000 control steps) and splits are frozen in
 [`protocol.py`](../src/roboscope_kit/runtime/benchmarks/evo_dexbench/protocol.py); every Worker
 checks the installed upstream protocol fields and source revision before it runs.
 
+The 49 PartNet-Mobility models the tasks use come from the gated Hugging Face dataset
+[`sapien-sim/PartNetMobility`](https://huggingface.co/datasets/sapien-sim/PartNetMobility): access is
+granted on request, and its terms allow only non-commercial research and educational use. The maintainer
+approved this prerequisite in [issue #140](https://github.com/MINT-SJTU/RoboScope-Kit/issues/140#issuecomment-7559757694).
+
 | Suite | Tasks | Episodes per task | Expected records |
 |---|---|---:|---:|
 | `single_hand` | `m01_v1`–`m15_v1` | 100 | 1,500 |
