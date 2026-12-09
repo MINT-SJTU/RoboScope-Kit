@@ -50,9 +50,11 @@ from .nsys import require_nsys
 from .orchestrator import ParallelBenchmarkRuntime, RuntimeConfig, append_event
 from .output import reserve_output_directory
 from .policy_process import PolicyProcessAdapter
+from .processes import reap_children_on_exit
 from .queue import atomic_json
 from .registry import benchmark_factory
 from .resources import cpu_quota, host_memory_limit
+from .resume import ResumeRefused, check_resume, read_json
 from .run_cache import CACHE_MODES, RunCache, checkpoint_identity, gpu_models, task_seconds_from_queues
 from .selection import Selection, parse_tasks
 from .sharding import DEFAULT_EPISODES_PER_SHARD, shard_build
@@ -75,6 +77,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir", type=Path, required=True,
         help="new or empty run directory; directories containing only errors.jsonl can be retried",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue the interrupted run in --output-dir: keep its completed episodes and evaluate the "
+        "rest; the command must match the run's",
     )
     parser.add_argument(
         "--episodes",
@@ -174,6 +182,8 @@ class EvaluationPlan:
     gpu_devices: tuple[str, ...]
     shard_kwargs: dict[str, Any]
     selection: Selection
+    # What this run evaluates; manifest.json keeps it so that --resume can check a command against it.
+    identity: dict[str, Any] | None = None
 
 
 def _record_error(output_dir: Path, exc: Exception) -> None:
@@ -248,11 +258,18 @@ def _main(argv: list[str] | None) -> int:
 
     with ExitStack() as stack:
         try:
-            stack.enter_context(reserve_output_directory(args.output_dir))
-        except OSError as exc:
+            resume = bool(getattr(args, "resume", False))
+            lock = stack.enter_context(reserve_output_directory(args.output_dir, resume=resume))
+            if plan is not None and resume:
+                # Refused before the Policy loads, leaving the run's directory as it is.
+                check_resume(args.output_dir, plan.identity)
+        except (OSError, ResumeRefused) as exc:
             return _cli_error(exc)
+        stack.enter_context(reap_children_on_exit(lock))
         timing_recorder = None
         try:
+            if plan is not None and read_json(args.output_dir / "manifest.json") is None:
+                atomic_json(args.output_dir / "manifest.json", {"sdk_version": 1, "request": plan.identity})
             if args.self_test:
                 result = factory.self_test(manifest, args.output_dir)
                 atomic_json(args.output_dir / "self-test.json", result)
@@ -281,6 +298,26 @@ def check_request(argv: list[str]) -> str | None:
         manifest = _load_manifest(args)
         _check_evaluation(args, benchmark, manifest, benchmark_factory(benchmark))
     except (ValueError, OSError, RuntimeError) as exc:  # Anything else is a defect, not a refusal.
+        return " ".join(str(exc).splitlines())
+    return None
+
+
+def check_resume_request(argv: list[str]) -> str | None:
+    """Why ``--resume`` with these arguments would be refused, also by the run's request, or ``None``.
+
+    A complete run is not refused here: a command of several suites skips it. Only reads, like
+    :func:`check_request`.
+    """
+
+    args = parse_args(argv)
+    try:
+        benchmark = BenchmarkName(args.benchmark)
+        manifest = _load_manifest(args)
+        factory = benchmark_factory(benchmark)
+        policy, _spec, evaluation_config, selection = _check_evaluation(args, benchmark, manifest, factory)
+        identity = _run_identity(args, benchmark, manifest, policy, evaluation_config, selection)
+        check_resume(args.output_dir, identity, allow_complete=True)
+    except (ValueError, OSError, RuntimeError) as exc:
         return " ".join(str(exc).splitlines())
     return None
 
@@ -325,9 +362,59 @@ def _preflight_evaluation(
             f"{selection.inexact}",
             file=sys.stderr,
         )
+    resume = bool(getattr(args, "resume", False))
+    if resume and selection.inexact and not args.quick_test:
+        print(
+            f"{benchmark.value}: a resumed run may not reproduce the episodes an uninterrupted run would "
+            f"have evaluated; {selection.inexact}",
+            file=sys.stderr,
+        )
+    if resume and benchmark is BenchmarkName.RLBENCH and not args.quick_test and not selection.partial:
+        print(
+            "rlbench: formal mode evaluates the whole suite as one work item in one simulator process, so "
+            "--resume does not help: it evaluates the suite again from its first episode",
+            file=sys.stderr,
+        )
     return EvaluationPlan(
         policy, benchmark_spec, evaluation_config, gpu_devices, _shard_kwargs(args, manifest), selection,
+        _run_identity(args, benchmark, manifest, policy, evaluation_config, selection),
     )
+
+
+def _run_identity(
+    args: argparse.Namespace,
+    benchmark: BenchmarkName,
+    manifest: BenchmarkManifest,
+    policy: PolicyRuntimeConfig,
+    evaluation_config: dict[str, Any] | None,
+    selection: Selection,
+) -> dict[str, Any]:
+    """Everything that decides which episodes a run evaluates and how; a resume must match all of it."""
+
+    tasks = parse_tasks(args.tasks)
+    build = shard_build(manifest)
+    return {
+        "benchmark": benchmark.value,
+        "suite": args.suite,
+        "tasks": list(tasks) if tasks is not None else None,
+        "episodes": args.episodes,
+        "selection": selection.describe(),
+        "quick_test": bool(args.quick_test),
+        "eval_mode": args.eval_mode,
+        "shard": (
+            {"index": args.shard_index, "count": args.shard_count, "episodes": args.shard_episodes}
+            if args.shard_index is not None else None
+        ),
+        "checkpoint": checkpoint_identity(args.checkpoint_source),
+        "policy": {
+            "command": list(policy.command),
+            "cwd": str(policy.cwd),
+            "benchmark_config": policy.benchmark_config,
+        },
+        "evaluation_config": evaluation_config,
+        "kit_version": build["kit_version"],
+        "benchmark_manifest_sha256": build["manifest_sha256"],
+    }
 
 
 def _check_evaluation(
@@ -364,6 +451,12 @@ def _check_evaluation(
         if not args.quick_test and not fixed:
             raise ValueError("--profile requires --quick-test or --concurrency and --replicas")
         require_nsys()
+    if getattr(args, "resume", False) and args.profile:
+        raise ValueError("--profile captures a run's first episodes and cannot be combined with --resume")
+    if getattr(args, "resume", False) and args.autotune_strategy is not None:
+        raise ValueError(
+            "--resume continues with the run's K/g and cannot be combined with --autotune-strategy"
+        )
     if args.shard_count is not None and args.shard_index is None:
         raise ValueError("--shard-count requires --shard-index")
     if args.shard_index is not None and args.shard_index < 0:
@@ -439,6 +532,15 @@ def _run_evaluation(
                 },
             }
     fixed = args.concurrency is not None
+    resume = bool(getattr(args, "resume", False))
+    run_kwargs: dict[str, Any] = {"request": getattr(plan, "identity", None), "resume": resume}
+    resumed_mode = False
+    if getattr(args, "resume", False) and not fixed and not args.quick_test:
+        # A resume keeps the run's K/g rather than searching again; --concurrency/--replicas override it.
+        execution = (read_json(args.output_dir / "manifest.json") or {}).get("execution") or {}
+        if execution.get("concurrency") and execution.get("replicas"):
+            args.concurrency, args.replicas = int(execution["concurrency"]), int(execution["replicas"])
+            fixed = resumed_mode = True
     prepare_runtime = getattr(factory, "prepare_runtime", None)
     if callable(prepare_runtime):
         prepare_runtime(request, manifest, all_suite_profiles=not args.quick_test and not fixed)
@@ -454,7 +556,8 @@ def _run_evaluation(
             if args.quick_test:
                 selected = {"k": 1, "g": 1, "mode": "quick-test"}
             else:
-                selected = {"k": args.concurrency, "g": args.replicas, "mode": "fixed"}
+                mode = "resumed" if resumed_mode else "fixed"
+                selected = {"k": args.concurrency, "g": args.replicas, "mode": mode}
             with autotune_phase(phase_timing_callback):
                 pass
             output = run_candidate(
@@ -474,6 +577,7 @@ def _run_evaluation(
                 profile=args.profile,
                 task_seconds_for=run_cache.task_seconds_for,
                 eval_mode=args.eval_mode,
+                run_kwargs=run_kwargs,
             )
         else:
             output, selected = _autotuned_run(
@@ -489,6 +593,7 @@ def _run_evaluation(
                 cuda_mps=cuda_mps,
                 run_cache=run_cache,
                 eval_mode=args.eval_mode,
+                run_kwargs=run_kwargs,
             )
     finally:
         if cuda_mps is not None:
@@ -592,6 +697,7 @@ def _autotuned_run(
     cuda_mps: CudaMpsSession | None = None,
     run_cache: RunCache | None = None,
     eval_mode: str = DEFAULT_EVAL_MODE,
+    run_kwargs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Load the policy pool once, probe candidates against it, then run for real.
 
@@ -690,6 +796,7 @@ def _autotuned_run(
             phase_timing_callback=phase_timing_callback,
             shard_kwargs=shard_kwargs,
             task_seconds=task_seconds or None,
+            run_kwargs=run_kwargs,
         )
         return final, selected
     finally:
@@ -787,6 +894,7 @@ def _run_with_pool(
     progress_callback=None,
     shard_kwargs: dict[str, Any] | None = None,
     task_seconds: dict[str, float] | None = None,
+    run_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     adapter = (
         factory.create_probe(request, manifest, concurrency) if probe else factory.create(request, manifest)
@@ -803,6 +911,7 @@ def _run_with_pool(
             probe_limits=probe_limits,
             task_seconds=task_seconds,
             **(shard_kwargs or {}),
+            **(run_kwargs or {}),
         ),
         inference=pool.adapter,
         benchmark=adapter,
@@ -833,6 +942,7 @@ def run_candidate(
     task_seconds: dict[str, float] | None = None,
     task_seconds_for: Callable[[dict[str, Any]], Mapping[str, float]] | None = None,
     eval_mode: str = DEFAULT_EVAL_MODE,
+    run_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     adapter = (
         factory.create_probe(request, manifest, concurrency) if probe else factory.create(request, manifest)
@@ -850,6 +960,7 @@ def run_candidate(
             profile=profile,
             task_seconds=task_seconds,
             **(shard_kwargs or {}),
+            **(run_kwargs or {}),
         ),
         inference=inference,
         benchmark=adapter,

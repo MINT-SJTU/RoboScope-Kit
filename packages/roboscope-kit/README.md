@@ -180,7 +180,7 @@ summary line (successes, evaluation time, output directory), or one JSON line wi
 128 plus the signal number after SIGTERM or SIGHUP. Use a new or empty directory for each evaluation or check.
 A directory containing only `errors.jsonl` can be retried; new errors are appended to preserve earlier
 failures. Pure preflight checks run before any evaluation artifacts are written. Once a run has produced
-other artifacts, choose a new directory: restarting the CLI does not resume it.
+other artifacts, choose a new directory, or continue the run with [`--resume`](#resuming-an-interrupted-run).
 
 ### Suites, tasks and episodes
 
@@ -215,18 +215,41 @@ In the LIBERO benchmarks and RLBench an episode also depends on the episodes its
 RoboCasa GR-1 Tabletop does not seed its resets, so there a reduced run may not reproduce the full
 evaluation's episodes.
 
+### Resuming an interrupted run
+
+```bash
+roboscope eval robotwin demo_clean --policy ... --checkpoint ... --output-dir runs/rt     # stopped halfway
+roboscope eval robotwin demo_clean --policy ... --checkpoint ... --output-dir runs/rt --resume
+```
+
+`--resume` continues the run in `--output-dir` after a timeout, a lost SSH session, a crash or a kill: it keeps
+every completed work item and evaluates the rest with the run's concurrency and replicas, unless
+`--concurrency` and `--replicas` are given. Before the Policy loads it refuses, in one line, a directory without
+a run, a run that is still running (its lock is held), a complete run, and a command that differs from the run's
+(naming the fields: benchmark, suite, tasks, episodes, quick test, eval mode, shard, Policy command,
+checkpoint, Kit version or benchmark manifest). With several suites it skips those already complete, continues
+the interrupted one and starts those not reached.
+
+Items that were running start over, except in MetaWorld and RoboCasa365, which keep an interrupted task's
+finished episodes: the Worker replays their resets without the Policy and continues with the next episode,
+from the same state as an uninterrupted run. Every other benchmark seeds each item, so a resumed run
+evaluates the same episodes, except where noted above for reduced runs: in the LIBERO benchmarks, RLBench and
+RoboCasa GR-1 Tabletop `--resume` prints the same warning, and RLBench's formal mode, which evaluates the
+whole suite as one item, starts over. `resume` in `result.json` lists each resume with its time and the items
+requeued and episodes kept.
+
 `selection` in `result.json` records `partial`, `episodes` and `full_episodes`, and for a partial run its
 tasks and episodes per task. It describes the requested workload, before sharding. The summary marks a run
 reduced by `--tasks` or `--episodes` as partial, or, for a shard of it, names the shard and that workload. `--quick-test --tasks A,B` tests the first of them.
 
-The CLI reserves the directory with an exclusively created `.run.lock` and removes it on normal exit,
+The CLI reserves the directory with an exclusive lock on `.run.lock` and removes the file on normal exit,
 handled failure, or interruption. Ctrl-C, SIGTERM and SIGHUP (unless already ignored, as under `nohup`)
 stop the Workers, Policy Servers and CUDA MPS daemon before the CLI exits; SIGTERM and SIGHUP exit with
 status 128 plus the signal number. Further SIGTERM and SIGHUP are ignored while they stop, so only SIGKILL
-ends a slow cleanup. A clean run does not create `errors.jsonl`. After an uncatchable kill
-or machine crash, remove a leftover lock only after confirming that its process and children have stopped;
-existing run artifacts still require a new directory. Keep shell `tee` output and scheduler logs outside
-`--output-dir`, since files created before launch also prevent reuse.
+ends a slow cleanup. A clean run does not create `errors.jsonl`. After a SIGKILL, a small watcher process
+stops the run's Workers, Policy Servers and CUDA MPS daemon and holds the lock until they have exited; a lock
+file left by a killed run or a crashed machine is free again and does not block `--resume`. Keep shell `tee`
+output and scheduler logs outside `--output-dir`, since files created before launch also prevent reuse.
 
 The runtime is built on three ideas:
 

@@ -15,8 +15,10 @@ from __future__ import annotations
 import argparse
 import os
 import pickle
+import sys
 import time
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ from roboscope_kit.runtime.benchmark import (
     EvaluationRecord,
     WorkerLoop,
     WorkItem,
+    WorkQueue,
     WorkResult,
 )
 
@@ -76,11 +79,20 @@ def _image_size(value: str) -> tuple[str, tuple[int, int]]:
 class RecordingVectorWrapper:
     """Thin VectorEnv wrapper that turns each finished episode into one record."""
 
-    def __init__(self, env, *, slug: str, goals: dict[bytes, tuple[int, str]]) -> None:
+    def __init__(
+        self,
+        env,
+        *,
+        slug: str,
+        goals: dict[bytes, tuple[int, str]],
+        records: Sequence[EvaluationRecord] = (),
+        publish: Callable[[tuple[EvaluationRecord, ...]], None] | None = None,
+    ) -> None:
         self.env = env
         self.slug = slug
         self.goals = goals
-        self.records: list[EvaluationRecord] = []
+        self.records: list[EvaluationRecord] = list(records)
+        self.publish = publish
         self._goal: tuple[int, str] | None = None
         self._started = 0.0
 
@@ -104,6 +116,8 @@ class RecordingVectorWrapper:
                 self.records.append(
                     self._record(index, goal, bool(terminations[index]), bool(truncations[index]), infos)
                 )
+                if self.publish is not None:
+                    self.publish(tuple(self.records))
                 self._started = time.perf_counter()
         # The SAME_STEP auto reset already selected the next goal; capture it
         # now so the following episode reports its frozen-artifact identity.
@@ -272,31 +286,95 @@ def _fit_offscreen_buffer(env, cameras: tuple[dict[str, Any], ...]) -> None:
     visual.offheight = max(int(visual.offheight), *(int(camera["render_height"]) for camera in cameras))
 
 
-def _run_task(
+def _kept_records(
+    queue: WorkQueue, item: WorkItem, slug: str, episodes: int, goals: dict[bytes, tuple[int, str]],
+) -> list[EvaluationRecord]:
+    """The episodes an interrupted run published for ``item`` (``--resume``), or none.
+
+    Anything that is not a strict prefix of this task's episodes with distinct frozen goals is
+    discarded, and the task starts over.
+    """
+
+    kept = queue.kept_partial(item)
+    if kept is None:
+        return []
+    records = list(kept.records)
+    known = dict(goals.values())
+    goal_ids = [record.metadata.get("goal_id") for record in records]
+    usable = (
+        0 < len(records) < episodes
+        and len(set(goal_ids)) == len(goal_ids)
+        and all(
+            isinstance(goal_id, int)
+            and goal_id in known
+            and record.record_id == f"{slug}-goal-{goal_id:02d}"
+            and record.metadata.get("task") == slug
+            and record.metadata.get("goal_sha256") == known[goal_id]
+            for record, goal_id in zip(records, goal_ids, strict=True)
+        )
+    )
+    if not usable:
+        print(f"MetaWorld: discarding an unusable partial result of {slug}", file=sys.stderr, flush=True)
+        queue.discard_partial(item)
+        return []
+    return records
+
+
+def _replay_resets(vector, recorder: RecordingVectorWrapper, kept: Sequence[EvaluationRecord]) -> bool:
+    """Advance a freshly seeded vector past the kept episodes without the Policy.
+
+    In the pinned MetaWorld 3.1.1 runtime the environment RNG is consumed only when the pseudorandom
+    task wrapper reshuffles its goals on a reset, and ``step`` never draws from it. The upstream loop's
+    first ``reset()`` and every SAME_STEP auto reset take the same unseeded reset path, so resetting
+    once per kept episode leaves the goal order and RNG exactly where an uninterrupted run starts the
+    next episode. Every replayed reset must select the kept episode's goal.
+    """
+
+    for record in kept:
+        vector.reset()
+        goal_id, _ = recorder._current_goal()
+        if goal_id != record.metadata["goal_id"]:
+            return False
+    return True
+
+
+def _evaluate_task(
     item: WorkItem,
     *,
     worker_id: int,
     client: PolicyClient,
-    tasks_by_env: dict[str, tuple],
-    env_dict,
+    queue: WorkQueue,
+    tasks: tuple,
+    goals: dict[bytes, tuple[int, str]],
+    env_cls,
     cameras: tuple[dict[str, Any], ...],
-    negotiated_sizes: bool = False,
-) -> WorkResult:
+    negotiated_sizes: bool,
+    kept: Sequence[EvaluationRecord],
+) -> tuple[tuple[EvaluationRecord, ...], float] | None:
+    """Run the task's episodes after ``kept``; ``None`` when replay does not reproduce them."""
+
     import metaworld.evaluation as metaworld_evaluation
 
     slug = str(item.payload["task"])
     episodes = int(item.payload["episodes"])
-    if slug not in tasks_by_env:
-        raise RuntimeError(f"MetaWorld work item references an unknown task {slug!r}")
-    started = time.perf_counter()
-    env = _build_env(env_dict[slug], tasks_by_env[slug], cameras[0])
+    env = _build_env(env_cls, tasks, cameras[0])
     if negotiated_sizes:
         _fit_offscreen_buffer(env, cameras)
     vector = None
     agent = None
     try:
         vector = _build_vector(env)
-        recorder = RecordingVectorWrapper(vector, slug=slug, goals=_goal_identities(tasks_by_env[slug]))
+        recorder = RecordingVectorWrapper(
+            vector,
+            slug=slug,
+            goals=goals,
+            records=kept,
+            publish=lambda records: queue.publish_partial(
+                item, WorkResult(item.item_id, slug, worker_id, records, {"task": slug}),
+            ),
+        )
+        if kept and not _replay_resets(vector, recorder, kept):
+            return None
         agent = MetaworldAgent(
             client=client,
             env=env,
@@ -304,7 +382,8 @@ def _run_task(
             instruction=INSTRUCTIONS[slug],
             cameras=cameras,
         )
-        metrics = metaworld_evaluation.evaluation(agent, recorder, num_episodes=episodes)
+        remaining = episodes - len(kept)
+        metrics = metaworld_evaluation.evaluation(agent, recorder, num_episodes=remaining)
         records = tuple(recorder.records)
         if len(records) != episodes:
             raise RuntimeError(f"MetaWorld task {slug} produced {len(records)} records, expected {episodes}")
@@ -317,6 +396,56 @@ def _run_task(
             vector.close()
         else:
             env.close()
+    # evaluation() saw only the episodes after the kept ones; restore its integer success count.
+    successes = sum(record.success for record in kept) + round(float(metrics[2][slug]) * remaining)
+    return records, successes / episodes
+
+
+def _run_task(
+    item: WorkItem,
+    *,
+    worker_id: int,
+    client: PolicyClient,
+    queue_dir: Path,
+    tasks_by_env: dict[str, tuple],
+    env_dict,
+    cameras: tuple[dict[str, Any], ...],
+    negotiated_sizes: bool = False,
+) -> WorkResult:
+    slug = str(item.payload["task"])
+    episodes = int(item.payload["episodes"])
+    if slug not in tasks_by_env:
+        raise RuntimeError(f"MetaWorld work item references an unknown task {slug!r}")
+    started = time.perf_counter()
+    queue = WorkQueue(queue_dir)
+    goals = _goal_identities(tasks_by_env[slug])
+    kept = _kept_records(queue, item, slug, episodes, goals)
+
+    def evaluate(kept: Sequence[EvaluationRecord]):
+        return _evaluate_task(
+            item,
+            worker_id=worker_id,
+            client=client,
+            queue=queue,
+            tasks=tasks_by_env[slug],
+            goals=goals,
+            env_cls=env_dict[slug],
+            cameras=cameras,
+            negotiated_sizes=negotiated_sizes,
+            kept=kept,
+        )
+
+    outcome = evaluate(kept)
+    if outcome is None:
+        print(
+            f"MetaWorld: replay of {slug} does not reproduce its partial result; starting over",
+            file=sys.stderr,
+            flush=True,
+        )
+        queue.discard_partial(item)
+        kept = []
+        outcome = evaluate(kept)
+    records, success_rate = outcome
     return WorkResult(
         item_id=item.item_id,
         group_id=slug,
@@ -324,7 +453,8 @@ def _run_task(
         records=records,
         metadata={
             "task": slug,
-            "upstream_task_success_rate": float(metrics[2][slug]),
+            "upstream_task_success_rate": success_rate,
+            "resumed_episodes": len(kept),
             "elapsed_s": time.perf_counter() - started,
         },
     )
@@ -363,6 +493,7 @@ def main() -> None:
                 item,
                 worker_id=args.worker_id,
                 client=client,
+                queue_dir=args.queue_dir,
                 tasks_by_env=tasks_by_env,
                 env_dict=ALL_V3_ENVIRONMENTS,
                 cameras=cameras,

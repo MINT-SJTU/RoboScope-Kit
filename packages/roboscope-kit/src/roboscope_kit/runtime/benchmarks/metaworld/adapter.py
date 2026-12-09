@@ -185,6 +185,9 @@ class MetaworldRuntimeConfig:
 class MetaworldBenchmarkAdapter:
     """Run the RoboScope MetaWorld MT50 Protocol v1 against an SDK Policy."""
 
+    # A resumed task replays the kept episodes' resets and continues with the next goal.
+    resumes_within_item = True
+
     def __init__(self, config: MetaworldRuntimeConfig) -> None:
         self.config = config
 
