@@ -26,6 +26,7 @@ import numpy as np
 from roboscope_kit import EpisodeContext, Observation, PolicyClient, profiling
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkQueue, WorkResult
 
+from ..mujoco_egl import select_mujoco_egl_device
 from .protocol import (
     ACTION_DIMENSION,
     ACTION_STEPS,
@@ -123,6 +124,7 @@ def validate_actions(value: np.ndarray) -> np.ndarray:
 
 
 def check_runtime() -> None:
+    select_mujoco_egl_device()
     from robocasa.models.fixtures.counter import Counter
     from robosuite.utils.binding_utils import MjRenderContext
 
@@ -328,6 +330,7 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
 
 def main() -> None:
     args = parse_args()
+    select_mujoco_egl_device()
     validate_upstream()
     WorkerLoop(
         worker_id=args.worker_id, queue_dir=args.queue_dir,

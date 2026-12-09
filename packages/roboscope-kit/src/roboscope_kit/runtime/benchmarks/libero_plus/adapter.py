@@ -139,7 +139,6 @@ class LiberoPlusBenchmarkAdapter:
         }
         if self.config.render_backend == "egl":
             env["CUDA_VISIBLE_DEVICES"] = context.gpu_device
-            env["MUJOCO_EGL_DEVICE_ID"] = context.gpu_device
         return ProcessSpec(command=command, env=env)
 
     def aggregate(self, results: Sequence[WorkResult]) -> dict[str, Any]:

@@ -476,7 +476,7 @@ def test_libero_worker_process_spec(representation: str) -> None:
     assert spec.command[1:3] == ("-m", "roboscope_kit.runtime.benchmarks.libero.worker")
     assert spec.command[spec.command.index("--action-representation") + 1] == representation
     assert spec.env["CUDA_VISIBLE_DEVICES"] == "3"
-    assert spec.env["MUJOCO_EGL_DEVICE_ID"] == "3"
+    assert "MUJOCO_EGL_DEVICE_ID" not in spec.env
     assert spec.env["LIBERO_HOME"] == "/sim/libero"
     assert spec.env["LIBERO_CONFIG_PATH"] == "/tmp/state/libero-config"
 
@@ -916,7 +916,7 @@ def test_libero_plus_quick_test_and_probe() -> None:
     assert worker_spec.command[worker_spec.command.index("--suite") + 1] == "libero_goal"
     assert worker_env["LIBERO_CONFIG_PATH"] == "/tmp/state/libero-config"
     assert worker_env["CUDA_VISIBLE_DEVICES"] == "2"
-    assert worker_env["MUJOCO_EGL_DEVICE_ID"] == "2"
+    assert "MUJOCO_EGL_DEVICE_ID" not in worker_env
     probe = factory.create_probe(
         _request(BenchmarkName.LIBERO_PLUS, "libero_goal"),
         _libero_manifest(),
