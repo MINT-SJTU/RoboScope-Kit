@@ -4,6 +4,11 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- `roboscope eval ... --hosts a,b` runs shard *i* of `len(hosts)` on host *i* over SSH across one, multiple, or default benchmark suites and merges the shards on the first host; `roboscope hosts add NAME DESTINATION` sets up key login, probes the kit there and registers the host in `~/.roboscope/hosts.json` (`$ROBOSCOPE_HOME/hosts.json`), `roboscope hosts` lists registered hosts, `roboscope hosts remove NAME` forgets one, and `roboscope hosts probe` inspects the local machine. Before starting, `--dry-run` verifies identical kit versions, manifests, checkpoints, and GPU availability (skipped when `requires_gpu` is false, such as `toy`) across hosts using consistent login-directory resolution for `--policy`, `--checkpoint`, and `--runtime`. Unreachable hosts time out gracefully after 600 s instead of polling forever, and rerunning the same `--output-dir` resumes live or already-finished attempts and retries incomplete shards.
+- `roboscope eval --dry-run` validates arguments and prints the resolved evaluation configuration (kit version, manifest SHA-256, checkpoint summary, `requires_gpu`, output-directory status, GPUs, and runtime argv) as JSON without requiring a GPU or writing `./roboscope-runs/.gitignore`.
+
 ### Changed
 
 - The XPolicyLab example's `compare_native.py` describes every option in `--help`.
