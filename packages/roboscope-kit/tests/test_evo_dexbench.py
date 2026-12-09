@@ -7,19 +7,22 @@ import argparse
 import subprocess
 import sys
 import types
+from collections import deque
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 import roboscope_kit
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark import WorkerContext
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 from roboscope_kit.runtime.benchmarks.evo_dexbench.adapter import (
-    DEFAULT_MALLOC_ARENA_MAX,
     EvoDexBenchBenchmarkAdapter,
     EvoDexBenchRuntimeConfig,
+    asset_environment,
 )
 from roboscope_kit.runtime.benchmarks.evo_dexbench.factory import EvoDexBenchBenchmarkFactory
 from roboscope_kit.runtime.benchmarks.evo_dexbench.protocol import (
@@ -35,13 +38,7 @@ from roboscope_kit.runtime.benchmarks.evo_dexbench.protocol import (
     SIM_FREQ_HZ,
     TASKS_BY_ID,
 )
-from roboscope_kit.runtime.benchmarks.evo_dexbench.worker import (
-    DEFAULT_CONCURRENT_BUILDS,
-    KitWaveSession,
-    TaskEnvironment,
-    _WaveDoneTrackingEnv,
-    concurrent_build_slots,
-)
+from roboscope_kit.runtime.benchmarks.evo_dexbench.worker import KitWaveSession, TaskEnvironment
 
 
 def _manifest(tmp_path: Path) -> BenchmarkManifest:
@@ -81,25 +78,12 @@ def _manifest(tmp_path: Path) -> BenchmarkManifest:
     )
 
 
-@pytest.mark.parametrize(
-    ("env_value", "expected"),
-    [
-        (None, DEFAULT_MALLOC_ARENA_MAX),
-        ("", DEFAULT_MALLOC_ARENA_MAX),
-        ("2", "2"),
-    ],
-)
-def test_worker_process_sets_malloc_arena_max_and_respects_override(
+def test_worker_process_leaves_upstream_defaults_alone(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    env_value: str | None,
-    expected: str,
 ) -> None:
-    if env_value is None:
-        monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
-    else:
-        monkeypatch.setenv("MALLOC_ARENA_MAX", env_value)
-
+    # Upstream CPUParallelEnv caps malloc arenas in its env workers itself, as in `dexbench evaluate`.
+    monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
     adapter = EvoDexBenchBenchmarkAdapter(
         EvoDexBenchRuntimeConfig(
             python=tmp_path / "python",
@@ -113,7 +97,7 @@ def test_worker_process_sets_malloc_arena_max_and_respects_override(
     context = WorkerContext(
         worker_id=0,
         gpu_slot=0,
-        gpu_device="0",
+        gpu_device="3",
         replica_id=0,
         replica_port=16694,
         replica_socket=tmp_path / "policy.sock",
@@ -126,27 +110,31 @@ def test_worker_process_sets_malloc_arena_max_and_respects_override(
         ),
     )
     spec = adapter.worker_process(context)
-    assert spec.env["MALLOC_ARENA_MAX"] == expected
+    assert spec.command[1:3] == ("-m", "roboscope_kit.runtime.benchmarks.evo_dexbench.worker")
+    assert spec.command[spec.command.index("--worker-state-dir") + 1] == str(tmp_path / "worker-state")
+    assets = asset_environment(tmp_path / "assets")
+    assert spec.env["CUDA_VISIBLE_DEVICES"] == "3"
+    assert spec.env.items() >= assets.items()
+    assert spec.env["OMP_NUM_THREADS"] == "1"
+    # Nothing else: no allocator or throughput switches of the Kit's own.
+    assert set(spec.env) == {
+        "PYTHONPATH", "CUDA_VISIBLE_DEVICES", *nvidia_vulkan_icd_env(benchmark="Evo-DexBench"), *assets,
+        "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+        "PYTHONDONTWRITEBYTECODE",
+    }
+    assert "render_mode" not in adapter.metadata()
 
 
-@pytest.mark.parametrize(
-    ("env_value", "expected"),
-    [
-        (None, DEFAULT_MALLOC_ARENA_MAX),
-        ("", DEFAULT_MALLOC_ARENA_MAX),
-        ("2", "2"),
-    ],
-)
-def test_self_test_sets_malloc_arena_max_and_respects_override(
+@pytest.mark.parametrize("arena_max", [None, "2"])
+def test_self_test_passes_the_asset_roots_and_the_callers_environment(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    env_value: str | None,
-    expected: str,
+    arena_max: str | None,
 ) -> None:
-    if env_value is None:
+    if arena_max is None:
         monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
     else:
-        monkeypatch.setenv("MALLOC_ARENA_MAX", env_value)
+        monkeypatch.setenv("MALLOC_ARENA_MAX", arena_max)
 
     captured: dict[str, Any] = {}
 
@@ -160,7 +148,9 @@ def test_self_test_sets_malloc_arena_max_and_respects_override(
     result = EvoDexBenchBenchmarkFactory().self_test(manifest, tmp_path / "self-test-out")
 
     assert result["simulator_reset_render_tested"] is True
-    assert captured["env"]["MALLOC_ARENA_MAX"] == expected
+    assert captured["env"].items() >= asset_environment(tmp_path / "assets").items()
+    # An explicit MALLOC_ARENA_MAX reaches upstream unchanged; otherwise upstream applies its own cap.
+    assert captured["env"].get("MALLOC_ARENA_MAX") == arena_max
 
 
 def test_task_environment_shares_build_lock_dir_across_workers(
@@ -206,49 +196,41 @@ def test_task_environment_shares_build_lock_dir_across_workers(
 
     expected_lock_dir = shared_state_dir / "evodex-build-locks"
     assert [call["task_id"] for call in calls] == ["m01_v1", "m04_v1", "m02_v1"]
-    assert all(call["build_lock_dir"] == expected_lock_dir for call in calls)
-    assert all(call["concurrent_builds"] == DEFAULT_CONCURRENT_BUILDS for call in calls)
+    # Only the lock directory differs from `dexbench evaluate`; upstream's other defaults apply.
+    assert all(
+        call == {
+            "task_id": call["task_id"], "env_kwargs": {"obs_mode": "rgb"}, "num_envs": NATIVE_ENVS,
+            "action_bounds_policy": ACTION_BOUNDS_POLICY, "worker_timeout": 300.0,
+            "build_lock_dir": expected_lock_dir,
+        }
+        for call in calls
+    )
     assert closed == ["m01_v1", "m02_v1", "m04_v1"]
 
 
-@pytest.mark.parametrize(
-    ("env_value", "expected"),
-    [
-        (None, DEFAULT_CONCURRENT_BUILDS),
-        ("", DEFAULT_CONCURRENT_BUILDS),
-        ("1", 1),
-        ("4", 4),
-    ],
-)
-def test_concurrent_build_slots_respects_env(
-    monkeypatch: pytest.MonkeyPatch,
-    env_value: str | None,
-    expected: int,
-) -> None:
-    if env_value is None:
-        monkeypatch.delenv("EVO_DEXBENCH_CONCURRENT_BUILDS", raising=False)
-    else:
-        monkeypatch.setenv("EVO_DEXBENCH_CONCURRENT_BUILDS", env_value)
-    assert concurrent_build_slots() == expected
+class _FakeClient:
+    def __init__(self, chunk_len: int = 2) -> None:
+        self.chunk_len = chunk_len
+        self.batches: list[tuple[Any, ...]] = []
+        self.reset_ids: list[str] = []
+        self.ended: list[str] = []
+
+    def reset(self, context: Any) -> None:
+        self.reset_ids.append(context.episode_id)
+
+    def end_episode(self, episode_id: str) -> None:
+        self.ended.append(episode_id)
+
+    def act_batch(self, observations: tuple[Any, ...]) -> tuple[Any, ...]:
+        self.batches.append(observations)
+        return tuple(
+            roboscope_kit.ActionChunk(np.full((self.chunk_len, 30), slot + 1, dtype=np.float32))
+            for slot in range(len(observations))
+        )
 
 
-@pytest.mark.parametrize("bad_value", ["0", "-2", "abc"])
-def test_concurrent_build_slots_rejects_invalid(
-    monkeypatch: pytest.MonkeyPatch,
-    bad_value: str,
-) -> None:
-    monkeypatch.setenv("EVO_DEXBENCH_CONCURRENT_BUILDS", bad_value)
-    with pytest.raises(ValueError, match="EVO_DEXBENCH_CONCURRENT_BUILDS"):
-        concurrent_build_slots()
-
-
-def test_kit_wave_session_skips_finished_slots_in_policy_requests(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from collections import deque
-
-    import numpy as np
-
+@pytest.fixture
+def wave_session(monkeypatch: pytest.MonkeyPatch):
     fake_policy_api = types.ModuleType("dex_benchmark.policy_api")
     fake_features = types.ModuleType("dex_benchmark.policy_api.policy_features")
     fake_features.decode_semantic_action = (  # type: ignore[attr-defined]
@@ -257,82 +239,150 @@ def test_kit_wave_session_skips_finished_slots_in_policy_requests(
     monkeypatch.setitem(sys.modules, "dex_benchmark", types.ModuleType("dex_benchmark"))
     monkeypatch.setitem(sys.modules, "dex_benchmark.policy_api", fake_policy_api)
     monkeypatch.setitem(sys.modules, "dex_benchmark.policy_api.policy_features", fake_features)
-
-    frame_calls: list[str] = []
+    frames: list[str] = []
 
     def _fake_frame(model_input: Any, embodiment: str) -> dict[str, Any]:
-        frame_calls.append(model_input["slot"])
-        return {"state": np.zeros((7,), dtype=np.float32)}
+        frames.append(model_input["slot"])
+        return {"state": np.full((7,), model_input["value"], dtype=np.float32)}
 
-    monkeypatch.setattr(
-        "roboscope_kit.runtime.benchmarks.evo_dexbench.worker.frame",
-        _fake_frame,
-    )
+    monkeypatch.setattr("roboscope_kit.runtime.benchmarks.evo_dexbench.worker.frame", _fake_frame)
 
-    batches_sent: list[tuple[str, ...]] = []
+    def make(chunk_len: int = 2) -> tuple[KitWaveSession, _FakeClient, list[str]]:
+        task = TASKS_BY_ID["m04_v1"]
+        client = _FakeClient(chunk_len)
+        session = KitWaveSession(client, task)  # type: ignore[arg-type]
+        session.begin([
+            roboscope_kit.EpisodeContext(f"ep-{i}", task.task_id, {}) for i in range(NATIVE_ENVS)
+        ])
+        session.reset()
+        return session, client, frames
 
-    class _FakeClient:
-        def reset(self, context: Any) -> None:
-            pass
+    return make
 
-        def end_episode(self, episode_id: str) -> None:
-            pass
 
-        def act_batch(self, observations: tuple[Any, ...]) -> tuple[Any, ...]:
-            batches_sent.append(tuple(obs.episode_id for obs in observations))
-            return tuple(
-                roboscope_kit.ActionChunk(np.ones((2, 30), dtype=np.float32) * (idx + 1))
-                for idx in range(len(observations))
-            )
+def _inputs(value: float) -> list[dict[str, Any]]:
+    return [{"slot": f"s{i}", "value": value, "instruction": "press slider"} for i in range(NATIVE_ENVS)]
 
-    task = TASKS_BY_ID["m04_v1"]
-    session = KitWaveSession(_FakeClient(), task, skip_done=True)  # type: ignore[arg-type]
-    contexts = [
-        roboscope_kit.EpisodeContext(f"ep-{i}", task.task_id, {}) for i in range(NATIVE_ENVS)
-    ]
-    session.begin(contexts)
-    session.reset()
 
-    class _FakeEnv:
-        num_envs = NATIVE_ENVS
+def test_kit_wave_session_requests_every_slot_like_upstream_dp_session(wave_session) -> None:
+    session, client, frames = wave_session(chunk_len=2)
+    assert client.reset_ids == ["ep-0", "ep-1", "ep-2", "ep-3"]
 
-        def reset(self, **kwargs: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-            return {}, {}
-
-        def step(self, actions: Any) -> tuple[dict[str, Any], Any, Any, Any, dict[str, Any]]:
-            return {}, 0.0, [True, False, True, False], [False, False, False, False], {}
-
-    tracked = _WaveDoneTrackingEnv(_FakeEnv(), session)
-    tracked.reset()
-
-    inputs = [{"slot": f"s{i}", "instruction": "press slider"} for i in range(NATIVE_ENVS)]
-    # Step 0: all 4 slots active -> batch of 4
-    out0 = session.act_batch(inputs)
-    assert batches_sent == [("ep-0", "ep-1", "ep-2", "ep-3")]
-    assert len(out0) == 4
-    # Env step finishes slots 0 and 2
-    tracked.step(out0)
-    assert session.done == [True, False, True, False]
-    # Step 1 (remaining=1 < 2): frame only called for active slots 1 and 3
-    frame_calls.clear()
-    session.act_batch(inputs)
-    assert frame_calls == ["s1", "s3"]
-    # Step 2 (remaining=0): only active slots 1 and 3 sent to policy
-    frame_calls.clear()
-    out2 = session.act_batch(inputs)
-    assert frame_calls == ["s1", "s3"]
-    assert batches_sent[-1] == ("ep-1", "ep-3")
-    assert session.skipped_slot_inferences == 2
-    # Finished slots received finite zero dummy actions, active slots got policy actions
-    assert np.all(out2[0]["right"]["arr"] == 0.0)
-    assert np.all(out2[2]["right"]["arr"] == 0.0)
-    assert np.all(out2[1]["right"]["arr"] == 1.0)
-    assert np.all(out2[3]["right"]["arr"] == 2.0)
-    # Observation elision & tactile opt-out must live on KitWaveSession (not the env wrapper)
-    assert session.requires_control_period_tactile() is False
+    out0 = session.act_batch(_inputs(0.0))
+    # Step 0: the first frame stands in for the missing previous one, for every slot.
+    assert frames == ["s0", "s1", "s2", "s3"]
+    assert [obs.episode_id for obs in client.batches[0]] == ["ep-0", "ep-1", "ep-2", "ep-3"]
+    assert [obs.step for obs in client.batches[0]] == [0] * NATIVE_ENVS
+    assert np.all(client.batches[0][0].features["state"] == 0.0)
+    assert client.batches[0][0].features["state"].shape == (2, 7)
+    assert client.batches[0][0].features["language.instruction"] == "press slider"
+    assert [float(action["right"]["arr"][0]) for action in out0] == [1.0, 2.0, 3.0, 4.0]
+    # One action left, fewer than the two frames the next request reads: render the next frame.
     assert session.capture_visual_observation_after_action() is True
-    session.actions = [
-        deque([np.zeros(30, dtype=np.float32)] * 5) for _ in range(NATIVE_ENVS)
-    ]
+
+    frames.clear()
+    session.act_batch(_inputs(1.0))
+    assert frames == ["s0", "s1", "s2", "s3"] and len(client.batches) == 1
+
+    # Buffers empty: every slot is asked again, whether or not its episode has finished.
+    frames.clear()
+    out2 = session.act_batch(_inputs(2.0))
+    assert frames == ["s0", "s1", "s2", "s3"]
+    assert [obs.episode_id for obs in client.batches[1]] == ["ep-0", "ep-1", "ep-2", "ep-3"]
+    assert [obs.step for obs in client.batches[1]] == [2] * NATIVE_ENVS
+    assert client.batches[1][2].features["state"][:, 0].tolist() == [1.0, 2.0]
+    assert [float(action["right"]["arr"][0]) for action in out2] == [1.0, 2.0, 3.0, 4.0]
+    assert session.requests == 2
+
+    session.end()
+    assert client.ended == ["ep-0", "ep-1", "ep-2", "ep-3"]
+    assert session.requires_control_period_tactile() is False
+
+
+def test_kit_wave_session_skips_frames_the_next_request_does_not_read(wave_session) -> None:
+    session, client, frames = wave_session(chunk_len=5)
+    session.act_batch(_inputs(0.0))
     assert session.capture_visual_observation_after_action() is False
     assert session.capture_lowdim_observation_after_action() is False
+    frames.clear()
+    for value in (1.0, 2.0, 3.0):
+        session.act_batch(_inputs(value))
+    assert frames == []
+    # One action left: the next two frames are the ones the next request reads.
+    assert session.capture_observation_after_action() is True
+    session.act_batch(_inputs(4.0))
+    assert frames == ["s0", "s1", "s2", "s3"] and len(client.batches) == 1
+
+
+def test_kit_wave_session_rejects_misaligned_chunks(wave_session) -> None:
+    session, client, _ = wave_session(chunk_len=2)
+    session.act_batch(_inputs(0.0))
+    session.actions[1].append(np.zeros(30, dtype=np.float32))
+    with pytest.raises(RuntimeError, match="misaligned"):
+        session.act_batch(_inputs(1.0))
+    with pytest.raises(RuntimeError, match="does not match the wave"):
+        session.act_batch(_inputs(1.0)[:3])
+    session.actions = [deque() for _ in range(NATIVE_ENVS)]
+
+    def uneven(observations: tuple[Any, ...]) -> tuple[Any, ...]:
+        return tuple(
+            roboscope_kit.ActionChunk(np.ones((2 + (slot == 0), 30), dtype=np.float32))
+            for slot in range(len(observations))
+        )
+
+    client.act_batch = uneven  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="different lengths"):
+        session.act_batch(_inputs(2.0))
+
+
+def test_dp_policy_act_batch_groups_mixed_checkpoints_and_preserves_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    policy_dir = Path(__file__).parents[3] / "examples" / "evo_dexbench_dp"
+    if not policy_dir.is_dir():
+        pytest.skip("examples/evo_dexbench_dp not available in package-only test run")
+    monkeypatch.syspath_prepend(str(policy_dir))
+    import policy as dp_policy_mod
+
+    monkeypatch.setattr(
+        dp_policy_mod,
+        "model_inputs",
+        lambda obs, _meta: {"state": np.full((2, 4), float(obs.step), dtype=np.float32)},
+    )
+
+    class _FakeModel:
+        def __init__(self, tag: float) -> None:
+            self.tag = tag
+            self.seen_batches: list[int] = []
+
+        def predict_action(self, inputs: dict[str, Any]) -> dict[str, Any]:
+            state = inputs["state"]
+            b = state.shape[0]
+            self.seen_batches.append(b)
+            # Encode tag * 100 + step so we can assert exact order restoration
+            vals = state[:, 0, 0] + self.tag * 100.0
+            out = vals[:, None, None].expand(b, 8, 30).clone()
+            return {"action": out}
+
+    m_s1 = _FakeModel(1.0)
+    m_s2 = _FakeModel(2.0)
+    meta = {"observation_keys": ("state",), "available_action_steps": 8, "action_dim": 30}
+
+    pol = dp_policy_mod.EvoDexBenchDiffusionPolicy()
+    pol.device = torch.device("cpu")
+    pol.execute_steps = 8
+    pol.models = {"single1_core": (m_s1, meta), "single2_core": (m_s2, meta)}
+    pol.tasks = {"ep-a": "m01_v1", "ep-b": "m06_v1", "ep-c": "m04_v1"}
+
+    obs = (
+        roboscope_kit.Observation("ep-a", 1, {}, 0.0),
+        roboscope_kit.Observation("ep-b", 2, {}, 0.0),
+        roboscope_kit.Observation("ep-c", 3, {}, 0.0),
+    )
+    chunks = pol.act_batch(obs)
+    assert len(chunks) == 3
+    assert m_s1.seen_batches == [2] and m_s2.seen_batches == [1]
+    assert float(chunks[0].actions[0, 0]) == pytest.approx(101.0)
+    assert float(chunks[1].actions[0, 0]) == pytest.approx(202.0)
+    assert float(chunks[2].actions[0, 0]) == pytest.approx(103.0)

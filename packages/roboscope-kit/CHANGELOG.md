@@ -6,36 +6,20 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Added
 
-- `roboscope build BENCHMARK [INSTALL_DIR] --hosts a,b` runs `roboscope build` across every registered or SSH host in parallel, detached from SSH, supporting all 14 buildable benchmarks and built-in `toy`. A host that is unreachable, runs another kit version, lacks required OS support (e.g., glibc >= 2.35 for `robodojo`) or has too little disk is skipped while the others build; rerunning follows active builds, keeps built hosts, and retries failures. Failed host summaries trim the trailing disk-relocation hint and show up to 10 lines of stderr (plus 5 lines of stdout) so real build errors are visible directly. Supports `--env NAME=VALUE` and host-scoped `--env HOST:NAME=VALUE` (which always overrides global variables), `--detach`, `--dry-run`, `--json`, and single-prompt / forwarded `--accept-licenses`.
+- `roboscope build BENCHMARK [INSTALL_DIR] --hosts a,b` runs `roboscope build` across every registered or SSH host in parallel, detached from SSH, supporting all 15 buildable benchmarks and built-in `toy`. A host that is unreachable, runs another kit version, lacks required OS support (e.g., glibc >= 2.35 for `robodojo`) or has too little disk is skipped while the others build; rerunning follows active builds, keeps built hosts, and retries failures. Failed host summaries trim the trailing disk-relocation hint and show up to 10 lines of stderr (plus 5 lines of stdout) so real build errors are visible directly. Supports `--env NAME=VALUE` and host-scoped `--env HOST:NAME=VALUE` (which always overrides global variables), `--detach`, `--dry-run`, `--json`, and single-prompt / forwarded `--accept-licenses`.
 - `roboscope hosts add` installs this machine's `roboscope-kit` version on the host in `~/.local/share/roboscope-kit/<version>` unless the host's `PATH` already provides it (`--wheel` copies a wheel from this machine, printing a status line before transfer, `--index-url` sets the package index, `--env NAME=VALUE` sets variables such as `https_proxy=` for the installation, `--no-install` skips auto-install, `--roboscope` uses an existing command as given).
 - `roboscope eval ... --hosts a,b` runs shard *i* of `len(hosts)` on host *i* over SSH across one, multiple, or default benchmark suites and merges the shards on the first host; `roboscope hosts add NAME DESTINATION` sets up key login, probes the kit there and registers the host in `~/.roboscope/hosts.json` (`$ROBOSCOPE_HOME/hosts.json`), `roboscope hosts` lists registered hosts, `roboscope hosts remove NAME` forgets one, and `roboscope hosts probe` inspects the local machine. Before starting, `--dry-run` verifies identical kit versions, manifests, checkpoints, and GPU availability (skipped when `requires_gpu` is false, such as `toy`) across hosts using consistent login-directory resolution for `--policy`, `--checkpoint`, and `--runtime`. Shard polling ramps up from 5 s to 30 s so fast runs and early failures report promptly, unreachable hosts time out gracefully after 600 s instead of polling forever, and rerunning the same `--output-dir` resumes live or already-finished attempts and retries incomplete shards.
 - `roboscope eval --dry-run` validates arguments and prints the resolved evaluation configuration (kit version, manifest SHA-256, checkpoint summary, `requires_gpu`, output-directory status, GPUs, and runtime argv) as JSON without requiring a GPU or writing `./roboscope-runs/.gitignore`.
 - `roboscope build --dry-run` validates the host OS, disk space, license status, and install directory without building.
 - `roboscope eval ... --output-dir RUN --resume` continues an interrupted evaluation in its directory: it keeps the completed work items, requeues the ones that were running, and refuses before the Policy loads a directory without a run, a running run, a complete run, or a command that differs from the run's `manifest.json` (naming the differing fields). MetaWorld and RoboCasa365 also keep the finished episodes of an interrupted task and replay their resets to continue with the next one. With several suites, complete suites are skipped. `result.json` records every resume under `resume`.
 - A killed `roboscope eval` no longer leaves its Workers, Policy Servers or CUDA MPS daemon running: a watcher process stops them and keeps the directory locked until they exit. The run lock is an `flock`, so the lock file of a killed run no longer blocks the directory.
-- Add Evo-DexBench (`evo_dexbench`, suites `single_hand` and `bimanual`) with `roboscope build evo_dexbench`:
-  the standard `evaluation_v1` protocol of the pinned source (`03503ec`, including upstream PRs #3/#4/#5/#7;
-  30 tasks, 100 episodes per task over five conditions), run as upstream waves of four CPU environments
-  through the upstream evaluator with a Kit Policy session. Supports `roboscope eval` `--tasks` and
-  `--episodes` (multiples of 4) via `BenchmarkFactory.selection()`, automatically selects `nvidia_icd.json`
-  via `VK_ICD_FILENAMES` when other Vulkan ICDs are present, raises the open-file limit to the hard limit
-  for PartNet-heavy scenes, defaults `MALLOC_ARENA_MAX=4`, shares a `build_lock_dir` across Workers under
-  `worker-state/evodex-build-locks` (`EVO_DEXBENCH_CONCURRENT_BUILDS`, default `2`), and skips Policy
-  inference for already-finished wave slots (`EVO_DEXBENCH_SKIP_DONE_INFERENCE=0` to disable).
-  Optional centralized rendering (`render_mode: central`, `EVO_DEXBENCH_RENDER_MODE=central`,
-  `render_services_per_gpu`, default `1`) manages shared per-GPU upstream `dex_benchmark.evaluation.central_render`
-  services and passes `render_mode="central", render_service=...` to upstream `CPUParallelEnv`, keeping CPU
-  physics env children at `0 MiB` GPU VRAM and composing cleanly with `--cuda-mps` and multi-Worker scaling.
-  Shard results merge per task and per condition, for any episode count. Native logs share one directory, so
-  a wave retried on any Worker keeps the failed attempt's log as `.failed-N.jsonl`.
-- Add the DP-C / DP-T example (`examples/evo_dexbench_dp/`), which loads one upstream checkpoint per
-  task group through the upstream loader, groups mixed-task `act_batch` requests by checkpoint key, and
-  replays the 100-step DDPM loop on CUDA as a bit-identical CUDA graph (batch-4 median `435 -> 71 ms`,
-  `6.2×`). Across all 29 runnable tasks of the 30-task `evaluation_v1` matrix (100 episodes/task, 6,100
-  episodes total including 3 native repeat controls; the 30th task `b03_v1` fails identically in both Kit
-  and native on an upstream `physical` actor bug), every Kit-vs-Native SR difference is within `1.95`
-  standard errors (`max |z| = 1.95 < 2.0`; 29-task mean SR `11.17%` vs `12.10%`, StageScore `0.2636` vs
-  `0.2726`).
+- Add Evo-DexBench (`evo_dexbench`, suites `single_hand` and `bimanual`), built with
+  `roboscope build evo_dexbench`: upstream's standard `evaluation_v1` protocol at the pinned source (30
+  tasks, 100 episodes per task over five conditions), run as upstream waves of four environments through
+  upstream's evaluator. `--tasks` selects tasks and `--episodes` takes multiples of 4; shard results merge
+  per task and per condition.
+- Add the Evo-DexBench DP-C / DP-T example (`examples/evo_dexbench_dp/`), which serves the upstream
+  Diffusion Policy checkpoints, one per task group, through the upstream loader.
 
 ### Changed
 

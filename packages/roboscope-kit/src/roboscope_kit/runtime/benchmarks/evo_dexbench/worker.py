@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import os
 import resource
 import time
 from collections import deque
@@ -59,12 +58,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--worker-timeout", type=float, default=300.0)
     parser.add_argument("--poll-interval", type=float, default=0.05)
-    parser.add_argument(
-        "--render-service",
-        type=Path,
-        default=None,
-        help="Unix socket of this GPU's Evo-DexBench central render service; env children run CPU-only",
-    )
     return parser.parse_args()
 
 
@@ -144,68 +137,28 @@ def frame(model_input: Mapping[str, Any], embodiment: str) -> dict[str, Any]:
     return features
 
 
-DEFAULT_CONCURRENT_BUILDS = 2
-
-
-def concurrent_build_slots() -> int:
-    """Number of simultaneous SAPIEN scene builds allowed across shared lock files."""
-    raw = os.environ.get("EVO_DEXBENCH_CONCURRENT_BUILDS")
-    if not raw:
-        return DEFAULT_CONCURRENT_BUILDS
-    try:
-        slots = int(raw)
-    except ValueError as exc:
-        raise ValueError(
-            f"EVO_DEXBENCH_CONCURRENT_BUILDS must be a positive integer, got {raw!r}"
-        ) from exc
-    if slots < 1:
-        raise ValueError(f"EVO_DEXBENCH_CONCURRENT_BUILDS must be positive, got {slots}")
-    return slots
-
-
-def skip_done_inference_enabled() -> bool:
-    """Whether finished slots of a synchronous wave skip Policy inference."""
-    return os.environ.get("EVO_DEXBENCH_SKIP_DONE_INFERENCE", "1") != "0"
-
-
 class KitWaveSession:
-    """Upstream ``BatchedPolicySession`` whose model runs behind the Kit Policy socket."""
+    """Upstream ``BatchedPolicySession`` whose model runs behind the Kit Policy socket.
 
-    def __init__(self, client: PolicyClient, task: Task, *, skip_done: bool | None = None) -> None:
+    As upstream ``DPPolicySession``, every request carries all slots of the wave, finished ones
+    included, and the action buffers stay aligned across slots.
+    """
+
+    def __init__(self, client: PolicyClient, task: Task) -> None:
         self.client = client
         self.task = task
         self.embodiment = task.embodiment
         self.dimension = action_dimension(task.embodiment)
-        self.skip_done = skip_done_inference_enabled() if skip_done is None else bool(skip_done)
         self.contexts: tuple[EpisodeContext, ...] = ()
         self.started: list[str] = []
         self.histories: list[deque] = []
         self.actions: list[deque] = []
-        self.steps: list[int] = []
-        self.done: list[bool] = []
+        self.step = 0
         self.inference_s = 0.0
         self.requests = 0
-        self.skipped_slot_inferences = 0
-        self._dummy_action = np.zeros(self.dimension, dtype=np.float32)
 
     def begin(self, contexts: Sequence[EpisodeContext]) -> None:
         self.contexts = tuple(contexts)
-
-    def set_done(self, flags: Sequence[bool]) -> None:
-        self.done = [bool(value) for value in flags]
-
-    def mark_done(self, flags: Sequence[bool]) -> None:
-        if len(self.done) != len(flags):
-            self.done = [bool(value) for value in flags]
-            return
-        for index, value in enumerate(flags):
-            if value:
-                self.done[index] = True
-
-    def _active_indices(self, count: int) -> list[int]:
-        if not self.skip_done or len(self.done) != count:
-            return list(range(count))
-        return [index for index, finished in enumerate(self.done) if not finished]
 
     def reset(self) -> None:
         # Upstream calls reset() after the environments reset, once per wave.
@@ -216,8 +169,7 @@ class KitWaveSession:
             self.started.append(context.episode_id)
         self.histories = [deque(maxlen=OBSERVATION_STEPS) for _ in self.contexts]
         self.actions = [deque() for _ in self.contexts]
-        self.steps = [0] * len(self.contexts)
-        self.done = [False] * len(self.contexts)
+        self.step = 0
 
     def end(self) -> None:
         for identifier in self.started:
@@ -236,32 +188,21 @@ class KitWaveSession:
         inputs = tuple(model_inputs)
         if len(inputs) != len(self.contexts):
             raise RuntimeError("Evo-DexBench Policy batch does not match the wave")
-        active = self._active_indices(len(inputs))
         remaining = self._remaining()
         if remaining < OBSERVATION_STEPS:
-            for index in active:
-                history = self.histories[index]
-                current = frame(inputs[index], self.embodiment)
+            for history, model_input in zip(self.histories, inputs, strict=True):
+                current = frame(model_input, self.embodiment)
                 if not history:
                     history.extend([current] * (OBSERVATION_STEPS - 1))
                 history.append(current)
         if remaining == 0:
-            if active:
-                self._request(inputs, active)
-            else:
-                for buffer in self.actions:
-                    buffer.append(self._dummy_action)
-        for index in active:
-            self.steps[index] += 1
+            self._request(inputs)
+        self.step += 1
         return tuple(decode_semantic_action(buffer.popleft(), self.embodiment) for buffer in self.actions)
 
-    def _request(self, inputs: Sequence[Mapping[str, Any]], active: Sequence[int]) -> None:
+    def _request(self, inputs: Sequence[Mapping[str, Any]]) -> None:
         observations = []
-        for index in active:
-            context = self.contexts[index]
-            history = self.histories[index]
-            model_input = inputs[index]
-            step = self.steps[index]
+        for context, history, model_input in zip(self.contexts, self.histories, inputs, strict=True):
             features = {
                 key: np.ascontiguousarray(np.stack([entry[key] for entry in history]))
                 for key in history[-1]
@@ -270,7 +211,7 @@ class KitWaveSession:
             if not isinstance(instruction, str) or not instruction.strip():
                 raise RuntimeError("Evo-DexBench instruction is missing or blank")
             features["language.instruction"] = instruction
-            observations.append(Observation(context.episode_id, step, features, time.time()))
+            observations.append(Observation(context.episode_id, self.step, features, time.time()))
         started = time.perf_counter()
         chunks = self.client.act_batch(tuple(observations))
         self.inference_s += time.perf_counter() - started
@@ -278,23 +219,16 @@ class KitWaveSession:
         if len(chunks) != len(observations):
             raise RuntimeError("Evo-DexBench Policy returned an incomplete action batch")
         lengths = set()
-        active_set = set(active)
-        for index, chunk in zip(active, chunks, strict=True):
+        for buffer, chunk in zip(self.actions, chunks, strict=True):
             actions = np.asarray(chunk.actions, dtype=np.float32)
             if actions.ndim == 1:
                 actions = actions[None]
             if actions.ndim != 2 or actions.shape[1] != self.dimension or not np.isfinite(actions).all():
                 raise RuntimeError(f"Evo-DexBench requires finite (k, {self.dimension}) actions")
             lengths.add(len(actions))
-            self.actions[index].extend(actions)
+            buffer.extend(actions)
         if len(lengths) != 1:
             raise RuntimeError("Evo-DexBench Policy returned chunks of different lengths")
-        chunk_len = lengths.pop()
-        for index in range(len(self.contexts)):
-            if index not in active_set:
-                # Finished slots freeze in CPUSemanticActionEnv.step() and discard actions.
-                self.actions[index].extend([self._dummy_action] * chunk_len)
-                self.skipped_slot_inferences += 1
 
     def _capture(self) -> bool:
         # Render only the frames the next request reads, as the upstream DP session does.
@@ -309,29 +243,6 @@ class KitWaveSession:
 
     def close(self) -> None:
         pass
-
-
-class _WaveDoneTrackingEnv:
-    """Forward ``CPUParallelEnv`` calls while reporting finished slots to ``KitWaveSession``."""
-
-    def __init__(self, env: Any, session: KitWaveSession) -> None:
-        self._env = env
-        self._session = session
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._env, name)
-
-    def reset(self, *args: Any, **kwargs: Any) -> Any:
-        result = self._env.reset(*args, **kwargs)
-        self._session.set_done([False] * self._env.num_envs)
-        return result
-
-    def step(self, semantic_actions: Any) -> Any:
-        observation, reward, terminated, truncated, info = self._env.step(semantic_actions)
-        self._session.mark_done(
-            np.logical_or(np.asarray(terminated, dtype=np.bool_), np.asarray(truncated, dtype=np.bool_)),
-        )
-        return observation, reward, terminated, truncated, info
 
 
 def _plain(value: Any) -> Any:
@@ -354,13 +265,6 @@ class TaskEnvironment:
         self.task: Task | None = None
         self.env: Any = None
 
-    def _render_service(self) -> Path | None:
-        configured = getattr(self.args, "render_service", None)
-        if configured is not None:
-            return Path(configured)
-        raw = os.environ.get("EVO_DEXBENCH_RENDER_SERVICE")
-        return Path(raw) if raw else None
-
     def get(self, task: Task, initial_kwargs: dict[str, Any]) -> tuple[Any, float]:
         if self.task == task:
             return self.env, 0.0
@@ -368,16 +272,12 @@ class TaskEnvironment:
 
         self.close()
         started = time.perf_counter()
-        render_extra: dict[str, Any] = {}
-        render_service = self._render_service()
-        if render_service is not None:
-            render_extra = {"render_mode": "central", "render_service": render_service}
+        # Upstream's defaults otherwise, as `dexbench evaluate`. The Workers of a run share
+        # worker-state, so its lock directory also keeps them from loading scenes together.
         self.env = CPUParallelEnv(
             task_id=task.task_id, env_kwargs=initial_kwargs, num_envs=NATIVE_ENVS,
             action_bounds_policy=ACTION_BOUNDS_POLICY, worker_timeout=self.args.worker_timeout,
-            concurrent_builds=concurrent_build_slots(),
             build_lock_dir=self.args.worker_state_dir / "evodex-build-locks",
-            **render_extra,
         )
         self.task = task
         return self.env, time.perf_counter() - started
@@ -434,9 +334,8 @@ def run_wave(
         ])
         return None
 
-    tracked_env = _WaveDoneTrackingEnv(env, session)
     evaluator = CPUProtocolEvaluator(
-        tracked_env, controller, schedule=rows, base_env_kwargs=base, max_steps=task.horizon, log=log,
+        env, controller, schedule=rows, base_env_kwargs=base, max_steps=task.horizon, log=log,
         allow_observation_elision=True,
         max_resample_attempts=GeneralizationProtocol.load().max_resample_attempts,
     )
@@ -461,7 +360,6 @@ def run_wave(
     timing.update(
         rollout_s=rollout_s, inference_wait_s=session.inference_s,
         environment_step_s=rollout_s - session.inference_s, policy_requests=session.requests,
-        skipped_slot_inferences=session.skipped_slot_inferences,
         wave_elapsed_s=time.perf_counter() - started,
     )
     return WorkResult(item.item_id, item.group_id, args.worker_id, tuple(records), {

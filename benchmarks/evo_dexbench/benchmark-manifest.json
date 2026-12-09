@@ -22,9 +22,7 @@
     "client_cpu_threads": 1,
     "ready_timeout_s": 900,
     "probe_task_count": 3,
-    "probe_items_per_worker": 2,
-    "render_mode": "native",
-    "render_services_per_gpu": 1
+    "probe_items_per_worker": 2
   },
   "benchmark_protocols": {
     "evo_dexbench": {

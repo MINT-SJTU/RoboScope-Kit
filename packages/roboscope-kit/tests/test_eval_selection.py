@@ -106,7 +106,7 @@ UNCHANGED = {
     "maniskill": "9d66701aade089ece6c7e53321579ed5dd502e6d3e53e56ad1818b07a3038f99",
     "simpler_env": "5a68f5200fec32be39eee080a067c9f192b85d5f93af3909e7f188c1a1e404e0",
     "toy": "fc1be5da4bf1d62d2075082be24434a7febff78b3b3df19b31b4c4c0a8d87ff9",
-    "evo_dexbench": "2da65c5c3ed351a375bc61c0122b1d260dd93c356572f3098f3c01ed6383c64a",
+    "evo_dexbench": "853e93640498e6d30ec0c25588b7ccc520d351b78b5b2a9fed3c98e5c548b966",
 }
 
 

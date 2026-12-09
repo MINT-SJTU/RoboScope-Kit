@@ -17,12 +17,7 @@ from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 from roboscope_kit.runtime.benchmark.vulkan import nvidia_vulkan_icd_env
 
-from .adapter import (
-    EvoDexBenchBenchmarkAdapter,
-    EvoDexBenchRuntimeConfig,
-    allocator_environment,
-    asset_environment,
-)
+from .adapter import EvoDexBenchBenchmarkAdapter, EvoDexBenchRuntimeConfig, asset_environment
 from .protocol import (
     ACTION_BOUNDS_POLICY,
     ACTION_REPRESENTATION,
@@ -94,7 +89,7 @@ class EvoDexBenchBenchmarkFactory:
             env={
                 **os.environ, "PYTHONPATH": str(kit_import_root()),
                 **nvidia_vulkan_icd_env(benchmark="Evo-DexBench"),
-                **asset_environment(assets), **allocator_environment(),
+                **asset_environment(assets),
                 "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
             },
         )
@@ -127,19 +122,8 @@ class EvoDexBenchBenchmarkFactory:
         tasks: tuple[str, ...], episodes: int,
     ) -> EvoDexBenchBenchmarkAdapter:
         self._validate_manifest(manifest)
-        render_mode = (
-            os.environ.get("EVO_DEXBENCH_RENDER_MODE")
-            or str(manifest.defaults.get("render_mode", "native"))
-        )
-        services_raw = os.environ.get("EVO_DEXBENCH_RENDER_SERVICES_PER_GPU")
-        services_per_gpu = (
-            int(services_raw)
-            if services_raw
-            else int(manifest.defaults.get("render_services_per_gpu", 1))
-        )
         return EvoDexBenchBenchmarkAdapter(EvoDexBenchRuntimeConfig(
             python=manifest.runtime_path("python"), benchmark_root=manifest.runtime_path("benchmark_root"),
             asset_root=manifest.runtime_path("asset_root"), suite=request.suite, tasks=tasks,
             episodes_per_task=episodes, cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),
-            render_mode=render_mode, render_services_per_gpu=services_per_gpu,
         ))
