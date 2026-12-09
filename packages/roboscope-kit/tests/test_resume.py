@@ -417,3 +417,12 @@ def test_robocasa365_continues_a_task_after_its_kept_groups(tmp_path, monkeypatc
     queue.publish_partial(item, WorkResult(item.item_id, item.group_id, 0, tuple(kept[1:])))
     assert worker.kept_groups(queue, item, task, count, 3 * count) == []
     assert queue.kept_partial(item) is None
+
+
+def test_resume_cannot_be_combined_with_hosts(tmp_path, capsys):
+    code = cli.main([
+        "eval", "toy", "reach", "--policy", "python p.py", "--hosts", "h1,h2",
+        "--output-dir", str(tmp_path / "run"), "--resume",
+    ])
+    assert code == cli.EXIT_USAGE
+    assert "--resume cannot be combined with --hosts" in capsys.readouterr().err

@@ -869,6 +869,11 @@ def dry_run_report(args: argparse.Namespace, plan: EvalPlan) -> dict[str, Any]:
 
 def command_eval(args: argparse.Namespace) -> int:
     if args.hosts is not None:
+        if getattr(args, "resume", False):
+            raise UsageError(
+                "--resume cannot be combined with --hosts; rerun the same --hosts command with the same "
+                "--output-dir to follow or retry shards"
+            )
         from roboscope_kit import hosts
 
         return hosts.run(args)
