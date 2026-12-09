@@ -652,12 +652,32 @@ roboscope hosts
 ```
 
 `hosts add` installs this machine's SSH key on the host if it still asks for a password, so you type the
-password once. It then runs `roboscope hosts probe` there and records the host in
-`~/.roboscope/hosts.json` (or `$ROBOSCOPE_HOME/hosts.json`). `--roboscope` is the host's `roboscope` command
-(default: `roboscope` on its `PATH`) and `--dir` its directory for shard runs (default: `roboscope-runs`
-under its home). `roboscope hosts` lists each host with its kit version, GPUs, CPU quota, built runtimes
-and free space, and `roboscope hosts remove NAME` forgets one. `--hosts` also takes SSH destinations that
-are not registered.
+password once. Unless the host's `PATH` already has `roboscope` in this machine's version, it installs that
+version there in `~/.local/share/roboscope-kit/<version>`, with the first of a Python 3.11+, uv, and conda or
+micromamba it finds; the host's other Pythons stay as they are. `--index-url` sets the package index and
+`--wheel` copies a wheel from this machine instead. After upgrading the kit here, run `hosts add` again.
+`--roboscope` names the host's `roboscope` command yourself and `--no-install` skips the installation. It then
+runs `roboscope hosts probe` there and records the host in `~/.roboscope/hosts.json` (or
+`$ROBOSCOPE_HOME/hosts.json`). `--dir` is the host's directory for shard runs (default: `roboscope-runs` under its
+home). `roboscope hosts` lists each host with its kit version, GPUs, CPU quota, built runtimes and free space,
+and `roboscope hosts remove NAME` forgets one. `--hosts` also takes SSH destinations that are not registered.
+
+Build the benchmark runtime on all of them with one command:
+
+```bash
+roboscope build robotwin /data/robotwin --hosts gpu1,gpu2
+```
+
+Each host runs its own `roboscope build robotwin /data/robotwin`, detached from the SSH session, so it checks its
+disk, host OS (such as glibc >= 2.35 for `robodojo`), self-test and registers its runtime as a local build does.
+For benchmarks with license terms (`rlbench`, `robodojo`), confirm the terms once when prompted or pass
+`--accept-licenses` (or `--env OMNI_KIT_ACCEPT_EULA=YES` for `robodojo`). A host that is unreachable, runs
+another kit version, lacks required OS support or has too little disk is skipped, and the others build. The
+command follows the builds and prints each host's last output line every minute. Running it again follows the
+builds still running, leaves the hosts that are built alone, and builds again where it failed. Ctrl-C stops
+every build; closing the terminal leaves them running. `--env NAME=VALUE` sets a proxy or mirror variable for the
+builds, `--dry-run` only checks the hosts, and `--detach` starts the builds and returns. Each host keeps the
+output in `<dir>/builds/<benchmark>-<kit version>-<digest>`.
 
 ```bash
 roboscope eval robotwin demo_clean --policy /opt/policy/serve.py --checkpoint /models/ckpt \
