@@ -11,6 +11,10 @@ that imports them is imported.
 robosuite asserts when ``robosuite.utils.binding_utils`` is imported that ``MUJOCO_EGL_DEVICE_ID``
 appears in ``CUDA_VISIBLE_DEVICES``, that is, that it is a physical GPU index. It reads the variable
 again only when it creates a rendering context, so the EGL index is set after that module is imported.
+
+PyBullet's ``eglRenderer`` plugin (CALVIN) has the same problem with ``EGL_VISIBLE_DEVICES``, which it
+reads as an index into every device ``eglQueryDevicesEXT`` lists; :func:`select_egl_visible_device`
+sets it the same way, before the plugin is loaded.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ class EglDeviceQuery:
             except OSError as error:
                 errors.append(str(error))
         if library is None:
-            raise RuntimeError(f"cannot load libEGL for MuJoCo EGL rendering: {'; '.join(errors)}")
+            raise RuntimeError(f"cannot load libEGL for EGL rendering: {'; '.join(errors)}")
         get_proc = library.eglGetProcAddress
         get_proc.restype = ctypes.c_void_p
         get_proc.argtypes = (ctypes.c_char_p,)
@@ -83,18 +87,34 @@ def egl_device_for_cuda_device_zero(cuda_devices: Sequence[int | None]) -> int:
     if len(cuda_devices) == 1:
         return 0
     raise RuntimeError(
-        f"cannot choose an EGL device for MuJoCo: none of the {len(cuda_devices)} EGL devices reports "
+        f"cannot choose an EGL device: none of the {len(cuda_devices)} EGL devices reports "
         f"CUDA device 0 through EGL_CUDA_DEVICE_NV (reported: {list(cuda_devices)}, "
         f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}). Check that the NVIDIA driver "
         "and its EGL library are installed and that the Worker's GPU is visible to it."
     )
 
 
+def egl_device_of_this_worker() -> int:
+    """Return the index, among the devices libEGL lists, of this Worker's CUDA device 0."""
+    return egl_device_for_cuda_device_zero(EglDeviceQuery().cuda_devices())
+
+
+def select_egl_visible_device() -> None:
+    """Set ``EGL_VISIBLE_DEVICES`` to the EGL device of this Worker's GPU when PyOpenGL renders with EGL.
+
+    PyBullet's ``eglRenderer`` plugin reads the variable when the plugin is loaded; unset, it takes the
+    first device that initializes, which is not necessarily this Worker's GPU.
+    """
+    if os.environ.get("PYOPENGL_PLATFORM", "").lower() != "egl":
+        return
+    os.environ["EGL_VISIBLE_DEVICES"] = str(egl_device_of_this_worker())
+
+
 def select_mujoco_egl_device() -> None:
     """Set ``MUJOCO_EGL_DEVICE_ID`` to the EGL device of this Worker's GPU when MuJoCo renders with EGL."""
     if os.environ.get("MUJOCO_GL", "").lower() != "egl":
         return
-    device = str(egl_device_for_cuda_device_zero(EglDeviceQuery().cuda_devices()))
+    device = str(egl_device_of_this_worker())
     os.environ.pop("MUJOCO_EGL_DEVICE_ID", None)
     if importlib.util.find_spec("robosuite") is not None:
         importlib.import_module("robosuite.utils.binding_utils")

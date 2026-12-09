@@ -1,8 +1,13 @@
-"""Choose MuJoCo's EGL device from EGL_CUDA_DEVICE_NV inside the Worker, not from the physical GPU index."""
+"""Choose MuJoCo's and PyBullet's EGL device from EGL_CUDA_DEVICE_NV inside the Worker, not a GPU index."""
 
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import json
+import sys
+import types
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -10,6 +15,8 @@ import pytest
 from roboscope_kit.policy import PolicyExecutionContract
 from roboscope_kit.runtime.benchmark.adapters import WorkerContext
 from roboscope_kit.runtime.benchmarks import mujoco_egl
+from roboscope_kit.runtime.benchmarks.calvin import adapter as calvin
+from roboscope_kit.runtime.benchmarks.calvin import worker as calvin_worker
 from roboscope_kit.runtime.benchmarks.mujoco_egl import (
     EGL_CUDA_DEVICE_NV,
     EglDeviceQuery,
@@ -247,3 +254,96 @@ def test_robosuite_import_check_never_sees_the_egl_index(monkeypatch, tmp_path: 
     finally:
         for name in [name for name in sys.modules if name.split(".")[0] == "robosuite"]:
             del sys.modules[name]
+
+
+
+# The unfiltered rows are what libEGL reports on a host with 2 RTX 3080s, NVIDIA driver 560.35.03,
+# whose EGL also lists 3 Mesa devices; there PyBullet 3.2.7 indexes EGL_VISIBLE_DEVICES into all 5.
+@pytest.mark.parametrize(
+    ("cuda_devices", "expected"),
+    [
+        pytest.param([0], 0, id="container-egl-filtered-to-one-gpu"),
+        pytest.param([0, None, None, None, None], 0, id="host-cuda-visible-0"),
+        pytest.param([None, 0, None, None, None], 1, id="host-cuda-visible-1"),
+        pytest.param([1, 0, None, None, None], 1, id="host-cuda-visible-1-0"),
+        pytest.param([None, None, None, 0], 3, id="egl-order-differs-from-cuda-order"),
+    ],
+)
+def test_selects_the_egl_visible_device_of_cuda_device_zero(monkeypatch, cuda_devices, expected) -> None:
+    _install(monkeypatch, _FakeEgl(cuda_devices))
+    monkeypatch.setenv("PYOPENGL_PLATFORM", "egl")
+    monkeypatch.setenv("EGL_VISIBLE_DEVICES", "0")  # what the adapter used to hardcode
+    mujoco_egl.select_egl_visible_device()
+    assert mujoco_egl.os.environ["EGL_VISIBLE_DEVICES"] == str(expected)
+
+
+@pytest.mark.parametrize("backend", ["osmesa", "glx", None])
+def test_other_pyopengl_platforms_never_touch_egl(monkeypatch, backend) -> None:
+    _install(monkeypatch, None)
+    if backend is None:
+        monkeypatch.delenv("PYOPENGL_PLATFORM", raising=False)
+    else:
+        monkeypatch.setenv("PYOPENGL_PLATFORM", backend)
+    monkeypatch.delenv("EGL_VISIBLE_DEVICES", raising=False)
+    mujoco_egl.select_egl_visible_device()
+    assert "EGL_VISIBLE_DEVICES" not in mujoco_egl.os.environ
+
+
+def test_ambiguous_devices_fail_instead_of_rendering_on_another_gpu(monkeypatch) -> None:
+    _install(monkeypatch, _FakeEgl([None, None, None]))
+    monkeypatch.setenv("PYOPENGL_PLATFORM", "egl")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    monkeypatch.delenv("EGL_VISIBLE_DEVICES", raising=False)
+    with pytest.raises(RuntimeError, match=r"cannot choose an EGL device.*CUDA_VISIBLE_DEVICES='1'"):
+        mujoco_egl.select_egl_visible_device()
+    assert "EGL_VISIBLE_DEVICES" not in mujoco_egl.os.environ
+
+
+def test_calvin_adapter_leaves_the_egl_device_to_the_worker(tmp_path: Path, monkeypatch) -> None:
+    sequences = tmp_path / "eval_sequences.json"
+    sequences.write_text(json.dumps([[index] for index in range(1000)]))
+    monkeypatch.setattr(
+        calvin, "OFFICIAL_EVAL_SEQUENCES_SHA256", hashlib.sha256(sequences.read_bytes()).hexdigest()
+    )
+    root = Path("/runtime")
+    adapter = calvin.CalvinBenchmarkAdapter(calvin.CalvinRuntimeConfig(
+        python=root / "python", calvin_root=root, dataset_path=root / "dataset", config_path=root / "conf",
+        eval_sequences_path=sequences, suite="task_D_D", num_sequences=1,
+    ))
+    spec = adapter.worker_process(_context("1", "calvin", "calvin.relative-v1", tmp_path))
+    assert spec.env["CUDA_VISIBLE_DEVICES"] == "1"
+    assert spec.env["PYOPENGL_PLATFORM"] == "egl"
+    assert "EGL_VISIBLE_DEVICES" not in spec.env
+
+
+class _CalvinImported(Exception):
+    pass
+
+
+def test_calvin_worker_selects_the_egl_device_before_calvin_is_imported(monkeypatch) -> None:
+    """calvin_env loads PyBullet's eglRenderer after these imports, so the device is chosen before them."""
+    seen: list[str | None] = []
+
+    def evaluate_policy_attribute(name):
+        seen.append(mujoco_egl.os.environ.get("EGL_VISIBLE_DEVICES"))
+        raise _CalvinImported(name)
+
+    evaluate_policy = types.ModuleType("calvin_agent.evaluation.evaluate_policy")
+    evaluate_policy.__getattr__ = evaluate_policy_attribute
+    for name, module in (
+        ("hydra", types.ModuleType("hydra")),
+        ("calvin_agent", types.ModuleType("calvin_agent")),
+        ("calvin_agent.evaluation", types.ModuleType("calvin_agent.evaluation")),
+        ("calvin_agent.evaluation.evaluate_policy", evaluate_policy),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+    _install(monkeypatch, _FakeEgl([None, 0, None, None, None]))
+    monkeypatch.setattr(calvin_worker, "parse_args", lambda: Namespace(poll_interval=0.05))
+    for name, value in (
+        ("PYOPENGL_PLATFORM", "egl"), ("CUDA_VISIBLE_DEVICES", "1"), ("EGL_VISIBLE_DEVICES", "0"),
+        ("TOKENIZERS_PARALLELISM", "false"), ("PYTHONDONTWRITEBYTECODE", "1"),
+    ):
+        monkeypatch.setenv(name, value)
+    with pytest.raises(_CalvinImported):
+        calvin_worker.main()
+    assert seen == ["1"]

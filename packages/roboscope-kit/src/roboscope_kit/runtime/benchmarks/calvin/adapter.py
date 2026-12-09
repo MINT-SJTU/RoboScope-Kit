@@ -175,7 +175,6 @@ class CalvinBenchmarkAdapter:
                 )
             ),
             "CUDA_VISIBLE_DEVICES": context.gpu_device,
-            "EGL_VISIBLE_DEVICES": "0",
             "PYOPENGL_PLATFORM": self.config.render_backend,
             "OMP_NUM_THREADS": threads,
             "MKL_NUM_THREADS": threads,
