@@ -677,8 +677,10 @@ roboscope hosts
 `hosts add` installs this machine's SSH key on the host if it still asks for a password, so you type the
 password once. Unless the host's `PATH` already has `roboscope` in this machine's version, it installs that
 version there in `~/.local/share/roboscope-kit/<version>`, with the first of a Python 3.11+, uv, and conda or
-micromamba it finds; the host's other Pythons stay as they are. `--index-url` sets the package index and
-`--wheel` copies a wheel from this machine instead. After upgrading the kit here, run `hosts add` again.
+micromamba it finds; the host's other Pythons stay as they are. `--index-url` sets the package index,
+`--wheel` copies a wheel from this machine instead, and `--env NAME=VALUE` sets an environment variable for
+the installation (for example `--env https_proxy=` to disable a host proxy). After upgrading the kit here, run
+`hosts add` again.
 `--roboscope` names the host's `roboscope` command yourself and `--no-install` skips the installation. It then
 runs `roboscope hosts probe` there and records the host in `~/.roboscope/hosts.json` (or
 `$ROBOSCOPE_HOME/hosts.json`). `--dir` is the host's directory for shard runs (default: `roboscope-runs` under its
@@ -699,7 +701,9 @@ another kit version, lacks required OS support or has too little disk is skipped
 command follows the builds and prints each host's last output line every minute. Running it again follows the
 builds still running, leaves the hosts that are built alone, and builds again where it failed. Ctrl-C stops
 every build; closing the terminal leaves them running. `--env NAME=VALUE` sets a proxy or mirror variable for the
-builds, `--dry-run` only checks the hosts, and `--detach` starts the builds and returns. Each host keeps the
+builds (`--env HOST:NAME=VALUE` scopes it to one host in `--hosts` and overrides global variables regardless of
+argument order), `--dry-run` only checks the hosts, and
+`--detach` starts the builds and returns. Each host keeps the
 output in `<dir>/builds/<benchmark>-<kit version>-<digest>`.
 
 ```bash

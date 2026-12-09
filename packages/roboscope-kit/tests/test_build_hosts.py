@@ -75,7 +75,7 @@ with open(os.path.join(home, "worker.pid"), "w") as handle:
     handle.write(str(worker.pid))
 worker.wait()
 if os.path.exists(os.path.join(home, "fail")):
-    print("download failed: 503", file=sys.stderr)
+    print(setting("fail", "") or "download failed: 503", file=sys.stderr)
     sys.exit(1)
 os.makedirs(install_dir, exist_ok=True)
 open(os.path.join(install_dir, "benchmark-manifest.json"), "w").write("{{}}")
@@ -306,12 +306,80 @@ def test_a_reused_pid_is_not_taken_for_the_build(lab):
 @pytest.mark.parametrize(("argv", "message"), [
     (["build", "libero", "x", "--hosts", "a,a"], "names a more than once"),
     (["build", "libero", "x", "--hosts", "a", "--env", "1=2"], "NAME=VALUE"),
+    (["build", "libero", "x", "--hosts", "a", "--env", "a:1=2"], "NAME=VALUE"),
+    (["build", "libero", "x", "--hosts", "a", "--env", "ghost:A=1"], "is not in --hosts"),
     (["build", "libero", "x", "--env", "A=1"], "--env needs --hosts"),
     (["build", "libero", "x", "--detach"], "--detach needs --hosts"),
 ])
 def test_usage_errors(lab, capsys, argv, message):
     assert cli.main(argv) == cli.EXIT_USAGE
     assert message in capsys.readouterr().err
+
+
+def test_build_env_scopes_variables_per_host_and_parses_ssh_urls(lab):
+    # Host-scoped --env overrides global --env regardless of argument order.
+    assert cli.main(_build(
+        "--env", "b:FAKE_PROXY=",
+        "--env", "FAKE_PROXY=http://global:1",
+    )) == cli.EXIT_OK
+    out_a = next((lab / "hosts" / "a" / "runs").rglob("attempt-1.out")).read_text()
+    out_b = next((lab / "hosts" / "b" / "runs").rglob("attempt-1.out")).read_text()
+    assert "proxy=http://global:1" in out_a
+    assert "proxy=\n" in out_b
+
+    # Destination matching, ssh:// URLs, and host name taking precedence over another host's destination.
+    resolved = build_hosts.resolve_build_env(
+        ["a:GLOBAL=", "GLOBAL=1", "ssh://u@h:22:HTTP_PROXY=http://p:8080"],
+        [
+            {"name": "alias_a", "destination": "a"},
+            {"name": "ssh://u@h:22", "destination": "ssh://u@h:22"},
+        ],
+    )
+    assert resolved == {
+        "alias_a": ["GLOBAL=1", "GLOBAL="],
+        "ssh://u@h:22": ["GLOBAL=1", "HTTP_PROXY=http://p:8080"],
+    }
+
+    swapped = [{"name": "a", "destination": "b"}, {"name": "b", "destination": "a"}]
+    assert build_hosts.resolve_build_env(["a:FOO=1"], swapped) == {"a": ["FOO=1"], "b": []}
+    assert build_hosts.resolve_build_env(["a:FOO=1"], list(reversed(swapped))) == {"b": [], "a": ["FOO=1"]}
+
+
+def test_failed_build_tail_trims_relocation_hint_and_shows_real_errors(lab, capsys):
+    install_dir = lab / "hosts" / "b" / "sim"
+    error_lines = [f"real build error line {i}" for i in range(1, 9)]
+    exit_line = (
+        f"{cli.PROG} build libero: the build script exited with 1. Run the same command again to continue: "
+        f"{install_dir} keeps the finished steps and downloads."
+    )
+    footer = f"{exit_line}\n{cli.relocate_hint(BenchmarkName.LIBERO, install_dir)}"
+    (lab / "hosts" / "b" / "fail").write_text("\n".join([*error_lines, footer]))
+    assert cli.main(_build("--json", hosts_value="b")) == cli.EXIT_FAILED
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    tail = report["hosts"][0]["tail"]
+    assert any(line.startswith("build libero proxy=") for line in tail)
+    for line in error_lines:
+        assert line in tail
+    assert all(
+        "To continue on a larger disk" not in line and "the build script exited" not in line
+        for line in tail
+    )
+
+    # Exit-line-only footer (when install_dir was not created yet) is trimmed too.
+    assert build_hosts._trim_build_footer(["fatal: boom", exit_line]) == ["fatal: boom"]
+    assert build_hosts._trim_build_footer(footer.splitlines()) == []
+
+    # Footer-only stderr: suppressed when stdout has content, preserved as fallback when stdout is empty.
+    build = {
+        "host": "b", "destination": "b", "dir": "runs/tail-check", "attempt": 1,
+    }
+    log_dir = lab / "hosts" / "b" / "runs" / "tail-check"
+    log_dir.mkdir(parents=True)
+    (log_dir / "attempt-1.log").write_text(footer + "\n")
+    (log_dir / "attempt-1.out").write_text("stdout error detail\n")
+    assert build_hosts.read_tail(build) == ["stdout error detail"]
+    (log_dir / "attempt-1.out").write_text("")
+    assert build_hosts.read_tail(build) == [line[:200] for line in footer.splitlines()]
 
 
 def test_unsupported_build_benchmark_is_refused(lab, monkeypatch, capsys):
@@ -324,8 +392,8 @@ def test_unsupported_build_benchmark_is_refused(lab, monkeypatch, capsys):
 def _scripted_install(monkeypatch, outcome):
     calls = []
 
-    def install(destination, wheel, index_url):
-        calls.append((destination, wheel, index_url))
+    def install(destination, wheel, index_url, env=()):
+        calls.append((destination, wheel, index_url, tuple(env)))
         return outcome
 
     monkeypatch.setattr(hosts, "install_kit", install)
@@ -337,7 +405,7 @@ def test_hosts_add_installs_the_kit_when_the_host_has_none(lab, capsys, monkeypa
     calls = _scripted_install(monkeypatch, fake)
     monkeypatch.setattr(hosts, "DEFAULT_ROBOSCOPE", "no-such-roboscope")
     assert cli.main(["hosts", "add", "c", "c", "--index-url", "https://mirror/simple"]) == cli.EXIT_OK
-    assert calls == [("c", None, "https://mirror/simple")]
+    assert calls == [("c", None, "https://mirror/simple", ())]
     assert hosts.registered_hosts()["c"]["roboscope"] == fake
     assert f"kit {cli.kit_version()}" in capsys.readouterr().out
 
@@ -367,6 +435,28 @@ def test_hosts_add_never_installs_for_a_given_roboscope(lab, monkeypatch, capsys
     assert "was not found" in capsys.readouterr().err and calls == []
     assert cli.main(["hosts", "add", "c", "c", "--roboscope", "x", "--wheel", "w.whl"]) == cli.EXIT_USAGE
     assert "do not go with" in capsys.readouterr().err
+    assert cli.main(["hosts", "add", "c", "c", "--roboscope", "x", "--env", "A=1"]) == cli.EXIT_USAGE
+    assert "do not go with" in capsys.readouterr().err
+    assert cli.main(["hosts", "add", "c", "c", "--no-install", "--env", "A=1"]) == cli.EXIT_USAGE
+    assert "do not go with" in capsys.readouterr().err
+    assert cli.main(["hosts", "add", "c", "c", "--env", "1=2"]) == cli.EXIT_USAGE
+    assert "NAME=VALUE" in capsys.readouterr().err
+
+
+def test_hosts_add_forwards_env_to_install_kit(lab, monkeypatch):
+    fake = hosts.registered_hosts()["a"]["roboscope"]
+    recorded = []
+
+    def install(destination, wheel, index_url, env=()):
+        recorded.append((destination, wheel, index_url, tuple(env)))
+        return fake
+
+    monkeypatch.setattr(hosts, "install_kit", install)
+    monkeypatch.setattr(hosts, "DEFAULT_ROBOSCOPE", "no-such-roboscope")
+    assert cli.main([
+        "hosts", "add", "c", "c", "--env", "https_proxy=", "--env", "PIP_TIMEOUT=30",
+    ]) == cli.EXIT_OK
+    assert recorded == [("c", None, None, ("https_proxy=", "PIP_TIMEOUT=30"))]
 
 
 @pytest.fixture
@@ -380,6 +470,7 @@ def bin_dir(lab, monkeypatch):
     (directory / "python3").write_text(textwrap.dedent("""\
         #!/bin/sh
         echo "$0 $*" >> "$HOME/calls"
+        printf 'HTTP_PROXY=%s\n' "${HTTP_PROXY-<unset>}" >> "$HOME/env_calls"
         case "$1 $2" in
           "-m venv") mkdir -p "$3/bin"; cat "$0" > "$3/bin/python"; cat "$0" > "$3/bin/roboscope"
                      /bin/chmod +x "$3/bin/python" "$3/bin/roboscope";;
@@ -432,3 +523,34 @@ def test_a_host_without_python_uv_or_conda_is_refused(lab, bin_dir):
     (bin_dir / "python3").unlink()
     with pytest.raises(cli.UsageError, match="no Python 3.11 or newer with venv, uv, conda or micromamba"):
         hosts.install_kit("a", None, None)
+
+
+def test_install_kit_applies_env_prints_wheel_progress_and_wraps_host_error(
+    lab, bin_dir, tmp_path, monkeypatch, capsys,
+):
+    monkeypatch.setenv("HTTP_PROXY", "http://dead-proxy:17891")
+    wheel = tmp_path / f"roboscope_kit-{cli.kit_version()}-py3-none-any.whl"
+    wheel.write_bytes(b"wheel")
+    real_send = hosts.send_file
+    err_before_copy = []
+
+    def spy_send(host, source, target):
+        err_before_copy.append(capsys.readouterr().err)
+        return real_send(host, source, target)
+
+    monkeypatch.setattr(hosts, "send_file", spy_send)
+    hosts.install_kit("a", wheel, None, env=("HTTP_PROXY=",))
+    assert err_before_copy and f"copying {wheel.name} to a" in err_before_copy[0]
+    assert f"setting up roboscope-kit {cli.kit_version()} on a" in capsys.readouterr().err
+    env_lines = (lab / "hosts" / "a" / "env_calls").read_text().splitlines()
+    assert env_lines and all(line == "HTTP_PROXY=" for line in env_lines)
+
+    def timeout_run(self, script, timeout=60):
+        raise hosts.HostError("a: no answer within 3600 s")
+
+    monkeypatch.setattr(hosts.Host, "run", timeout_run)
+    with pytest.raises(cli.UsageError) as exc_info:
+        hosts.install_kit("a", None, None)
+    assert str(exc_info.value) == (
+        f"a: installing roboscope-kit {cli.kit_version()} failed: no answer within 3600 s"
+    )

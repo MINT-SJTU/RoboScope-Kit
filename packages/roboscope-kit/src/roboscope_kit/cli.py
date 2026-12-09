@@ -1128,11 +1128,16 @@ def unsupported_build_message(benchmark: BenchmarkName, install_dir: str) -> str
     )
 
 
+RELOCATE_HINT_HEADER = (
+    "To continue on a larger disk, move the directory there and link it back, then run the build again:"
+)
+
+
 def relocate_hint(benchmark: BenchmarkName, install_dir: Path) -> str:
     """How to continue a build on another disk without downloading again what ``install_dir`` holds."""
 
     return (
-        "To continue on a larger disk, move the directory there and link it back, then run the build again:\n"
+        f"{RELOCATE_HINT_HEADER}\n"
         f"  mv {install_dir} <dir-on-larger-disk>\n"
         f"  ln -s <dir-on-larger-disk> {install_dir}\n"
         f"  {PROG} build {benchmark.value} {install_dir}"
@@ -1511,8 +1516,9 @@ def build_parser() -> argparse.ArgumentParser:
         "destinations; INSTALL_DIR names a directory on each host (see `roboscope hosts`)",
     )
     build.add_argument(
-        "--env", action="append", default=[], metavar="NAME=VALUE", help="with --hosts: an environment "
-        "variable for the build on every host, such as a proxy or mirror; repeat for more",
+        "--env", action="append", default=[], metavar="[HOST:]NAME=VALUE",
+        help="with --hosts: an environment variable for the build on every host, or HOST:NAME=VALUE for "
+        "one host in --hosts (overrides global variables); repeat for more",
     )
     build.add_argument(
         "--detach", action="store_true", help="with --hosts: start the builds and return; run the same "
@@ -1587,6 +1593,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add.add_argument(
         "--index-url", metavar="URL", help="package index for the installation (default: the host's own)",
+    )
+    add.add_argument(
+        "--env", action="append", default=[], metavar="NAME=VALUE",
+        help="environment variable for the kit installation on the host, such as a proxy or mirror (e.g. "
+        "https_proxy= to disable a host proxy); repeat for more",
     )
     add.add_argument(
         "--dir", default="roboscope-runs", metavar="DIR",
