@@ -106,6 +106,7 @@ UNCHANGED = {
     "maniskill": "9d66701aade089ece6c7e53321579ed5dd502e6d3e53e56ad1818b07a3038f99",
     "simpler_env": "5a68f5200fec32be39eee080a067c9f192b85d5f93af3909e7f188c1a1e404e0",
     "toy": "fc1be5da4bf1d62d2075082be24434a7febff78b3b3df19b31b4c4c0a8d87ff9",
+    "evo_dexbench": "853e93640498e6d30ec0c25588b7ccc520d351b78b5b2a9fed3c98e5c548b966",
 }
 
 
@@ -252,6 +253,9 @@ def _episodes(benchmark: str, adapter) -> list[tuple]:
             rows = [(task, p["variant"], index) for index in p["indices"]]
         elif benchmark == "robotwin":
             rows = [(p["task"], p["seed"], p["episode_start"], p["instruction_seed_limit"])]
+        elif benchmark == "evo_dexbench":
+            start = p["wave"] * item.expected_results
+            rows = [(p["task"], start + index) for index in range(item.expected_results)]
         else:  # One item per task, whose episodes follow from the payload and their index.
             fixed = sorted((key, value) for key, value in p.items() if key != "episodes")
             rows = [(task, tuple(fixed), index) for index in range(p["episodes"])]
@@ -275,6 +279,7 @@ SUBSETS = [
     ("roboinf", "test", ("place_bottle", "turn_switch"), 7, 102, "turn_switch has 101, open_laptop has 160"),
     ("robomimic", "ph_low_dim", ("square", "can"), 10, 51, "every task has 50"),
     ("robotwin", "demo_clean", ("open_laptop", "click_bell"), 10, 101, "every task has 100"),
+    ("evo_dexbench", "single_hand", ("m04_v1", "m01_v1"), 8, 104, "every task has 100"),
     ("toy", "reach", ("reach_far", "reach_near"), 4, 11, "every task has 10"),
     ("simpler_env", "google_robot_visual_matching", None, 2, 0, "must be positive"),
 ]
@@ -343,6 +348,7 @@ def test_a_reduced_run_takes_the_full_evaluations_first_episodes(
     ("robocasa365", 7, "must be a multiple of 5"), ("robotwin", 101, "every task has 100"),
     ("libero_pro", 51, "every task has 50"), ("libero", 51, "every task has 50"),
     ("libero_plus", 2, "every task has 1"), ("robocasa", 51, "every task has 50"),
+    ("evo_dexbench", 104, "every task has 100"), ("evo_dexbench", 5, "must be a multiple of 4"),
     ("toy", 11, "every task has 10"),
 ])
 def test_a_wrong_manifest_default_is_refused_before_the_policy_loads(
@@ -360,7 +366,8 @@ def test_a_wrong_manifest_default_is_refused_before_the_policy_loads(
             attempt(request, manifest)
         assert reason in str(error.value) and "manifest defaults.episodes" in str(error.value)
     # An explicit count and a quick test do not use the default.
-    factory.selection(replace(request, episodes=5 if benchmark != "libero_plus" else 1), manifest)
+    valid_episodes = 4 if benchmark == "evo_dexbench" else (5 if benchmark != "libero_plus" else 1)
+    factory.selection(replace(request, episodes=valid_episodes), manifest)
     factory.selection(replace(request, quick_test=True), manifest)
     # The command refuses it before it would load the Policy.
     monkeypatch.setattr(cli, "detect_gpu_devices", lambda: ("0",))
