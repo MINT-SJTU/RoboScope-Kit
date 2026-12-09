@@ -34,9 +34,14 @@ from roboscope_kit.benchmark_specs import BenchmarkName
 
 BUILDS_DIR = "builds"
 REPORT_SECONDS = 60.0
-FAILURE_LINES = 5
-ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+FAILURE_LINES = 10
+OUT_TAIL_LINES = 5
+TAIL_BYTES = 16384
+TAIL_READ_LINES = 40
 DONE_STATES = frozenset({"built", "already built"})
+_BUILD_EXIT_LINE = re.compile(
+    rf"^{re.escape(cli.PROG)} build \S+: the build script exited with \d+\."
+)
 
 # Runs the build in a session of its own and stops all of it on SIGTERM. SSH commands get a shorter PATH than
 # login shells, so the usual install locations of uv and conda are appended to it.
@@ -89,6 +94,38 @@ def _log(message: str) -> None:
     print(f"{datetime.now().strftime('%H:%M:%S')} {cli.PROG} build: {message}", file=sys.stderr, flush=True)
 
 
+def resolve_build_env(
+    pairs: Sequence[str], entries: Sequence[dict[str, Any]],
+) -> dict[str, list[str]]:
+    """Resolve global ``NAME=VALUE`` and host-scoped ``HOST:NAME=VALUE`` ``--env`` entries.
+
+    Host-scoped variables are always placed after global ones so ``HOST:NAME=VALUE`` overrides
+    ``NAME=VALUE`` regardless of command-line order. A registered host name takes precedence over
+    another host's SSH destination.
+    """
+
+    global_env: list[str] = []
+    host_env: dict[str, list[str]] = {entry["name"]: [] for entry in entries}
+    by_name = {entry["name"]: entry["name"] for entry in entries}
+    by_destination = {entry["destination"]: entry["name"] for entry in entries}
+    for pair in pairs:
+        if hosts.ENV_NAME.match(pair) is not None:
+            global_env.append(pair)
+            continue
+        lhs, eq, rhs = pair.partition("=")
+        if eq == "=" and ":" in lhs:
+            target, _, var_name = lhs.rpartition(":")
+            scoped = f"{var_name}={rhs}"
+            if target and hosts.ENV_NAME.match(scoped) is not None:
+                host_name = by_name.get(target) or by_destination.get(target)
+                if host_name is None:
+                    raise cli.UsageError(f"--env host {target!r} is not in --hosts")
+                host_env[host_name].append(scoped)
+                continue
+        raise cli.UsageError(f"--env takes NAME=VALUE or HOST:NAME=VALUE, not {pair!r}")
+    return {name: [*global_env, *values] for name, values in host_env.items()}
+
+
 def make_builds(args: argparse.Namespace) -> list[dict[str, Any]]:
     """One build per host of ``--hosts``, not started yet."""
 
@@ -96,14 +133,12 @@ def make_builds(args: argparse.Namespace) -> list[dict[str, Any]]:
     if benchmark not in cli.BUILDABLE_BENCHMARKS and benchmark not in cli.BUILTIN_BENCHMARKS:
         given = str(args.install_dir or "<install-dir>")
         raise cli.UsageError(cli.unsupported_build_message(benchmark, given))
-    for pair in args.env:
-        if ENV_NAME.match(pair) is None:
-            raise cli.UsageError(f"--env takes NAME=VALUE, not {pair!r}")
     entries = hosts.resolve_hosts(args.hosts)
     destinations = [entry["destination"] for entry in entries]
     for destination in destinations:
         if destinations.count(destination) > 1:
             raise cli.UsageError(f"--hosts names {destination} more than once")
+    per_host_env = resolve_build_env(args.env, entries)
     install_dir = None if args.install_dir is None else str(args.install_dir)
     digest = hashlib.sha256((install_dir or "").encode()).hexdigest()[:8]
     return [
@@ -113,7 +148,7 @@ def make_builds(args: argparse.Namespace) -> list[dict[str, Any]]:
             "roboscope": entry["roboscope"],
             "command": [*entry["roboscope"], "build", benchmark.value],
             "given_dir": install_dir,
-            "env": list(args.env),
+            "env": per_host_env[entry["name"]],
             "accept_licenses": bool(getattr(args, "accept_licenses", False)),
             "dir": f"{entry['dir']}/{BUILDS_DIR}/{benchmark.value}-{cli.kit_version()}-{digest}",
             "attempt": 0,
@@ -287,18 +322,45 @@ def poll(build: dict[str, Any]) -> None:
         build["tail"] = read_tail(build)
 
 
+def _trim_build_footer(lines: Sequence[str]) -> list[str]:
+    """Strip the trailing ``cli.command_build`` exit line and relocation hint."""
+
+    trimmed = list(lines)
+    if (
+        len(trimmed) >= 4
+        and trimmed[-4].strip() == cli.RELOCATE_HINT_HEADER
+        and trimmed[-3].startswith("  mv ")
+        and trimmed[-2].startswith("  ln -s ")
+        and trimmed[-1].startswith(f"  {cli.PROG} build ")
+    ):
+        trimmed = trimmed[:-4]
+    if trimmed and _BUILD_EXIT_LINE.match(trimmed[-1]):
+        trimmed = trimmed[:-1]
+    return trimmed
+
+
 def read_tail(build: dict[str, Any]) -> list[str]:
     """The last lines the attempt wrote to its output and to its error output."""
 
-    script = "; ".join(
-        f"tail -c 4096 {hosts._q(log_path(build, suffix))} | tr '\\r' '\\n' | tr -cd '\\12\\40-\\176' | "
-        f"grep -v '^ *$' | tail -n {FAILURE_LINES}"
-        for suffix in ("out", "log")
-    )
+    parts = []
+    for tag, suffix in (("O", "out"), ("L", "log")):
+        path = hosts._q(log_path(build, suffix))
+        parts.append(
+            f"if [ -s {path} ]; then "
+            f"tail -c {TAIL_BYTES} {path} | tr '\\r' '\\n' | tr -cd '\\12\\40-\\176' | "
+            f"grep -v '^ *$' | tail -n {TAIL_READ_LINES} | sed 's/^/{tag}:/'; fi"
+        )
+    script = "; ".join(parts)
     try:
-        return [line[:200] for line in hosts.Host(build["destination"]).run(script).stdout.splitlines()]
+        raw = hosts.Host(build["destination"]).run(script).stdout.splitlines()
     except hosts.HostError:
         return []
+    out_lines = [line[2:202] for line in raw if line.startswith("O:")]
+    raw_log = [line[2:202] for line in raw if line.startswith("L:")]
+    log_lines = _trim_build_footer(raw_log)
+    if not log_lines and not out_lines:
+        log_lines = raw_log
+    return [*out_lines[-OUT_TAIL_LINES:], *log_lines[-FAILURE_LINES:]]
 
 
 def in_parallel(function: Callable[[dict[str, Any]], Any], builds: Sequence[dict[str, Any]]) -> None:

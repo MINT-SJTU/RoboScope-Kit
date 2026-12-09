@@ -540,3 +540,27 @@ def test_probe_reports_this_machine(lab, capsys, monkeypatch):
     report = json.loads(capsys.readouterr().out)
     assert report["kit_version"] == cli.kit_version() and report["gpus"] == []
     assert report["dir"] == os.path.join(os.getcwd(), "nowhere", "yet") and report["disk_free_bytes"] > 0
+
+
+def test_wait_for_shards_uses_short_initial_poll_delay(tmp_path, monkeypatch):
+    monkeypatch.setattr(hosts, "POLL_SECONDS", 30.0)
+    polls = iter([
+        {0: {"alive": True, "exit": None, "done": 0, "total": 10, "ok": True}},
+        {0: {"alive": True, "exit": None, "done": 2, "total": 10, "ok": True}},
+        {0: {"alive": True, "exit": None, "done": 5, "total": 10, "ok": True}},
+        {0: {"alive": True, "exit": None, "done": 8, "total": 10, "ok": True}},
+        {0: {"alive": False, "exit": 0, "done": 10, "total": 10, "ok": True}},
+    ])
+    monkeypatch.setattr(hosts, "poll", lambda shards: next(polls))
+    delays: list[float] = []
+    suite_state = {
+        "suite": "reach",
+        "shards": [{"index": 0, "host": "a", "destination": "a", "dir": "runs/x", "attempt": "shard-0",
+                    "state": "running"}],
+    }
+    hosts.wait_for_shards(
+        suite_state, tmp_path,
+        sleep=delays.append, monotonic=lambda: 100.0, full_state={"suites": [suite_state]},
+    )
+    assert delays == [5.0, 10.0, 20.0, 30.0]
+    assert suite_state["shards"][0]["state"] == "succeeded"

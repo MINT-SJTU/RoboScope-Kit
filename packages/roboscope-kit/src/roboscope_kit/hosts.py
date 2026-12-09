@@ -38,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 try:
@@ -69,6 +69,7 @@ INSTALL_TIMEOUT_S = 3600.0
 INSTALL_ROOT = ".local/share/roboscope-kit"
 RETRYABLE_STATES = frozenset({"failed", "lost", "unreachable"})
 HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # What `roboscope merge` reads from a shard directory; evaluation-config.json exists for MetaWorld only.
 MERGE_INPUTS = ("manifest.json", "result.json", "evaluation-config.json", "queue/completed")
 
@@ -416,8 +417,15 @@ def probe(entry: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
+def validate_env(pairs: Sequence[str]) -> list[str]:
+    for pair in pairs:
+        if ENV_NAME.match(pair) is None:
+            raise cli.UsageError(f"--env takes NAME=VALUE, not {pair!r}")
+    return list(pairs)
+
+
 def send_file(host: Host, source: Path, target: str) -> None:
-    script = f"mkdir -p {_q(str(Path(target).parent))} && cat > {_q(target)}"
+    script = f"mkdir -p {_q(str(PurePosixPath(target).parent))} && cat > {_q(target)}"
     with open(source, "rb") as handle:
         try:
             result = subprocess.run(
@@ -430,9 +438,12 @@ def send_file(host: Host, source: Path, target: str) -> None:
         raise cli.UsageError(f"{host.destination}: copying {source.name} failed: {detail}")
 
 
-def install_kit(destination: str, wheel: Path | None, index_url: str | None) -> list[str]:
+def install_kit(
+    destination: str, wheel: Path | None, index_url: str | None, env: Sequence[str] = (),
+) -> list[str]:
     """Install this machine's kit version on the host, apart from its other Pythons; return its command."""
 
+    env_pairs = validate_env(env)
     version = cli.kit_version()
     if version == "unknown":
         raise cli.UsageError(
@@ -447,19 +458,30 @@ def install_kit(destination: str, wheel: Path | None, index_url: str | None) -> 
                 f"--wheel must name a wheel file of this machine's roboscope-kit {version}: {wheel}"
             )
         remote = f"{INSTALL_ROOT}/{wheel.name}"
+        print(f"{cli.PROG} hosts: copying {wheel.name} to {destination}", file=sys.stderr, flush=True)
         send_file(host, wheel, remote)
         requirement = f"wheel:{remote}"
-    print(f"{cli.PROG} hosts: setting up roboscope-kit {version} on {destination}", file=sys.stderr)
-    script = _command_text(
-        ("sh", "-c", INSTALL_SCRIPT, "install", f"{INSTALL_ROOT}/{version}", requirement, index_url or "")
+    print(
+        f"{cli.PROG} hosts: setting up roboscope-kit {version} on {destination}",
+        file=sys.stderr, flush=True,
     )
-    result = host.run(script, INSTALL_TIMEOUT_S)
+    prefix = ("env", *env_pairs) if env_pairs else ()
+    script = _command_text((
+        *prefix, "sh", "-c", INSTALL_SCRIPT, "install",
+        f"{INSTALL_ROOT}/{version}", requirement, index_url or "",
+    ))
+    try:
+        result = host.run(script, INSTALL_TIMEOUT_S)
+    except HostError as exc:
+        detail = str(exc).removeprefix(f"{destination}: ")
+        raise cli.UsageError(f"{destination}: installing roboscope-kit {version} failed: {detail}") from exc
     if result.returncode != 0:
         lines = [line for line in result.stderr.strip().splitlines() if line.strip()]
         detail = "\n  ".join(lines[-6:]) or "no output"
         raise cli.UsageError(
             f"{destination}: installing roboscope-kit {version} failed:\n  {detail}\n"
-            "Give a reachable --index-url or a --wheel file, or install it there and give --roboscope"
+            "Pass a reachable --index-url, a --wheel file, or --env NAME=VALUE "
+            "(for example --env https_proxy=), or install it there and give --roboscope"
         )
     return [result.stdout.strip().splitlines()[-1]]
 
@@ -468,9 +490,10 @@ def add_host(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
     """The entry ``hosts add`` registers and what its ``roboscope hosts probe`` reports."""
 
     entry = host_entry(args.name, args.destination, args.roboscope or DEFAULT_ROBOSCOPE, args.dir)
+    env = validate_env(getattr(args, "env", ()))
     installs = args.roboscope is None and not args.no_install
-    if not installs and (args.wheel is not None or args.index_url is not None):
-        raise cli.UsageError("--wheel and --index-url do not go with --roboscope or --no-install")
+    if not installs and (args.wheel is not None or args.index_url is not None or env):
+        raise cli.UsageError("--wheel, --index-url and --env do not go with --roboscope or --no-install")
     ensure_key_login(entry["destination"], interactive=sys.stdin.isatty())
     if installs:
         report = None
@@ -479,7 +502,7 @@ def add_host(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
                 report = probe(entry)
         if report is not None and report.get("kit_version") == cli.kit_version():
             return entry, report
-        entry["roboscope"] = install_kit(entry["destination"], args.wheel, args.index_url)
+        entry["roboscope"] = install_kit(entry["destination"], args.wheel, args.index_url, env=env)
     try:
         report = probe(entry)
     except HostError as exc:
@@ -1124,6 +1147,7 @@ def wait_for_shards(
     last_line = None
     last_report = 0.0
     unreachable_since: dict[int, float] = {}
+    delay = min(5.0, POLL_SECONDS)
     while True:
         statuses = poll(suite_state["shards"])
         now = monotonic()
@@ -1155,7 +1179,8 @@ def wait_for_shards(
             last_line, last_report = line, now
         if all(shard["state"] != "running" for shard in suite_state["shards"]):
             return
-        sleep(POLL_SECONDS)
+        sleep(delay)
+        delay = min(delay * 2, POLL_SECONDS)
 
 
 def _refresh_unreachable(suite_state: dict[str, Any], output_dir: Path, full_state: dict[str, Any]) -> None:
