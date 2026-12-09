@@ -17,16 +17,16 @@ your own download or a token of an account that accepted its terms; the rest of 
 public.
 
 ```bash
-EVO_DEXBENCH_PARTNET_DIR=/data/partnet-mobility \
-  roboscope build evo_dexbench /sim/evo-dexbench
-# or: HF_TOKEN=... roboscope build evo_dexbench /sim/evo-dexbench
+ROBOSCOPE_EVO_DEXBENCH_PARTNET_DIR=/path/to/partnet-mobility roboscope build evo_dexbench
+# or: HF_TOKEN=... roboscope build evo_dexbench
 ```
 
-`EVO_DEXBENCH_ASSET_DIR` uses an existing, complete upstream asset root instead of downloading;
-`EVO_DEXBENCH_SOURCE_ARCHIVE` an already downloaded source tarball. The build checks the source
-checksum, installs the source editable with its revision marker, verifies the assets with upstream's
-`assets verify` and writes `/sim/evo-dexbench/benchmark-manifest.json`. The simulator venv does not
-install `roboscope-kit`; `roboscope check` and `roboscope eval` inject the running kit via `PYTHONPATH`.
+The runtime goes into `~/.roboscope/benchmarks/evo_dexbench`. `ROBOSCOPE_EVO_DEXBENCH_ASSETS_DIR` uses an
+existing, complete upstream asset root instead of downloading; `ROBOSCOPE_EVO_DEXBENCH_SOURCE_ARCHIVE` an
+already downloaded source tarball. The build checks the source checksum, installs the source editable
+with its revision marker, verifies the assets with upstream's `assets verify` and copies
+`benchmark-manifest.json`, whose runtime paths are relative to it. The simulator venv does not install
+`roboscope-kit`; `roboscope check` and `roboscope eval` inject the running kit via `PYTHONPATH`.
 
 Containers often default to 1,024 open files. A PartNet-heavy scene opens more meshes than that while
 loading, so Workers raise their soft limit to the hard limit; raise the hard limit if it is lower.
