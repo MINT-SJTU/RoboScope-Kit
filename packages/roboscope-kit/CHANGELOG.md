@@ -10,6 +10,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Fixed
 
+- The Policy socket keeps 0-d NumPy arrays 0-d in both JSON and MessagePack frames, including the RoboTwin launcher's own encoder; they used to arrive with shape `(1,)`.
 - `roboscope merge` accepts shard manifests reordered longest-first by autotune or the run cache while validating the exact shard partition and restoring canonical workload order.
 - RoboInF shards write partial results and merge cleanly instead of failing with `Incomplete RoboInF workload`.
 - robomimic marks per-shard and incomplete results as `formal: false`, reserving `formal: true` (and `initial_states_verified: true`) for complete full-suite and merged results.
