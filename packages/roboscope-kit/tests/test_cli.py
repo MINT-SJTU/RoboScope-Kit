@@ -886,7 +886,7 @@ def test_eval_passes_the_signal_exit_code_through(home, monkeypatch, capsys):
     code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
                      "--runtime", str(home / "sim"), "--output-dir", "out"])
     assert code == 143
-    assert "cannot be resumed" in capsys.readouterr().err
+    assert "Run the command again with a new --output-dir" in capsys.readouterr().err
 
 
 def test_eval_runs_through_the_runtime_with_a_generated_policy_config(home, monkeypatch):
@@ -1670,3 +1670,84 @@ def test_build_scripts_check_their_own_benchmark():
 def test_options_are_not_abbreviated(home, capsys, argv):
     assert cli.main(argv) == cli.EXIT_USAGE
     assert "error: " in capsys.readouterr().err
+
+
+def _run_state(directory: Path, *, complete: bool) -> None:
+    directory.mkdir(parents=True)
+    (directory / "manifest.json").write_text(json.dumps({"request": {"suite": directory.name}}))
+    if complete:
+        (directory / "result.json").write_text(json.dumps({
+            "result": {"state": "complete", "episodes": 10, "successes": 9, "success_rate": 0.9},
+        }))
+
+
+def test_resume_skips_complete_suites_and_continues_the_interrupted_one(home, monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr(runtime_cli, "check_resume_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: ran.append(argv) or 0)
+    argv = _eval_suites(home, "--resume")
+    _run_state(Path.cwd() / "out" / "libero_spatial", complete=True)
+    _run_state(Path.cwd() / "out" / "libero_goal", complete=False)
+    assert cli.main(argv) == cli.EXIT_OK
+    (only,) = ran
+    assert _flag(only, "--suite") == "libero_goal" and "--resume" in only
+    out = capsys.readouterr().out
+    assert "libero_spatial: already complete, not evaluated again" in out
+    assert "2 of 2 suites finished" in out.splitlines()[-1]
+
+
+def test_resume_starts_the_suites_an_interrupted_command_had_not_reached(home, monkeypatch):
+    ran = []
+    monkeypatch.setattr(runtime_cli, "check_resume_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "check_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: ran.append(argv) or 0)
+    argv = _eval_suites(home, "--resume")
+    _run_state(Path.cwd() / "out" / "libero_spatial", complete=False)
+    assert cli.main(argv) == cli.EXIT_OK
+    assert [("--resume" in item, _flag(item, "--suite")) for item in ran] == [
+        (True, "libero_spatial"), (False, "libero_goal"),
+    ]
+
+
+@pytest.mark.parametrize("states, expected", [
+    ({"libero_spatial": True, "libero_goal": True}, "every suite in"),
+    ({}, "holds no run to resume"),
+])
+def test_resume_refuses_a_command_with_nothing_to_continue(home, monkeypatch, capsys, states, expected):
+    monkeypatch.setattr(runtime_cli, "check_resume_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "check_request", lambda argv: None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: pytest.fail("a suite ran"))
+    argv = _eval_suites(home, "--resume")
+    (Path.cwd() / "out").mkdir()
+    for suite, complete in states.items():
+        _run_state(Path.cwd() / "out" / suite, complete=complete)
+    assert cli.main(argv) == cli.EXIT_FAILED
+    assert expected in capsys.readouterr().err
+
+
+def test_resume_refuses_every_suite_before_any_runs_when_one_differs(home, monkeypatch, capsys):
+    monkeypatch.setattr(runtime_cli, "check_resume_request",
+                        lambda argv: "--resume: this command differs from the run in /x in episodes"
+                        if _flag(argv, "--suite") == "libero_goal" else None)
+    monkeypatch.setattr(runtime_cli, "main", lambda argv: pytest.fail("a suite ran"))
+    argv = _eval_suites(home, "--resume")
+    _run_state(Path.cwd() / "out" / "libero_spatial", complete=True)
+    _run_state(Path.cwd() / "out" / "libero_goal", complete=False)
+    assert cli.main(argv) == cli.EXIT_FAILED
+    expected = "libero_goal: --resume: this command differs from the run in /x in episodes"
+    assert expected in capsys.readouterr().err
+
+
+def test_resume_needs_the_output_directory(home, capsys):
+    _runtime(home / "sim")
+    code = cli.main(["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
+                     "--runtime", str(home / "sim"), "--resume"])
+    assert code == cli.EXIT_USAGE
+    assert "--resume needs --output-dir" in capsys.readouterr().err
+
+
+def test_one_suite_always_passes_resume_to_the_runtime(home):
+    runtime = _runtime(home / "sim")
+    args = _parse("eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/c",
+                  "--runtime", str(runtime), "--output-dir", "out", "--resume")
+    assert "--resume" in cli.plan_eval(args).argv

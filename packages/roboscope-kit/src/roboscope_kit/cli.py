@@ -47,6 +47,7 @@ from roboscope_kit.licenses import (
 )
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
+from roboscope_kit.runtime.benchmark.resume import has_run_state, is_complete
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
 
 PROG = "roboscope"
@@ -582,6 +583,9 @@ class EvalPlan:
 
     output_dir: Path
     runs: dict[str, Invocation]
+    # With --resume: the suites whose runs are already complete, which this command skips.
+    complete: tuple[str, ...] = ()
+    resume: bool = False
 
 
 def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPlan:
@@ -597,6 +601,8 @@ def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPla
         if not shipped:
             raise UsageError("give the checkpoint with --checkpoint PATH")
         args = argparse.Namespace(**{**vars(args), "checkpoint": manifest.parent / str(shipped)})
+    if getattr(args, "resume", False) and args.output_dir is None:
+        raise UsageError("--resume needs --output-dir, the directory of the run to continue")
     suites = args.suites or default_suites(benchmark, manifest)
     label = suites[0] if len(suites) == 1 else ""
     if args.quick_test:
@@ -606,12 +612,18 @@ def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPla
         else default_output_dir(benchmark, label, now or datetime.now(), Path.cwd() / RUNS_DIR_NAME)
     )
     runs = {}
+    complete = []
     for suite in suites:
         output_dir = root if len(suites) == 1 else root / suite
-        runs[suite] = Invocation(
-            eval_runtime_argv(args, benchmark, suite, manifest, output_dir, policy), output_dir, manifest
-        )
-    return EvalPlan(root, runs)
+        argv = eval_runtime_argv(args, benchmark, suite, manifest, output_dir, policy)
+        if getattr(args, "resume", False):
+            # A suite with a run continues it; one that had not started yet starts.
+            if len(suites) == 1 or has_run_state(output_dir):
+                argv.append("--resume")
+            if len(suites) > 1 and has_run_state(output_dir) and is_complete(output_dir):
+                complete.append(suite)
+        runs[suite] = Invocation(argv, output_dir, manifest)
+    return EvalPlan(root, runs, tuple(complete), bool(getattr(args, "resume", False)))
 
 
 def plan_eval(args: argparse.Namespace, now: datetime | None = None) -> Invocation:
@@ -694,10 +706,16 @@ def format_eval_summary(summary: dict) -> str:
     lines = [line.strip() for line in str(summary.get("error") or "").splitlines() if line.strip()]
     # ``package.module.SomeError: text`` reads better as ``SomeError: text``.
     cause = f" ({re.sub(r'^(?:[A-Za-z_][A-Za-z0-9_]*[.])+', '', lines[-1])})" if lines else ""
+    if has_run_state(Path(summary["output_dir"])):
+        hint = (
+            f"to continue the run, give the same command with --resume --output-dir {summary['output_dir']}; "
+            "to start over, run it with a new --output-dir (the default creates one)"
+        )
+    else:
+        hint = "run the command again with a new --output-dir (the default creates one)"
     return (
         f"{PROG} eval {target}: failed with exit code {summary['exit_code']}{cause}; the traceback is in "
-        f"{summary['output_dir']}/errors.jsonl. A run cannot be resumed: run the command again with a new "
-        "--output-dir (the default creates one) to start over"
+        f"{summary['output_dir']}/errors.jsonl. {hint[0].upper()}{hint[1:]}"
     )
 
 
@@ -851,6 +869,11 @@ def dry_run_report(args: argparse.Namespace, plan: EvalPlan) -> dict[str, Any]:
 
 def command_eval(args: argparse.Namespace) -> int:
     if args.hosts is not None:
+        if getattr(args, "resume", False):
+            raise UsageError(
+                "--resume cannot be combined with --hosts; rerun the same --hosts command with the same "
+                "--output-dir to follow or retry shards"
+            )
         from roboscope_kit import hosts
 
         return hosts.run(args)
@@ -892,13 +915,25 @@ def check_suites(plan: EvalPlan) -> list[str]:
     from roboscope_kit.runtime.benchmark import cli as runtime_cli
 
     refused: dict[str, list[str]] = {}
+    resuming = [suite for suite, invocation in plan.runs.items() if "--resume" in invocation.argv]
     for suite, invocation in plan.runs.items():
-        problem = runtime_cli.check_request(invocation.argv)
+        if suite in resuming:
+            problem = runtime_cli.check_resume_request(invocation.argv)
+        else:
+            problem = runtime_cli.check_request(invocation.argv)
         if problem is not None:
             refused.setdefault(problem, []).append(suite)
     problems = [f"{', '.join(suites)}: {problem}" for problem, suites in refused.items()]
-    if plan.output_dir.exists() and (not plan.output_dir.is_dir() or any(plan.output_dir.iterdir())):
-        problems.append(f"--output-dir {plan.output_dir} must be new or empty for several suites")
+    if plan.resume:
+        if not resuming:
+            problems.append(f"--resume: {plan.output_dir} holds no run to resume")
+        elif len(plan.complete) == len(plan.runs):
+            problems.append(f"--resume: every suite in {plan.output_dir} is already complete")
+    elif plan.output_dir.exists() and (not plan.output_dir.is_dir() or any(plan.output_dir.iterdir())):
+        problems.append(
+            f"--output-dir {plan.output_dir} must be new or empty for several suites, or hold their "
+            "interrupted run to continue with --resume"
+        )
     return problems
 
 
@@ -926,6 +961,17 @@ def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
         with runtime_cli.exit_on_termination():
             for suite, invocation in plan.runs.items():
                 begun.append(suite)
+                if suite in plan.complete:
+                    summary = eval_summary(args.benchmark, suite, invocation.output_dir, EXIT_OK, 0.0)
+                    summary["skipped"] = "complete"
+                    if not args.json:
+                        print(
+                            f"{PROG} eval {args.benchmark}/{suite}: already complete, not evaluated again; "
+                            f"results in {invocation.output_dir}",
+                            flush=True,
+                        )
+                    summaries.append(summary)
+                    continue
                 summary = run_suite(args, suite, invocation)
                 summaries.append(summary)
                 if summary["exit_code"] > 128:
@@ -1357,6 +1403,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-dir", type=Path, metavar="DIR",
         help="new or empty run directory (default: ./roboscope-runs/<benchmark>-<suite>-<time>); "
         "with several suites, each has its own directory <suite> in it",
+    )
+    evaluate.add_argument(
+        "--resume", action="store_true",
+        help="continue the interrupted run in --output-dir with the run's own command: keep its completed "
+        "episodes and evaluate the rest; with several suites, skip those already complete",
     )
     evaluate.add_argument(
         "--tasks", metavar="TASK[,TASK...]",

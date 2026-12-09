@@ -74,6 +74,9 @@ class RoboCasa365RuntimeConfig:
 
 
 class RoboCasa365BenchmarkAdapter:
+    # A Worker continues an interrupted task after its published groups (``--resume``).
+    resumes_within_item = True
+
     def __init__(self, config: RoboCasa365RuntimeConfig) -> None:
         self.config = config
 

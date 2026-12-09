@@ -275,14 +275,67 @@ def run_group(
     }
 
 
+# What a replayed reset must reproduce: the simulator state and the sampled scenario.
+REPLAY_FINGERPRINTS = ("initial_state_sha256", "scenario_metadata_sha256")
+
+
+def kept_groups(
+    queue: WorkQueue, item: WorkItem, task: Task, count: int, episodes: int,
+) -> list[EvaluationRecord]:
+    """The episodes of the groups an interrupted run published for ``item`` (``--resume``), or none.
+
+    They are kept only as whole groups in stream order; anything else is discarded and the task starts
+    over.
+    """
+
+    kept = queue.kept_partial(item)
+    if kept is None:
+        return []
+    records = list(kept.records)
+    expected = [episode_id(task.name, index) for index in range(len(records))]
+    identifiers = [record.record_id for record in records]
+    if len(records) % count or len(records) >= episodes or identifiers != expected:
+        print(
+            f"RoboCasa365: discarding an unusable partial result of {task.name}", file=sys.stderr, flush=True,
+        )
+        queue.discard_partial(item)
+        return []
+    return records
+
+
+def replay_group(
+    task: Task, slots: LocalSlots | ThreadedSlots, count: int, stream_episode: int,
+    records: list[EvaluationRecord],
+) -> bool:
+    """Reset the slots as group ``stream_episode`` did, without the Policy; whether every reset matches.
+
+    The constructor seeds each slot once and every reset continues its stream, so replaying the earlier
+    resets brings each slot to the state an uninterrupted run starts the next group from. The check compares
+    the simulator state and scenario of every reset; the rendered first observation is not compared, since
+    GPU rendering of one state can differ in a few pixels from run to run.
+    """
+
+    identifiers = [episode_id(task.name, stream_episode * count + slot) for slot in range(count)]
+    with environment_range("environment.reset"):
+        states = slots.reset(identifiers)
+    published = records[stream_episode * count:(stream_episode + 1) * count]
+    return all(
+        record.metadata.get(key) == state.initial[key]
+        for state, record in zip(states, published, strict=True)
+        for key in REPLAY_FINGERPRINTS
+    )
+
+
 def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     task = TASKS_BY_NAME[str(item.payload["task"])]
     episodes = int(item.payload["episodes"])
     count = int(item.payload["native_envs"])
     if count != NATIVE_ENVS or not 1 <= episodes <= EPISODES_PER_TASK or episodes % count:
         raise ValueError("invalid RoboCasa365 task workload")
+    queue = WorkQueue(args.queue_dir)
     slots = None
-    records = []
+    records = kept_groups(queue, item, task, count, episodes)
+    resumed_episodes = len(records)
     timings = {
         "reset_s": 0.0, "inference_wait_s": 0.0, "environment_step_s": 0.0, "video_write_s": 0.0,
     }
@@ -301,13 +354,22 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             slot_factory = partial(NativeSlot, image_size=args.image_size)
             slots = (ThreadedSlots if threaded else LocalSlots)(task, count, slot_factory)
         timings["environment_create_s"] = time.perf_counter() - started
+        replay_started = time.perf_counter()
+        for group in range(resumed_episodes // count):
+            if not replay_group(task, slots, count, group, records):
+                raise RuntimeError(
+                    f"RoboCasa365 {task.name}: replaying the resets of the kept episodes did not reproduce "
+                    f"group {group}; the task cannot continue where the interrupted run stopped"
+                )
+        if resumed_episodes:
+            timings["resume_replay_s"] = time.perf_counter() - replay_started
         with PolicyClient(args.policy_socket, timeout_s=300) as client:
-            for group in range(episodes // count):
+            for group in range(resumed_episodes // count, episodes // count):
                 group_records, group_timing = run_group(args, task, slots, count, group, client)
                 records.extend(group_records)
                 for key, value in group_timing.items():
                     timings[key] += value
-                WorkQueue(args.queue_dir).publish_partial(item, WorkResult(
+                queue.publish_partial(item, WorkResult(
                     item.item_id, item.group_id, args.worker_id, tuple(records),
                     {"task": task.name, "slot_execution": slot_execution, "timings": dict(timings)},
                 ))
@@ -324,7 +386,10 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     timings["task_elapsed_s"] = time.perf_counter() - started
     return WorkResult(
         item.item_id, item.group_id, args.worker_id, tuple(records),
-        {"task": task.name, "native_envs": count, "slot_execution": slot_execution, "timings": timings},
+        {
+            "task": task.name, "native_envs": count, "slot_execution": slot_execution, "timings": timings,
+            **({"resumed_episodes": resumed_episodes} if resumed_episodes else {}),
+        },
     )
 
 

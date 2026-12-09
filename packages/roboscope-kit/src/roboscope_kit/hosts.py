@@ -89,7 +89,7 @@ FORWARDED_FLAGS: tuple[tuple[str, str], ...] = (("--cuda-mps", "cuda_mps"), ("--
 # eval options this command sets per host or keeps for itself.
 CONTROLLER_OPTIONS = frozenset({
     "benchmark", "suites", "output_dir", "json", "hosts", "detach", "dry_run",
-    "shard_index", "shard_count", "shard_episodes", "quick_test",
+    "shard_index", "shard_count", "shard_episodes", "quick_test", "resume",
 })
 
 # Names the attempt in its processes' environment: a PID reused after the host restarted is not the attempt.

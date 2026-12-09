@@ -31,6 +31,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
+from .processes import unwatch_process, watch_process
+
 # The kernel truncates process names to 15 bytes, which covers both
 # nvidia-cuda-mps-control and nvidia-cuda-mps-server.
 MPS_PROCESS_COMM = "nvidia-cuda-mps"
@@ -92,6 +94,7 @@ class CudaMpsSession:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        watch_process(self._controller.pid)
         try:
             self._wait_ready()
         except BaseException:
@@ -110,6 +113,8 @@ class CudaMpsSession:
                 except (CudaMpsError, subprocess.TimeoutExpired):
                     _stop_group(controller)
         finally:
+            if controller is not None:
+                unwatch_process(controller.pid)
             self._controller = None
             if self._controller_log is not None:
                 self._controller_log.close()

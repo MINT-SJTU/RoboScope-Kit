@@ -11,10 +11,13 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -53,7 +56,129 @@ FAILURE_DETAIL_MAX_CHARS = 32 * 1024
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
+# Runs in its own session, holding the run lock: it reads "+PID" and "-PID" lines from the controller, and
+# when the controller exits for any reason (also SIGKILL) it kills the process groups still registered, then
+# exits, which releases the lock. A group counts only while its leader is the process registered.
+_REAPER_SOURCE = r"""
+import os, signal, sys, time
+for number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+    signal.signal(number, signal.SIG_IGN)
+def start_time(pid):
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    return data[data.rindex(b")") + 2:].split()[19]
+groups = {}
+for line in sys.stdin:
+    operation, pid = line[0], int(line[1:])
+    if operation == "+":
+        groups[pid] = start_time(pid)
+    else:
+        groups.pop(pid, None)
+live = [pid for pid, started in groups.items() if started is not None and start_time(pid) == started]
+for pid in live:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+deadline = time.monotonic() + 60
+for pid in live:
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+"""
+
+
+class ChildReaper:
+    """Stop a run's Workers and Policy replicas when its controller dies, even by SIGKILL.
+
+    They run in their own sessions so a terminal's signal reaches only the controller, which then stops
+    them; a controller that is killed cannot. The reaper inherits the run lock, so the run directory stays
+    locked until every group it watches is gone and ``--resume`` never runs beside a previous run's processes.
+    """
+
+    def __init__(self, lock_descriptor: int | None = None) -> None:
+        self._lock = threading.Lock()
+        self.process = subprocess.Popen(
+            [sys.executable, "-I", "-c", _REAPER_SOURCE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
+            pass_fds=() if lock_descriptor is None else (lock_descriptor,),
+        )
+
+    def _send(self, line: str) -> None:
+        with self._lock:
+            if self.process.stdin is None or self.process.stdin.closed:
+                return
+            try:
+                self.process.stdin.write(line + "\n")
+                self.process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+
+    def register(self, pid: int) -> None:
+        self._send(f"+{pid}")
+
+    def unregister(self, pid: int) -> None:
+        self._send(f"-{pid}")
+
+    def close(self) -> None:
+        with self._lock:
+            if self.process.stdin is not None and not self.process.stdin.closed:
+                with suppress(OSError):
+                    self.process.stdin.close()
+        try:
+            self.process.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+_reaper: ChildReaper | None = None
+
+
+@contextmanager
+def reap_children_on_exit(lock_descriptor: int | None = None) -> Iterator[ChildReaper]:
+    """Watch every process :func:`start_process` starts in this block, see :class:`ChildReaper`."""
+
+    global _reaper
+    if _reaper is not None:
+        raise RuntimeError("a child reaper is already active")
+    reaper = ChildReaper(lock_descriptor)
+    _reaper = reaper
+    try:
+        yield reaper
+    finally:
+        _reaper = None
+        reaper.close()
+
+
+def watch_process(pid: int) -> None:
+    if _reaper is not None:
+        _reaper.register(pid)
+
+
+def unwatch_process(pid: int) -> None:
+    if _reaper is not None:
+        _reaper.unregister(pid)
+
+
 def stop_process(process: subprocess.Popen) -> None:
+    try:
+        _stop_process(process)
+    finally:
+        unwatch_process(process.pid)
+
+
+def _stop_process(process: subprocess.Popen) -> None:
     if process.poll() is not None:
         return
     process_group = process.pid
@@ -176,6 +301,7 @@ def start_process(
     except OSError:
         log_file.close()
         raise
+    watch_process(process.pid)
     managed = ManagedProcess(process, log_file, log_path, spec)
     try:
         if wait_until_ready and spec.ready_port is not None:

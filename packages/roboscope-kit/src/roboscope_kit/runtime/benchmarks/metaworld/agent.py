@@ -96,6 +96,7 @@ class MetaworldAgent:
         slug: str,
         instruction: str,
         cameras: tuple[dict[str, Any], ...],
+        episode_index: int = 0,
     ) -> None:
         self.client = client
         self.env = env
@@ -107,7 +108,7 @@ class MetaworldAgent:
         self.actions = np.empty((0, 4), dtype=np.float32)
         self.episode_id = ""
         self.step_count = 0
-        self.episode_index = 0
+        self.episode_index = episode_index
 
     def reset(self, env_mask: np.ndarray) -> None:
         if env_mask.shape != (1,):
