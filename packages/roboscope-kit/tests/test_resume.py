@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+import roboscope_kit
 from roboscope_kit import cli
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark import cli as runtime_cli
@@ -30,7 +31,8 @@ from roboscope_kit.runtime.benchmark.resume import (
 )
 from roboscope_kit.runtime.benchmark.schema import EvaluationRecord, WorkItem, WorkResult
 
-SRC = Path(__file__).resolve().parents[1] / "src"
+# Use the active installation (the wheel in CI, or src/ locally) so subprocesses and in-process CLI match.
+PACKAGE_ROOT = Path(roboscope_kit.__file__).resolve().parents[1]
 
 
 def _hold_lock(directory: Path) -> int:
@@ -188,7 +190,7 @@ def test_the_reaper_stops_the_processes_of_a_killed_controller_and_then_frees_th
             os.kill(os.getpid(), signal.SIGKILL)
     """)
     process = subprocess.run([sys.executable, "-c", controller], capture_output=True, text=True,
-                             env={**os.environ, "PYTHONPATH": str(SRC)}, timeout=60)
+                             env={**os.environ, "PYTHONPATH": str(PACKAGE_ROOT)}, timeout=60)
     assert process.returncode == -signal.SIGKILL
     child = int(process.stdout.split()[0])
     deadline = time.monotonic() + 30
@@ -241,7 +243,10 @@ POLICY = textwrap.dedent("""
 def toy(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])))
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(filter(None, [str(PACKAGE_ROOT), os.environ.get("PYTHONPATH")])),
+    )
     monkeypatch.chdir(tmp_path)
     (tmp_path / "policy.py").write_text(POLICY)
     (tmp_path / "delay").write_text("0")
