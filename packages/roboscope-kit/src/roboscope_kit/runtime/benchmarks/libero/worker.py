@@ -19,6 +19,7 @@ from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, AsyncVideoWriter,
 
 from ..mujoco_egl import select_mujoco_egl_device
 from .camera import ChunkCameraGate
+from .trace import LiberoEpisodeTracer
 
 LIBERO_DUMMY_ACTION = np.asarray([0.0] * 6 + [-1.0], dtype=np.float32)
 LIBERO_DELTA_ACTION = "libero.delta-eef-v1"
@@ -50,15 +51,18 @@ class PolicyActionQueue:
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.inference_wait_s = 0.0
+        self.last_inferred = False
 
     def reset(self, context: EpisodeContext) -> None:
         self.episode_id = context.episode_id
         self.actions = np.empty((0, 7), dtype=np.float32)
+        self.last_inferred = False
         with PolicyClient(self.socket_path) as client:
             client.reset(context)
             self.encoding = getattr(client, "encoding", None)
 
     def step(self, observation: dict, task_description: str, step: int) -> np.ndarray:
+        self.last_inferred = not self.actions.size
         if not self.actions.size:
             request = build_observation(self.episode_id, step, observation, task_description)
             started = time.perf_counter()
@@ -77,6 +81,7 @@ class PolicyActionQueue:
         episode_id = self.episode_id
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
+        self.last_inferred = False
         with PolicyClient(self.socket_path) as client:
             client.end_episode(episode_id)
             self.encoding = getattr(client, "encoding", None)
@@ -115,6 +120,17 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--video-dir", type=Path, help="flat directory the episode videos go to")
     parser.add_argument("--max-videos", type=int, help="most videos the run keeps across its Workers")
+    parser.add_argument(
+        "--trace-dir",
+        type=Path,
+        help="write one privileged-state trace per episode attempt for failure attribution",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="run every episode this many times in a row; attempts after the first measure outcome stability",
+    )
     parser.add_argument("--poll-interval", type=float, default=0.05)
     parser.add_argument(
         "--chunk-camera-rendering",
@@ -146,6 +162,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--video-mode needs --video-dir")
     if args.max_videos is not None and args.max_videos < 1:
         parser.error("--max-videos must be positive")
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
     return args
 
 
@@ -276,6 +294,7 @@ def run_episode(
     absolute_actions: bool = False,
     chunk_camera_rendering: bool = False,
     camera_counters: dict[str, int] | None = None,
+    tracer: LiberoEpisodeTracer | None = None,
 ) -> tuple[bool, int, float, list[np.ndarray]]:
     episode_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
     policy.reset(
@@ -288,6 +307,8 @@ def run_episode(
     try:
         runtime.env.reset()
         observation = runtime.env.set_init_state(runtime.initial_states[episode_index])
+        if tracer is not None:
+            tracer.start(observation)
         # Frames are kept by reference, as rendered; only a video that is kept is flipped and encoded.
         recorder = FrameRecorder()
         frames = recorder.frames
@@ -300,7 +321,7 @@ def run_episode(
             set_delta_control(runtime.env, True)
 
         # Videos keep the camera gate: with it, a video holds the frames rendered for policy requests.
-        gate_enabled = chunk_camera_rendering
+        gate_enabled = chunk_camera_rendering and tracer is None
         cameras = ChunkCameraGate()
         recorded_renders = -1
         try:
@@ -310,10 +331,14 @@ def run_episode(
                         cameras.required = settle_idx == settle_steps - 1
                     observation, _reward, task_done, _info = runtime.env.step(LIBERO_DUMMY_ACTION)
                     if task_done or runtime.env.env.done:
+                        if tracer is not None:
+                            tracer.start(observation)
                         return bool(task_done), 0, time.perf_counter() - started, frames
                 if absolute_actions:
                     set_delta_control(runtime.env, False)
 
+                if tracer is not None:
+                    tracer.start(observation)
                 for action_step in range(max_steps):
                     if save_frames and (not gate_enabled or cameras.renders != recorded_renders):
                         recorder.append(observation["agentview_image"])
@@ -324,6 +349,13 @@ def run_episode(
                     if gate_enabled:
                         cameras.required = policy.actions.size == 0
                     observation, _reward, task_done, _info = runtime.env.step(action)
+                    if tracer is not None:
+                        tracer.record(
+                            action_step,
+                            action,
+                            observation,
+                            getattr(policy, "last_inferred", False),
+                        )
                     if task_done or runtime.env.env.done:
                         return bool(task_done), action_step + 1, time.perf_counter() - started, frames
         finally:
@@ -349,34 +381,62 @@ def run_chunk(
     camera_counters = {"camera_renders": 0, "camera_renders_skipped": 0}
     start_episode = int(item.payload["start_episode"])
     num_trials = int(item.payload["num_trials"])
+    trace_dir = getattr(args, "trace_dir", None)
+    repeats = int(getattr(args, "repeats", 1))
+    tracer = LiberoEpisodeTracer(runtime.env) if trace_dir is not None else None
     for episode_index in range(start_episode, start_episode + num_trials):
-        success, steps, elapsed_s, frames = run_episode(
-            runtime,
-            policy,
-            episode_index,
-            max_steps=args.max_steps,
-            settle_steps=args.settle_steps,
-            save_frames=videos is not None and videos.records,
-            absolute_actions=args.action_representation == LIBERO_ABSOLUTE_ACTION,
-            chunk_camera_rendering=args.chunk_camera_rendering,
-            camera_counters=camera_counters,
-        )
-        record_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
-        metadata: dict[str, object] = {"task_id": runtime.task_id, "episode_index": episode_index}
-        if videos is not None:
-            video = videos.submit(record_id, runtime.task_description, success, frames)
-            if video is not None:
-                metadata["video"] = video
-        del frames  # An episode whose video is not kept drops its frames here, unencoded.
-        records.append(
-            EvaluationRecord(
-                record_id=record_id,
-                success=success,
-                steps=steps,
-                elapsed_s=elapsed_s,
-                metadata=metadata,
+        for attempt in range(repeats):
+            success, steps, elapsed_s, frames = run_episode(
+                runtime,
+                policy,
+                episode_index,
+                max_steps=args.max_steps,
+                settle_steps=args.settle_steps,
+                save_frames=videos is not None and videos.records,
+                absolute_actions=args.action_representation == LIBERO_ABSOLUTE_ACTION,
+                chunk_camera_rendering=args.chunk_camera_rendering,
+                camera_counters=camera_counters,
+                tracer=tracer,
             )
-        )
+            record_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
+            if repeats > 1:
+                record_id += f"-attempt-{attempt:02d}"
+            if tracer is not None:
+                assert trace_dir is not None
+                tracer.write(
+                    trace_dir / f"{record_id}.json.gz",
+                    {
+                        "suite": args.suite,
+                        "task_id": runtime.task_id,
+                        "task_description": runtime.task_description,
+                        "episode_index": episode_index,
+                        "attempt": attempt,
+                        "worker_id": args.worker_id,
+                        "success": success,
+                        "steps_taken": steps,
+                        "max_steps": args.max_steps,
+                    },
+                )
+            record_metadata: dict[str, object] = {
+                "task_id": runtime.task_id,
+                "episode_index": episode_index,
+            }
+            if repeats > 1:
+                record_metadata["attempt"] = attempt
+            if videos is not None:
+                video = videos.submit(record_id, runtime.task_description, success, frames)
+                if video is not None:
+                    record_metadata["video"] = video
+            del frames  # An episode whose video is not kept drops its frames here, unencoded.
+            records.append(
+                EvaluationRecord(
+                    record_id=record_id,
+                    success=success,
+                    steps=steps,
+                    elapsed_s=elapsed_s,
+                    metadata=record_metadata,
+                )
+            )
     return WorkResult(
         item_id=item.item_id,
         group_id=item.group_id,
@@ -389,7 +449,7 @@ def run_chunk(
             "elapsed_s": time.perf_counter() - started,
             "inference_wait_s": policy.inference_wait_s - inference_wait_before,
             "policy_encoding": policy.encoding,
-            "chunk_camera_rendering": args.chunk_camera_rendering,
+            "chunk_camera_rendering": args.chunk_camera_rendering and trace_dir is None,
             **camera_counters,
         },
     )

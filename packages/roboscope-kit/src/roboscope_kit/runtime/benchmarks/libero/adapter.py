@@ -95,6 +95,8 @@ class LiberoRuntimeConfig:
     render_backend: str = "egl"
     video_mode: str = "none"
     max_videos: int | None = None
+    trace: bool = False
+    repeats: int = 1
     cpu_threads: int = 1
 
     def __post_init__(self) -> None:
@@ -104,6 +106,10 @@ class LiberoRuntimeConfig:
             raise ValueError("LIBERO chunk size must be positive and settle steps cannot be negative")
         if self.cpu_threads < 1:
             raise ValueError("LIBERO cpu_threads must be positive")
+        if type(self.trace) is not bool:
+            raise ValueError("LIBERO trace must be a boolean")
+        if type(self.repeats) is not int or self.repeats < 1:
+            raise ValueError("LIBERO repeats must be a positive integer")
         if self.render_backend not in {"egl", "osmesa"}:
             raise ValueError(f"unsupported LIBERO render backend: {self.render_backend}")
         validate_video_options(self.video_mode, self.max_videos)
@@ -176,7 +182,7 @@ class LiberoBenchmarkAdapter:
                             "start_episode": start_episode,
                             "num_trials": count,
                         },
-                        expected_results=count,
+                        expected_results=count * self.config.repeats,
                     )
                 )
                 ordinal += 1
@@ -214,6 +220,10 @@ class LiberoBenchmarkAdapter:
             )
             if self.config.max_videos is not None:
                 command += ("--max-videos", str(self.config.max_videos))
+        if self.config.trace:
+            command += ("--trace-dir", str(context.output_dir / "trace"))
+        if self.config.repeats > 1:
+            command += ("--repeats", str(self.config.repeats))
         image_sizes = context.execution_contract.image_sizes
         for feature, flag in (("images.primary", "--primary-size"), ("images.wrist", "--wrist-size")):
             if feature in image_sizes:
@@ -274,7 +284,7 @@ class LiberoBenchmarkAdapter:
         }
 
     def metadata(self) -> dict[str, Any]:
-        return {
+        info: dict[str, Any] = {
             "adapter": type(self).__name__,
             "benchmark": "libero",
             "suite": self.config.suite,
@@ -285,6 +295,11 @@ class LiberoBenchmarkAdapter:
             "seed": self.config.seed,
             "render_backend": self.config.render_backend,
         }
+        if self.config.trace:
+            info["trace"] = True
+        if self.config.repeats > 1:
+            info["repeats"] = self.config.repeats
+        return info
 
 
 __all__ = [

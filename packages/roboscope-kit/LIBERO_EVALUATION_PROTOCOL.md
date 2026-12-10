@@ -286,7 +286,53 @@ Every file is written under `--output-dir`:
 | `autotune/policy-pool/` | Policy replica logs of an autotuned run; the same replicas serve the probes and the scored pass |
 | `autotune/candidate-k<K>-g<G>/` | Each probe's own manifest, result, events, worker logs, and queue |
 | `videos/` | One MP4 per episode that `--videos` keeps, `<record_id>--<task_slug>--<success\|failure>.mp4`; the episode's record in `queue/completed/` names it under `metadata.video` |
+| `trace/` | One gzipped JSON trace per episode attempt, `task-<TTTT>-episode-<EEEE>[-attempt-<AA>].json.gz`, when the manifest sets `trace: true`; never written by a quick test or autotune probe; see [7.1](#71-failure-attribution) |
 | `self-test.json` | The runtime paths `roboscope check` checked |
+
+### 7.1 Failure attribution
+
+Two experimental manifest defaults turn a LIBERO run into a diagnostic run. Neither changes what the Policy
+receives, and both are disabled during `--quick-test` and autotune probes.
+
+| Default | Effect |
+| --- | --- |
+| `trace: true` | After every policy step the Worker records the action, the end-effector pose, the truth value of every BDDL goal predicate, the objects the gripper touches and grasps, the positions of the movable objects and goal destinations, and digests of the full Policy observation and action (preserving float32/float64 dtype). The tracer only reads simulator state and disables chunk camera gating so every step hashes a rendered frame. |
+| `repeats: N` | The Worker runs every episode N times in a row from the same saved state, passing the same `episode_id` to the Policy on each attempt so per-episode Policy seeding stays identical. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt; because `env.reset()` advances LIBERO's global NumPy RNG on each repeat, subsequent episodes see a different RNG history than an official run, so `repeats` above 1 is strictly diagnostic and not an official score. |
+
+`python -m roboscope_kit.runtime.benchmarks.libero.attribution <output-dir>/trace --output attribution.json`
+prints the failure causes, the stability verdicts and the divergence origins as Markdown tables and writes the
+per-episode attribution as JSON. Each failed episode gets one cause, from the unmet goal predicate whose object
+the instruction names first:
+
+| Cause | Meaning |
+| --- | --- |
+| `no_contact` | The gripper never touched the goal object. |
+| `wrong_object` | The gripper touched only movable objects that no goal names. |
+| `grasp_failed` | The gripper touched the goal object but never grasped it (also applies to non-prehensile pushing tasks). |
+| `holding_at_timeout` | The goal object was still grasped when the step budget ran out. |
+| `dropped_before_target` | The object was released more than `--near-target-m` (default 0.10 m) horizontal (XY) distance from its destination at the release step. |
+| `placement_failed` | The object was released near its destination and the predicate stayed false. |
+| `articulation_incomplete` | The gripper touched the drawer, door or knob but did not finish the motion. |
+| `undone` | The predicate held at some step and was false again at the end. |
+
+With `repeats` above 1, each episode is `stable_success`, `stable_failure` or `flaky`, and every later attempt is
+compared with attempt 0 step by step. The first bitwise difference and the first material difference (an initial
+pose or post-step position apart by more than 1 mm, or an action apart by more than 1e-3) are each attributed to
+the earliest causal origin: the initial observation (`initial_state`), a different action after the same
+observations (`policy`), a different observation after the same actions (`simulator`), or a step-count mismatch
+(`length`).
+
+`--html report.html` also writes a self-contained HTML report: failure causes, failures by task, stability and
+divergence origins (material and bitwise), and an episode inspector covering every failed attempt and every
+attempt of a flaky episode, with a per-step timeline of the goal predicates, contacts, grasps and object positions.
+The report uses only locally installed fonts and embeds its data, so it opens offline and prints to PDF; the
+printed copy replaces the inspector with one failed attempt per cause. `--video-dir` points at the episode MP4s
+(default: `<trace-dir>/../videos`, then `<trace-dir>/../video`), named `<record_id>--...--<success|failure>.mp4`
+or `task-<TT>-episode-<EE>-<success|failure>.mp4` (attempt 0). Each matched attempt gets a player linked by a
+relative path, a button that seeks to 15 steps before the decisive step, and timeline clicks that seek to the
+clicked step, at `--video-fps` frames per policy step (default 10). When `ffmpeg` is available, three keyframes
+per attempt (15 steps before the decisive step, the decisive step, the last frame) are embedded as JPEGs so the
+PDF shows them too.
 
 ## 8. Error contract
 
