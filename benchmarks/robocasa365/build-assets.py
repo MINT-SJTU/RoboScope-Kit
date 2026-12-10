@@ -19,6 +19,7 @@ import stat
 import tempfile
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 
@@ -80,25 +81,40 @@ def obtain_archive(name: str, spec: dict, cache: Path) -> tuple[Path, str]:
     if archive.exists() and archive.stat().st_size != expected_bytes:
         raise RuntimeError(f"Cached archive has wrong size: {archive}; remove it and retry")
     if not archive.exists():
-        partial = archive.with_suffix(".zip.partial")
-        last_error: Exception | None = None
-        for url in candidate_asset_urls(name, spec["url"]):
-            print(f"Downloading {name} ({expected_bytes:,} bytes) from {url}", flush=True)
-            # Box rejects HEAD even when a GET works; do not preflight with HEAD.
-            request = urllib.request.Request(url, headers={"User-Agent": "RoboScope-Kit"})
-            try:
-                with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as output:
-                    shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
-                if partial.stat().st_size != expected_bytes:
-                    raise RuntimeError(f"Downloaded size mismatch for {name}: {partial.stat().st_size}")
-                partial.replace(archive)
-                last_error = None
-                break
-            except Exception as exc:
-                partial.unlink(missing_ok=True)
-                last_error = exc
-        if last_error is not None:
-            raise last_error
+        urls = candidate_asset_urls(name, spec["url"])
+        try:
+            from roboscope_kit.build_fetch import download_file as fetch_download
+        except ImportError:
+            fetch_download = None
+        if fetch_download is not None:
+            print(f"Downloading {name} ({expected_bytes:,} bytes)", flush=True)
+            fetch_download(
+                urls,
+                archive,
+                sha256=expected_digest,
+                expected_bytes=expected_bytes,
+                label=f"{name}.zip",
+            )
+        else:
+            partial = archive.with_suffix(".zip.partial")
+            last_error: Exception | None = None
+            for url in urls:
+                print(f"Downloading {name} ({expected_bytes:,} bytes) from {url}", flush=True)
+                # Box rejects HEAD even when a GET works; do not preflight with HEAD.
+                request = urllib.request.Request(url, headers={"User-Agent": "RoboScope-Kit"})
+                try:
+                    with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as output:
+                        shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
+                    if partial.stat().st_size != expected_bytes:
+                        raise RuntimeError(f"Downloaded size mismatch for {name}: {partial.stat().st_size}")
+                    partial.replace(archive)
+                    last_error = None
+                    break
+                except Exception as exc:
+                    partial.unlink(missing_ok=True)
+                    last_error = exc
+            if last_error is not None:
+                raise last_error
     digest = sha256(archive)
     if expected_digest is not None and digest != expected_digest:
         raise RuntimeError(f"SHA256 mismatch for {archive}: expected {expected_digest}, got {digest}")
@@ -186,8 +202,17 @@ def main() -> None:
     if not asset_root.is_dir():
         raise FileNotFoundError(f"Pinned RoboCasa source is missing: {asset_root}")
     args.cache_dir.mkdir(parents=True, exist_ok=True)
-    for name, spec in lock["archives"].items():
-        archive, digest = obtain_archive(name, spec, args.cache_dir)
+    archive_items = list(lock["archives"].items())
+    raw_jobs = os.environ.get("ROBOSCOPE_BUILD_JOBS", "").strip()
+    max_workers = max(1, min(4, int(raw_jobs) if raw_jobs.isdigit() else 3, len(archive_items) or 1))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {
+            name: pool.submit(obtain_archive, name, spec, args.cache_dir)
+            for name, spec in archive_items
+        }
+        obtained = {name: futures[name].result() for name, _ in archive_items}
+    for name, spec in archive_items:
+        archive, digest = obtained[name]
         spec["sha256"] = digest
         if not args.download_only:
             extract_archive(

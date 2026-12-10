@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
+from roboscope_kit.build_fetch import CONNECTIONS_ENV, DEFAULT_CONNECTIONS, JOBS_ENV
+from roboscope_kit.build_ui import is_rich_tty, run_build_command
 from roboscope_kit.licenses import (
     ACCEPT_OPTION,
     ACCEPTED_NAME,
@@ -1312,6 +1314,9 @@ def confirm_licenses(
 
 
 def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess.run) -> int:
+    jobs = getattr(args, "jobs", None)
+    if jobs is not None and not (1 <= jobs <= 16):
+        raise UsageError("--jobs must be between 1 and 16")
     if args.hosts is not None:
         from roboscope_kit import build_hosts
 
@@ -1359,20 +1364,52 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
         **registered_runtime_environment(), **os.environ, **accept_environment(benchmark),
         "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
     }
+    if jobs is not None:
+        env[JOBS_ENV] = str(jobs)
+        env[CONNECTIONS_ENV] = str(jobs)
+    verbose = bool(getattr(args, "verbose", False))
+    use_rich = run is subprocess.run and is_rich_tty(verbose=verbose)
+    mirrors_summary: str | None = None
     if not getattr(args, "no_mirror", False):
         selection = configure_build_mirrors(benchmark, env, cache_dir=mirrors_cache_dir())
         if selection.env_updates:
             env = {**env, **selection.env_updates}
-        if notice := selection.format_notice(benchmark):
+        if selection.selected:
+            mirrors_summary = ", ".join(f"{ch}={lbl}" for ch, lbl in selection.selected.items())
+        if not use_rich and (notice := selection.format_notice(benchmark)):
             print(notice, file=sys.stderr, flush=True)
-    print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
-    try:
-        result = run(["bash", str(script), *options, str(install_dir)], env=env, check=False)
-    finally:
-        ensure_gitignore(install_dir, RUNTIME_GITIGNORE_TEXT, "build")
-    if result.returncode != 0:
+    effective_streams = jobs if jobs is not None else DEFAULT_CONNECTIONS
+    log_path: Path | None = None
+    error_tail: list[str] = []
+    if use_rich:
+        try:
+            returncode, log_path, error_tail = run_build_command(
+                ["bash", str(script), *options, str(install_dir)],
+                env=env,
+                benchmark=benchmark.value,
+                install_dir=install_dir,
+                mirrors_summary=mirrors_summary,
+                concurrency_summary=f"{effective_streams} streams",
+                verbose=verbose,
+            )
+        finally:
+            ensure_gitignore(install_dir, RUNTIME_GITIGNORE_TEXT, "build")
+    else:
+        print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
+        try:
+            result = run(["bash", str(script), *options, str(install_dir)], env=env, check=False)
+            returncode = result.returncode
+        finally:
+            ensure_gitignore(install_dir, RUNTIME_GITIGNORE_TEXT, "build")
+    if returncode != 0:
+        if use_rich and error_tail:
+            print(f"{PROG} build {benchmark.value}: last build output:", file=sys.stderr)
+            for line in error_tail[-12:]:
+                print(f"  | {line}", file=sys.stderr)
+            if log_path is not None:
+                print(f"  full build log: {log_path}", file=sys.stderr)
         print(
-            f"{PROG} build {benchmark.value}: the build script exited with {result.returncode}. Run the same "
+            f"{PROG} build {benchmark.value}: the build script exited with {returncode}. Run the same "
             f"command again to continue: {install_dir} keeps the finished steps and downloads."
             + (f"\n{relocate_hint(benchmark, install_dir)}" if install_dir.exists() else ""),
             file=sys.stderr,
@@ -1578,6 +1615,14 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument(
         "--no-mirror", action="store_true",
         help="use upstream download endpoints without probing or switching to mirrors",
+    )
+    build.add_argument(
+        "-j", "--jobs", type=int, default=None, metavar="N",
+        help="concurrent download streams and parallel file fetches (1–16, default 8 streams)",
+    )
+    build.add_argument(
+        "-v", "--verbose", action="store_true",
+        help="stream raw build script output directly instead of the live progress dashboard",
     )
     build.set_defaults(handler=command_build)
 

@@ -29,7 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from roboscope_kit import cli, hosts, licenses
+from roboscope_kit import build_ui, cli, hosts, licenses
 from roboscope_kit.benchmark_specs import BenchmarkName
 
 BUILDS_DIR = "builds"
@@ -151,6 +151,7 @@ def make_builds(args: argparse.Namespace) -> list[dict[str, Any]]:
             "env": per_host_env[entry["name"]],
             "accept_licenses": bool(getattr(args, "accept_licenses", False)),
             "no_mirror": bool(getattr(args, "no_mirror", False)),
+            "jobs": getattr(args, "jobs", None),
             "dir": f"{entry['dir']}/{BUILDS_DIR}/{benchmark.value}-{cli.kit_version()}-{digest}",
             "attempt": 0,
             "state": "new",
@@ -280,6 +281,8 @@ def start(build: dict[str, Any]) -> dict[str, Any]:
     options = [cli.ACCEPT_OPTION] if build.get("accept_licenses") else []
     if build.get("no_mirror"):
         options.append("--no-mirror")
+    if build.get("jobs") is not None:
+        options.extend(["--jobs", str(build["jobs"])])
     command = [
         "env", *build["env"],
         # ``dry_run`` resolved the absolute install_dir, so the build does not depend on working directory.
@@ -384,7 +387,39 @@ def describe(build: dict[str, Any]) -> str:
     return f"{build['host']}: building{minutes}" + (f"; {build['line']}" if build.get("line") else "")
 
 
-def wait(builds: Sequence[dict[str, Any]], sleep: Callable[[float], None] = time.sleep) -> None:
+def wait(
+    builds: Sequence[dict[str, Any]],
+    sleep: Callable[[float], None] = time.sleep,
+    *,
+    benchmark: str | None = None,
+    verbose: bool = False,
+    as_json: bool = False,
+) -> None:
+    use_rich = (
+        sleep is time.sleep
+        and benchmark is not None
+        and build_ui.is_rich_tty(verbose=verbose, plain=as_json)
+    )
+    if use_rich:
+        dashboard = build_ui.MultiHostBuildDashboard(benchmark or "benchmark", builds, rich=True)
+        delay = min(3.0, hosts.POLL_SECONDS)
+        try:
+            dashboard.draw()
+            while running(builds):
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline and running(builds):
+                    dashboard.draw()
+                    time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
+                delay = min(10.0, hosts.POLL_SECONDS)
+                polled = running(builds)
+                if polled:
+                    in_parallel(poll, polled)
+                dashboard.draw()
+        finally:
+            dashboard.draw()
+            dashboard.close()
+        return
+
     last_report = time.monotonic()
     delay = min(5.0, hosts.POLL_SECONDS)  # a build script that refuses to start does so within seconds
     while running(builds):
@@ -476,7 +511,12 @@ def run(args: argparse.Namespace) -> int:
                 _log(f"the builds run on; follow them with:\n  {command}")
                 started_all = all(build["state"] != "skipped" for build in builds)
                 return finish(args, builds, cli.EXIT_OK if started_all else cli.EXIT_FAILED, started)
-            wait(builds)
+            wait(
+                builds,
+                benchmark=args.benchmark,
+                verbose=bool(getattr(args, "verbose", False)),
+                as_json=bool(getattr(args, "json", False)),
+            )
         except hosts._Detach:
             return 128 + getattr(signal, "SIGHUP", 1)
         except hosts._Stop as interrupt:

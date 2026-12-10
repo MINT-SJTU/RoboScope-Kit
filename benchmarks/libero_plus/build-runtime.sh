@@ -108,13 +108,19 @@ done
 # inspire/ tree. Download persistently into <install-dir>/downloads so retries
 # resume rather than discarding 6.4 GB, extract to scratch, then move into place.
 fetch_archive() {
-  # Retries happen in the outer loop rather than curl --retry so every retry
-  # re-evaluates `-C -` against the bytes already written to <target>.part.
+  # Uses roboscope_kit.build_fetch for multi-connection Range resume and live progress
+  # when KIT_PYTHON is set; falls back to an outer curl -C - loop otherwise.
   local url="$1" expected_sha256="$2" target="$3" attempt http_code rc
   if [[ -f "${target}" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}" | sha256sum -c - >/dev/null 2>&1; then
     return 0
   fi
   install -d -m 0755 "$(dirname -- "${target}")"
+  if [[ -n "${KIT_PYTHON:-}" ]]; then
+    "${KIT_PYTHON}" -m roboscope_kit.build_fetch get \
+      --url "${url}" --sha256 "${expected_sha256}" --output "${target}" \
+      --label "$(basename -- "${target}")" --attempts 10 && return 0
+    return 5
+  fi
   for ((attempt = 1; attempt <= 10; attempt++)); do
     if [[ -f "${target}.part" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
       mv -- "${target}.part" "${target}"
@@ -169,7 +175,7 @@ for entry in articulated_objects new_objects scenes stable_hope_objects stable_s
 done
 # Reclaim any zip left behind if a previous run was interrupted between moving
 # extracted assets into place and deleting <install-dir>/downloads/assets.zip.
-rm -f -- "${INSTALL_DIR}/downloads/assets.zip" "${INSTALL_DIR}/downloads/assets.zip.part"
+rm -f -- "${INSTALL_DIR}/downloads/assets.zip" "${INSTALL_DIR}/downloads/assets.zip.part" "${INSTALL_DIR}/downloads/assets.zip.part.meta.json"
 rmdir "${INSTALL_DIR}/downloads" 2>/dev/null || true
 
 # conda-specs.txt keeps conda-meta's name-version-build spelling. conda accepts
