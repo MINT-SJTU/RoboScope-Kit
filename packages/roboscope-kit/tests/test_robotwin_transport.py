@@ -176,7 +176,7 @@ def test_negotiation_and_lossless_round_trip(launcher, tmp_path, monkeypatch, mo
     if mode == "json":
         monkeypatch.setenv("ROBOSCOPE_POLICY_ENCODING", "json")
     if mode == "no-msgpack":
-        monkeypatch.setattr(launcher.PROTOCOL, "msgpack", None)
+        monkeypatch.setattr(launcher._load_protocol(), "msgpack", None)
     frames = []
 
     def serve(connection):
@@ -224,26 +224,28 @@ def test_negotiation_and_lossless_round_trip(launcher, tmp_path, monkeypatch, mo
 
 
 def test_msgpack_arrays_use_bin_bytes(launcher):
+    protocol = launcher._load_protocol()
     packed = msgpack.packb(
-        {"arrays": _arrays()}, default=launcher.PROTOCOL._msgpack_default, use_bin_type=True,
+        {"arrays": _arrays()}, default=protocol._msgpack_default, use_bin_type=True,
     )
     raw = msgpack.unpackb(packed, raw=False)
     for name, source in _arrays().items():
         assert raw["arrays"][name]["data"] == source.tobytes()
         assert isinstance(raw["arrays"][name]["data"], bytes)
     with pytest.raises(TypeError, match="object arrays"):
-        msgpack.packb({"bad": np.array([object()])}, default=launcher.PROTOCOL._msgpack_default)
+        msgpack.packb({"bad": np.array([object()])}, default=protocol._msgpack_default)
 
 
 @pytest.mark.parametrize("bad", ["oversize", "version", "request_id", "error", "root"])
 def test_bad_responses_fail(launcher, tmp_path, monkeypatch, bad):
     monkeypatch.setenv("ROBOSCOPE_POLICY_ENCODING", "json")
+    protocol = launcher._load_protocol()
 
     def serve(connection):
         request, _ = receive_frame(connection)
         response = _response(request, {})
         if bad == "oversize":
-            connection.sendall(struct.pack(">I", launcher.PROTOCOL.MAX_MESSAGE_BYTES + 1))
+            connection.sendall(struct.pack(">I", protocol.MAX_MESSAGE_BYTES + 1))
             return
         if bad == "version":
             response["version"] = 2
@@ -307,7 +309,7 @@ def test_invalid_arrays_fail_before_numpy_reads_them(
     with _peer(tmp_path, serve) as path:
         client = launcher.PolicySocketClient(path)
         try:
-            with pytest.raises(launcher.PROTOCOL.ProtocolError):
+            with pytest.raises(launcher._load_protocol().ProtocolError):
                 client.request("act", {})
         finally:
             client.close()
@@ -316,7 +318,8 @@ def test_invalid_arrays_fail_before_numpy_reads_them(
 @pytest.mark.parametrize("encoding", ["json", "msgpack"])
 def test_oversize_requests_are_not_sent(launcher, tmp_path, monkeypatch, encoding):
     monkeypatch.setenv("ROBOSCOPE_POLICY_ENCODING", "json")
-    monkeypatch.setattr(launcher.PROTOCOL, "MAX_MESSAGE_BYTES", 128)
+    protocol = launcher._load_protocol()
+    monkeypatch.setattr(protocol, "MAX_MESSAGE_BYTES", 128)
 
     def serve(connection):
         assert receive_frame(connection) is None
@@ -324,7 +327,7 @@ def test_oversize_requests_are_not_sent(launcher, tmp_path, monkeypatch, encodin
     with _peer(tmp_path, serve) as path:
         client = launcher.PolicySocketClient(path)
         try:
-            with pytest.raises(launcher.PROTOCOL.ProtocolError, match="maximum"):
+            with pytest.raises(protocol.ProtocolError, match="maximum"):
                 client._exchange("act", {"array": np.zeros(1024, dtype=np.uint8)}, encoding)
         finally:
             client.close()
@@ -336,8 +339,32 @@ def test_launcher_loads_shared_protocol_without_msgpack(launcher, monkeypatch):
     spec = importlib.util.spec_from_file_location("standalone_without_msgpack", launcher.__file__)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert Path(module.PROTOCOL.__file__).resolve() == Path(kit_protocol.__file__).resolve()
-    assert module.PROTOCOL.msgpack is None
+    protocol = module._load_protocol()
+    assert Path(protocol.__file__).resolve() == Path(kit_protocol.__file__).resolve()
+    assert protocol.msgpack is None
+
+
+def test_launcher_imports_lazily_without_protocol_env_for_roboinf_and_shallow_paths(
+    launcher, tmp_path: Path, monkeypatch,
+):
+    """Importing launcher helpers (e.g. RoboInF robotwin_runtime.py) must not need protocol.py."""
+
+    import shutil
+
+    monkeypatch.delenv("ROBOSCOPE_PROTOCOL_MODULE", raising=False)
+    copied = tmp_path / "robotwin_runtime.py"
+    shutil.copyfile(launcher.__file__, copied)
+    spec = importlib.util.spec_from_file_location("roboinf_robotwin_runtime_copy", copied)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._PROTOCOL is None
+    assert callable(module.reconstruct_canonical_quaternion)
+
+    # Even from a shallow path (len(parents) <= 2), missing ROBOSCOPE_PROTOCOL_MODULE gives a
+    # clear RuntimeError on PolicySocketClient use instead of IndexError.
+    monkeypatch.setattr(module, "__file__", "/launcher.py")
+    with pytest.raises(RuntimeError, match="ROBOSCOPE_PROTOCOL_MODULE"):
+        module.PolicySocketClient("/unused.sock")
 
 
 def test_protocol_module_stays_python38_standalone() -> None:
@@ -345,6 +372,15 @@ def test_protocol_module_stays_python38_standalone() -> None:
 
     source = Path(kit_protocol.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source, filename=kit_protocol.__file__, feature_version=(3, 8))
+
+    # Required so PEP 585 / 604 annotations stay lazy strings under CPython 3.8.
+    has_future_annotations = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in tree.body
+    )
+    assert has_future_annotations, "protocol.py must keep `from __future__ import annotations`"
 
     # No intra-package imports: launcher loads protocol.py without importing roboscope_kit.
     for node in ast.walk(tree):

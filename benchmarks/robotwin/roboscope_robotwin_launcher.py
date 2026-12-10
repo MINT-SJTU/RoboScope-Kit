@@ -66,6 +66,9 @@ def decode_ee_action(action):
     return decoded
 
 
+_PROTOCOL = None
+
+
 def _load_protocol():
     """Load Kit's standalone ``protocol.py`` directly without importing ``roboscope_kit``.
 
@@ -73,33 +76,49 @@ def _load_protocol():
     package would fail on ``roboscope_kit/__init__.py``. ``protocol.py`` itself has no intra-package
     imports and stays Python 3.8 compatible; ``robotwin/worker.py`` passes its path via
     ``ROBOSCOPE_PROTOCOL_MODULE`` (matching ``ROBOSCOPE_PROFILING_MODULE``).
+
+    Loaded lazily so callers that only import scene/action helpers from this file (such as
+    RoboInF's ``robotwin_runtime.py`` copy) do not need ``ROBOSCOPE_PROTOCOL_MODULE``.
     """
 
+    global _PROTOCOL
+    if _PROTOCOL is not None:
+        return _PROTOCOL
     path = os.environ.get("ROBOSCOPE_PROTOCOL_MODULE")
     if not path:
-        candidate = (
-            Path(__file__).resolve().parents[2]
-            / "packages"
-            / "roboscope-kit"
-            / "src"
-            / "roboscope_kit"
-            / "protocol.py"
-        )
-        if candidate.is_file():
-            path = str(candidate)
+        parents = Path(__file__).resolve().parents
+        if len(parents) > 2:
+            candidate = (
+                parents[2]
+                / "packages"
+                / "roboscope-kit"
+                / "src"
+                / "roboscope_kit"
+                / "protocol.py"
+            )
+            if candidate.is_file():
+                path = str(candidate)
     if not path:
-        raise RuntimeError("ROBOSCOPE_PROTOCOL_MODULE is required to load roboscope_kit.protocol")
+        raise RuntimeError(
+            "ROBOSCOPE_PROTOCOL_MODULE is required to load roboscope_kit.protocol; "
+            "run through a current roboscope-kit worker or rebuild the runtime with "
+            "`roboscope build robotwin <install-dir>`"
+        )
     spec = importlib.util.spec_from_file_location("_roboscope_protocol", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load protocol module from {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    _PROTOCOL = module
     return module
 
 
-PROTOCOL = _load_protocol()
-encode = PROTOCOL._encode
-decode = PROTOCOL._decode
+def encode(value):
+    return _load_protocol()._encode(value)
+
+
+def decode(value):
+    return _load_protocol()._decode(value)
 
 
 def _load_profiling():
@@ -125,10 +144,12 @@ PROFILING = _load_profiling()
 
 class PolicySocketClient:
     def __init__(self, socket_path):
+        protocol = _load_protocol()
         preferred = (os.environ.get("ROBOSCOPE_POLICY_ENCODING") or "msgpack").lower()
-        if preferred not in PROTOCOL.ENCODINGS:
+        if preferred not in protocol.ENCODINGS:
             raise ValueError("ROBOSCOPE_POLICY_ENCODING must be json or msgpack")
-        self._encoding = None if preferred == "msgpack" and PROTOCOL.msgpack is not None else "json"
+        self._protocol = protocol
+        self._encoding = None if preferred == "msgpack" and protocol.msgpack is not None else "json"
         self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.connection.settimeout(900)
         self._connect_with_retry(socket_path)
@@ -163,19 +184,20 @@ class PolicySocketClient:
         return self._exchange(operation, payload, self._encoding)
 
     def _exchange(self, operation, payload, encoding):
+        protocol = self._protocol
         request_id = str(uuid.uuid4())
         message = {
-            "version": PROTOCOL.PROTOCOL_VERSION,
+            "version": protocol.PROTOCOL_VERSION,
             "request_id": request_id,
             "operation": operation,
             "payload": payload,
         }
-        PROTOCOL.send_message(self.connection, message, encoding)
-        received = PROTOCOL.receive_frame(self.connection)
+        protocol.send_message(self.connection, message, encoding)
+        received = protocol.receive_frame(self.connection)
         if received is None:
             raise RuntimeError("Policy socket closed unexpectedly")
         response, _ = received
-        PROTOCOL.validate_version(response)
+        protocol.validate_version(response)
         if response.get("request_id") != request_id:
             raise RuntimeError("Policy response request_id mismatch")
         if not response.get("ok"):
