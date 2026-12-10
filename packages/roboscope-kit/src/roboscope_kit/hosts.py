@@ -46,7 +46,7 @@ try:
 except ImportError:  # Windows has no fcntl; SSH host execution runs on POSIX.
     fcntl = None  # type: ignore[assignment]
 
-from roboscope_kit import cli
+from roboscope_kit import cli, eval_ui
 
 STATE_NAME = "hosts.json"
 STATE_SCHEMA_VERSION = 1
@@ -1149,45 +1149,80 @@ def wait_for_shards(
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     full_state: dict[str, Any] | None = None,
+    *,
+    benchmark: str | None = None,
+    suite: str | None = None,
+    as_json: bool = False,
 ) -> None:
     save_state = suite_state if full_state is None else full_state
+    use_rich = (
+        sleep is time.sleep
+        and benchmark is not None
+        and suite is not None
+        and eval_ui.is_rich_tty(plain=as_json)
+    )
+    dashboard = (
+        eval_ui.MultiHostEvalDashboard(benchmark or "", suite or "", suite_state["shards"], rich=True)
+        if use_rich
+        else None
+    )
     last_line = None
     last_report = 0.0
     unreachable_since: dict[int, float] = {}
     delay = min(5.0, POLL_SECONDS)
-    while True:
-        statuses = poll(suite_state["shards"])
-        now = monotonic()
-        parts: list[str] = []
-        for shard in suite_state["shards"]:
-            index = shard["index"]
-            status = statuses.get(index)
-            if shard["state"] == "running":
-                if status is not None:
-                    unreachable_since.pop(index, None)
-                    parts.append(f"shard {index} {shard['host']}: {apply_status(shard, status)}")
-                else:
-                    since = unreachable_since.setdefault(index, now)
-                    elapsed = now - since
-                    if elapsed >= UNREACHABLE_GRACE_SECONDS:
-                        shard["state"] = "unreachable"
-                        shard["error"] = f"host unreachable for {elapsed:.0f} s"
-                        parts.append(
-                            f"shard {index} {shard['host']}: unreachable (timed out after {elapsed:.0f} s)"
-                        )
+    try:
+        while True:
+            statuses = poll(suite_state["shards"])
+            now = monotonic()
+            parts: list[str] = []
+            for shard in suite_state["shards"]:
+                index = shard["index"]
+                status = statuses.get(index)
+                if shard["state"] == "running":
+                    if status is not None:
+                        unreachable_since.pop(index, None)
+                        label = apply_status(shard, status)
+                        parts.append(f"shard {index} {shard['host']}: {label}")
                     else:
-                        parts.append(f"shard {index} {shard['host']}: {apply_status(shard, None)}")
+                        since = unreachable_since.setdefault(index, now)
+                        elapsed = now - since
+                        if elapsed >= UNREACHABLE_GRACE_SECONDS:
+                            shard["state"] = "unreachable"
+                            shard["error"] = f"host unreachable for {elapsed:.0f} s"
+                            label = f"unreachable (timed out after {elapsed:.0f} s)"
+                            parts.append(f"shard {index} {shard['host']}: {label}")
+                        else:
+                            label = apply_status(shard, None)
+                            parts.append(f"shard {index} {shard['host']}: {label}")
+                else:
+                    label = apply_status(shard, status)
+                    parts.append(f"shard {index} {shard['host']}: {label}")
+                if dashboard is not None:
+                    done_val = int(status["done"] or 0) if (status and status.get("done") is not None) else 0
+                    total_val = int(status["total"]) if (status and status.get("total") is not None) else None
+                    dashboard.update_shard(index, done_val, total_val, label)
+            write_state(output_dir, save_state)
+            if dashboard is not None:
+                dashboard.draw()
             else:
-                parts.append(f"shard {index} {shard['host']}: {apply_status(shard, status)}")
-        write_state(output_dir, save_state)
-        line = " | ".join(parts)
-        if line != last_line or now - last_report >= REPORT_SECONDS:
-            _log(line)
-            last_line, last_report = line, now
-        if all(shard["state"] != "running" for shard in suite_state["shards"]):
-            return
-        sleep(delay)
-        delay = min(delay * 2, POLL_SECONDS)
+                line = " | ".join(parts)
+                if line != last_line or now - last_report >= REPORT_SECONDS:
+                    _log(line)
+                    last_line, last_report = line, now
+            if all(shard["state"] != "running" for shard in suite_state["shards"]):
+                return
+            if dashboard is not None:
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    dashboard.draw()
+                    time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
+            else:
+                sleep(delay)
+            delay = min(delay * 2, POLL_SECONDS)
+    finally:
+        if dashboard is not None:
+            dashboard.draw()
+            dashboard.close()
 
 
 def _refresh_unreachable(suite_state: dict[str, Any], output_dir: Path, full_state: dict[str, Any]) -> None:
@@ -1353,7 +1388,14 @@ def _run_suite_shards(
             if args.detach:
                 return cli.EXIT_OK, follow_command(args, state_dir)
             if any(shard["state"] == "running" for shard in suite_state["shards"]):
-                wait_for_shards(suite_state, state_dir, full_state=full_state)
+                wait_for_shards(
+                    suite_state,
+                    state_dir,
+                    full_state=full_state,
+                    benchmark=s_plan["benchmark"],
+                    suite=s_plan["suite"],
+                    as_json=bool(getattr(args, "json", False)),
+                )
         except _Detach:
             write_state(state_dir, full_state)
             return 128 + getattr(signal, "SIGHUP", 1), None

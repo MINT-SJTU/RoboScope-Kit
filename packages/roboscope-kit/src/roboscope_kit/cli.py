@@ -38,6 +38,7 @@ from typing import Any
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.build_fetch import CONNECTIONS_ENV, DEFAULT_CONNECTIONS, JOBS_ENV
 from roboscope_kit.build_ui import is_rich_tty, run_build_command
+from roboscope_kit.eval_ui import EvalProgressWatcher
 from roboscope_kit.licenses import (
     ACCEPT_OPTION,
     ACCEPTED_NAME,
@@ -915,11 +916,40 @@ def command_eval(args: argparse.Namespace) -> int:
     return summary["exit_code"]
 
 
-def run_suite(args: argparse.Namespace, suite: str, invocation: Invocation) -> dict[str, Any]:
+def _eval_config_tags(args: argparse.Namespace) -> list[str]:
+    tags: list[str] = []
+    if getattr(args, "cuda_mps", False):
+        tags.append("CUDA MPS")
+    if getattr(args, "quick_test", False):
+        tags.append("quick-test")
+    if getattr(args, "resume", False):
+        tags.append("resume")
+    eval_mode = getattr(args, "eval_mode", None)
+    if eval_mode:
+        tags.append(str(eval_mode))
+    return tags
+
+
+def run_suite(
+    args: argparse.Namespace,
+    suite: str,
+    invocation: Invocation,
+    *,
+    suite_position: tuple[int, int] | None = None,
+) -> dict[str, Any]:
     """Evaluate one suite and print its summary line, unless the command prints JSON."""
 
     started = time.monotonic()
-    exit_code = run_runtime(invocation)
+    with EvalProgressWatcher(
+        args.benchmark,
+        suite,
+        invocation.output_dir,
+        suite_position=suite_position,
+        config_tags=_eval_config_tags(args),
+        enabled=not bool(getattr(args, "json", False)),
+    ) as watcher:
+        exit_code = run_runtime(invocation)
+        watcher.stop(ok=(exit_code == EXIT_OK))
     summary = eval_summary(
         args.benchmark, suite, invocation.output_dir, exit_code, time.monotonic() - started,
         reduced=args.tasks is not None or args.episodes is not None,
@@ -992,7 +1022,9 @@ def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
                         )
                     summaries.append(summary)
                     continue
-                summary = run_suite(args, suite, invocation)
+                summary = run_suite(
+                    args, suite, invocation, suite_position=(len(begun), len(plan.runs)),
+                )
                 summaries.append(summary)
                 if summary["exit_code"] > 128:
                     exit_code = summary["exit_code"]
