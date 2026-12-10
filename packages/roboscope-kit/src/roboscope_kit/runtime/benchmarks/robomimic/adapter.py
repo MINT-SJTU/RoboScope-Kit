@@ -68,9 +68,17 @@ class RobomimicBenchmarkAdapter:
     def work_items(self) -> Sequence[WorkItem]:
         items: list[WorkItem] = []
         episodes = self.config.episodes_per_task
-        for start in range(0, episodes, self.config.chunk_size):
-            seeds = list(range(start, min(start + self.config.chunk_size, episodes)))
-            for task in self.config.tasks:
+        # Start the longest, multi-arm workloads first. The queue retains task
+        # affinity after each claim; short tasks can fill the tail instead of
+        # leaving a few long Transport rollouts after the other workers finish.
+        tasks = sorted(
+            self.config.tasks,
+            key=lambda name: TASKS_BY_NAME[name].horizon * len(TASKS_BY_NAME[name].robots),
+            reverse=True,
+        )
+        for task in tasks:
+            for start in range(0, episodes, self.config.chunk_size):
+                seeds = list(range(start, min(start + self.config.chunk_size, episodes)))
                 items.append(
                     WorkItem(
                         ordinal=len(items),
@@ -112,19 +120,26 @@ class RobomimicBenchmarkAdapter:
                 "NUMEXPR_NUM_THREADS": threads,
                 "NUMBA_NUM_THREADS": threads,
                 "PYTHONDONTWRITEBYTECODE": "1",
+                "ROBOSCOPE_ROBOMIMIC_MODEL_CACHE": os.environ.get(
+                    "ROBOSCOPE_ROBOMIMIC_MODEL_CACHE", "1"
+                ),
             },
         )
 
+    def _task_rows(self, per_task: dict[str, list]) -> list[dict[str, Any]]:
+        return [self._row(task, per_task.get(task, [])) for task in self.config.tasks]
+
     def aggregate(self, results: Sequence[WorkResult]) -> dict[str, Any]:
         per_task = self._collect(results)
-        rows = [self._row(task, per_task.get(task, [])) for task in self.config.tasks]
+        rows = self._task_rows(per_task)
+        missing = [row["task"] for row in rows if row["episodes"] != self.config.episodes_per_task]
+        formal = self.config.formal and not missing
         official: dict[str, Any] = {
             "metric": "per_task_success_rate",
-            "formal": self.config.formal,
+            "formal": formal,
             "tasks": rows,
         }
-        missing = [row["task"] for row in rows if row["episodes"] != self.config.episodes_per_task]
-        if self.config.formal and not missing:
+        if formal:
             for task in self.config.tasks:
                 actual = initial_states_sha256(
                     (int(record.metadata["seed"]), str(record.metadata["initial_state_sha256"]))
@@ -138,6 +153,17 @@ class RobomimicBenchmarkAdapter:
                     )
             official["initial_states_verified"] = True
         return official
+
+    def aggregate_partial(self, results: Sequence[WorkResult]) -> dict[str, Any]:
+        """Report one shard's per-task counts; no single shard is a formal evaluation."""
+
+        per_task = self._collect(results)
+        return {
+            "metric": "per_task_success_rate",
+            "formal": False,
+            "partial": True,
+            "tasks": self._task_rows(per_task),
+        }
 
     def _row(self, task: str, records: list) -> dict[str, Any]:
         episodes = len(records)

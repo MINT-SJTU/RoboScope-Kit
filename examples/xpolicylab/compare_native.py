@@ -3,8 +3,10 @@
 
 """Compare a RoboScope Kit RoboDojo run with the pinned upstream native entry point.
 
-    python compare_native.py --runtime /sim/robodojo --policy-env /sim/robodojo/miniforge/envs/simate-beta-eval \\
-        --checkpoint /models/simate-beta-robodojo-eval --kit-run /runs/simate-arx_x5 --output /runs/simate-native
+    python compare_native.py --runtime ./runtimes/robodojo \\
+        --policy-env ./runtimes/robodojo/miniforge/envs/simate-beta-eval \\
+        --checkpoint ./models/simate-beta-robodojo-eval --kit-run ./runs/simate-arx_x5 \\
+        --output "$PWD/runs/simate-native"
 
 For every task in the Kit run it evaluates the same layouts upstream, unmodified: XPolicyLab's
 ``setup_eval_policy_server.sh`` serves ``--policy`` from ``--policy-env``, and RoboDojo's own
@@ -27,6 +29,7 @@ completed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -64,13 +67,19 @@ def prepare_checkout(runtime: Path, output: Path) -> Path:
     checkout = output / "RoboDojo"
     if not checkout.exists():
         print(f"copying {runtime / 'RoboDojo'} to {checkout}", flush=True)
-        shutil.copytree(runtime / "RoboDojo", checkout, symlinks=True, ignore=shutil.ignore_patterns("eval_result"))
+        shutil.copytree(
+            runtime / "RoboDojo", checkout, symlinks=True, ignore=shutil.ignore_patterns("eval_result")
+        )
         for repo in (checkout, checkout / "XPolicyLab"):
-            subprocess.run(["git", "-c", f"safe.directory={repo}", "-C", repo, "checkout", "--", "."], check=True)
+            subprocess.run(
+                ["git", "-c", f"safe.directory={repo}", "-C", repo, "checkout", "--", "."], check=True
+            )
     state = []
     for repo in (checkout, checkout / "XPolicyLab"):
         git = ["git", "-c", f"safe.directory={repo}", "-C", str(repo)]
-        state.append(subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout)
+        state.append(
+            subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout
+        )
         state.append(subprocess.run([*git, "status", "--short", "--untracked-files=no"],
                                     capture_output=True, text=True, check=True).stdout)
     (output / "source-state.txt").write_text("".join(state))
@@ -98,6 +107,7 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
     shutil.rmtree(result_dir, ignore_errors=True)
     env = {
         **os.environ,
+        "OMNI_KIT_ACCEPT_EULA": "YES",
         "ACCEPT_EULA": "Y",
         "CUDA_VISIBLE_DEVICES": args.gpu,
         "PYTHONPATH": os.pathsep.join((str(checkout), str(checkout / "XPolicyLab"))),
@@ -105,6 +115,9 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
         "EVAL_NUM": str(episodes),
         "ROBODOJO_RUN_ID": run_name,
     }
+    tools = args.runtime / "tools" / "bin"  # The build's own ffmpeg, where the host has none.
+    if tools.is_dir():
+        env["PATH"] = os.pathsep.join((str(tools), env.get("PATH", os.defpath)))
     for name in ("ROBODOJO_LAYOUT_IDS", "ROBODOJO_ASYNC_VIDEO", "ROBODOJO_UNPACED_RENDER",
                  "ROBODOJO_CONTROL_STATE_REUSE", "ROBODOJO_PHYSICS_THREADS"):
         env.pop(name, None)
@@ -112,7 +125,8 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
     with open(logs / f"{task}-server.log", "w") as server_log:
         server = subprocess.Popen(
             ["bash", f"XPolicyLab/policy/{args.policy}/setup_eval_policy_server.sh", "RoboDojo", task,
-             str(args.checkpoint), "arx_x5", args.action_type, "1", "0", str(args.policy_env), str(port), "127.0.0.1"],
+             str(args.checkpoint), "arx_x5", args.action_type, "1", "0", str(args.policy_env), str(port),
+             "127.0.0.1"],
             cwd=checkout, env=env, stdout=server_log, stderr=subprocess.STDOUT, start_new_session=True,
         )
     try:
@@ -122,20 +136,18 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
         if ready:
             with open(logs / f"{task}-client.log", "w") as client_log:
                 returncode = subprocess.run(
-                    [str(args.runtime / "env/bin/python"), "-u", "src/eval_client/main.py", "--task_name", task,
-                     "--env_cfg_type", "arx_x5", "--num_envs", "1", "--enable_cameras", "--kit_args",
+                    [str(args.runtime / "env/bin/python"), "-u", "src/eval_client/main.py", "--task_name",
+                     task, "--env_cfg_type", "arx_x5", "--num_envs", "1", "--enable_cameras", "--kit_args",
                      "--allow-root --enable isaacsim.replicator.behavior --enable isaacsim.sensors.camera",
-                     "--device_id", "0", "--policy_name", args.policy, "--port", str(port), "--protocol", "ws",
-                     "--policy_server_url", f"ws://127.0.0.1:{port}", "--additional_info", run_name,
+                     "--device_id", "0", "--policy_name", args.policy, "--port", str(port), "--protocol",
+                     "ws", "--policy_server_url", f"ws://127.0.0.1:{port}", "--additional_info", run_name,
                      "--seed", "1", "--host", "127.0.0.1", "--headless"],
                     cwd=checkout, env=env, stdout=client_log, stderr=subprocess.STDOUT,
                     timeout=args.task_timeout, check=False,
                 ).returncode
     finally:
-        try:
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(server.pid, 15)
-        except ProcessLookupError:
-            pass
         server.wait()
     results = sorted(result_dir.glob("*/_result.json"))
     status = {"task": task, "server_ready_s": server_ready - started, "wall_s": time.time() - started,
@@ -152,7 +164,8 @@ def run_task(args, checkout: Path, task: str, episodes: int, port: int) -> dict:
             log = ANSI.sub("", (logs / f"{task}-client.log").read_text(errors="replace"))
             frames = {int(index): int(count) for index, count in FRAMES.findall(log)}
             status.update(complete=True, episodes=[
-                {"layout_id": int(item["layout_id"]), "success": bool(item["success"]), "score": item.get("score"),
+                {"layout_id": int(item["layout_id"]), "success": bool(item["success"]),
+                 "score": item.get("score"),
                  "steps": frames[int(index)] - 1 if int(index) in frames else None}
                 for index, item in sorted(result["details"].items(), key=lambda kv: int(kv[0]))
             ])
@@ -189,7 +202,9 @@ def compare(kit: dict, native: dict) -> dict:
         "only_native_success": only_native,
         "mcnemar_exact_p": mcnemar(only_kit, only_native),
         "steps_compared": len(with_steps),
-        "steps_equal_within_1": sum(1 for key in with_steps if abs(kit[key]["steps"] - native[key]["steps"]) <= 1),
+        "steps_equal_within_1": sum(
+            1 for key in with_steps if abs(kit[key]["steps"] - native[key]["steps"]) <= 1
+        ),
         "tasks": tasks,
     }
 
@@ -198,21 +213,61 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--runtime", type=Path, required=True, help="build-runtime.sh install directory")
     parser.add_argument("--policy-env", type=Path, required=True, help="the policy's Conda environment")
-    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument(
+        "--checkpoint", type=Path, required=True,
+        help="checkpoint passed to the policy's setup_eval_policy_server.sh; "
+        "use the Kit run's --checkpoint-source",
+    )
     parser.add_argument("--kit-run", type=Path, required=True, help="the Kit run's --output-dir")
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--policy", default="Simate_beta")
-    parser.add_argument("--action-type", default="joint")
-    parser.add_argument("--task", action="append", help="only these tasks (repeatable); default every Kit task")
-    parser.add_argument("--gpu", default="0")
-    parser.add_argument("--server-timeout", type=float, default=600.0)
-    parser.add_argument("--task-timeout", type=float, default=4 * 3600.0)
+    parser.add_argument(
+        "--output", type=Path, required=True,
+        help="directory for a reverted RoboDojo copy, tasks.jsonl, comparison.json and logs/; "
+        "a rerun skips completed tasks",
+    )
+    parser.add_argument(
+        "--policy", default="Simate_beta",
+        help="XPolicyLab policy directory name under XPolicyLab/policy/ (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--action-type", default="joint",
+        help="passed unchanged to setup_eval_policy_server.sh, joint or ee; use the Kit run's "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--task", action="append", help="only these tasks (repeatable); default every Kit task"
+    )
+    parser.add_argument(
+        "--gpu", default="0",
+        help="CUDA_VISIBLE_DEVICES for the policy server and the RoboDojo client (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--server-timeout", type=float, default=600.0,
+        help="seconds to wait for the policy server to accept connections; if it is not ready, "
+        "the task is recorded as incomplete (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--task-timeout", type=float, default=4 * 3600.0,
+        help="seconds one task's RoboDojo client may run; when they run out, the whole script stops "
+        "(default: %(default)s)",
+    )
     args = parser.parse_args()
-    if os.environ.get("OMNI_KIT_ACCEPT_EULA", "").upper() not in {"YES", "Y", "1", "TRUE"}:
-        raise SystemExit("Read the Isaac Sim license and set OMNI_KIT_ACCEPT_EULA=YES to accept it.")
-    args.output.mkdir(parents=True, exist_ok=True)
     args.runtime, args.policy_env, args.checkpoint = (
         args.runtime.resolve(), args.policy_env.resolve(), args.checkpoint.resolve())
+    try:
+        from roboscope_kit.benchmark_specs import BenchmarkName
+        from roboscope_kit.licenses import how_to_accept, pending_licenses
+    except ImportError:
+        if os.environ.get("OMNI_KIT_ACCEPT_EULA", "").upper() not in {"YES", "Y", "1", "TRUE"}:
+            raise SystemExit(
+                "Read the Isaac Sim license and set OMNI_KIT_ACCEPT_EULA=YES to accept it."
+            ) from None
+    else:
+        if pending := pending_licenses(BenchmarkName.ROBODOJO, args.runtime):
+            raise SystemExit(
+                "RoboDojo requires accepting third-party license terms.\n"
+                + how_to_accept(pending, "roboscope build robodojo", args.runtime)
+            )
+    args.output.mkdir(parents=True, exist_ok=True)
 
     kit = kit_records(args.kit_run)
     layouts: dict[str, list[int]] = {}
@@ -220,7 +275,9 @@ def main() -> int:
         layouts.setdefault(task, []).append(layout)
     for task, ids in layouts.items():
         if sorted(ids) != list(range(len(ids))):
-            raise SystemExit(f"Kit task {task} has layouts {sorted(ids)}; upstream EVAL_NUM can only run a prefix")
+            raise SystemExit(
+                f"Kit task {task} has layouts {sorted(ids)}; upstream EVAL_NUM can only run a prefix"
+            )
     tasks = args.task or list(dict.fromkeys(task for task, _ in kit))
     unknown = sorted(set(tasks) - set(layouts))
     if unknown:
@@ -246,7 +303,10 @@ def main() -> int:
         else:
             print(f"  incomplete: {status['error']}", file=sys.stderr, flush=True)
 
-    native = {(task, episode["layout_id"]): episode for task, status in done.items() for episode in status["episodes"]}
+    native = {
+        (task, episode["layout_id"]): episode
+        for task, status in done.items() for episode in status["episodes"]
+    }
     kit = {key: value for key, value in kit.items() if key[0] in tasks}
     comparison = compare(kit, native)
     comparison["native_wall_s"] = sum(status["wall_s"] for status in done.values())

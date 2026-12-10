@@ -8,7 +8,7 @@ postprocessing.
 The current protocol identifiers are:
 
 - benchmark specification: `libero-v1` (LIBERO+: `libero-plus-v1`; LIBERO-Pro: `libero-pro-v1`);
-- action representation: `libero.delta-eef-v1`;
+- action representations: `libero.delta-eef-v1` (default) and `libero.absolute-eef-v1`;
 - SDK-native evaluator transport: `roboscope-policy-v1`.
 
 `roboscope-kit` requires Python 3.11 or newer for the Policy and for the benchmark CLI. The LIBERO and
@@ -17,6 +17,12 @@ their evaluator workers import the kit in that interpreter. Python 3.10 is outsi
 [supported range](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/README.md#python-support);
 the modules a LIBERO worker imports are kept importable on it, and the build scripts check that import,
 but CI does not test it. The LIBERO-Pro environment is CPython 3.11.18 (section 11).
+
+OpenVLA uses a separate CPython 3.11.15 Policy environment, built with
+`examples/openvla/build-policy-env.sh <install-dir>`, and the standard LIBERO Worker
+built with `benchmarks/libero/build-runtime.sh <install-dir>` (CPython 3.10.20,
+robosuite 1.4.0, MuJoCo 3.2.3, NumPy 1.24.4, LIBERO source revision
+`8f1084e3132a39270c3a13ebe37270a43ece2a01`). Native uses upstream's robosuite 1.4.1 environment.
 
 ## 1. Environment and invocation
 
@@ -36,7 +42,7 @@ The LIBERO simulator is not a dependency of `roboscope-kit`. Build it with
    in the LIBERO interpreter as a worker does, and checks both resolve to the install;
 4. copies
    [`benchmark-manifest.json`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero/benchmark-manifest.json)
-   into `<install-dir>` and runs the kit's `--self-test` against it.
+   into `<install-dir>` and runs `roboscope check` against it.
 
 The kit side of steps 3 and 4 runs in `KIT_PYTHON` (default `python3`), which must import `roboscope_kit`
 from a source tree, as described below. Every `runtime` path in the manifest is relative to the manifest
@@ -61,11 +67,11 @@ tree's `src`, or, for a pip install, a directory that links just the package, so
 Run an evaluation from that kit, in any supported Python:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark libero --suite libero_10 --checkpoint-source /models/my-checkpoint \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/libero_10
+roboscope eval libero libero_10 \
+    --checkpoint ./models/my-checkpoint \
+    --runtime <install-dir> \
+    --policy my_policy.py \
+    --output-dir ./runs/libero_10
 ```
 
 Supported suites are:
@@ -78,8 +84,9 @@ libero_10
 libero_90
 ```
 
-`--episodes N` sets the number of episodes evaluated for every task; it defaults to the manifest's
-`episodes`, 50. `--quick-test` runs a short real evaluation (section 9). Simulator commands, sockets,
+`--episodes N` evaluates initial states `0..N-1` of every task; it defaults to the manifest's `episodes`, 50,
+and cannot exceed 50. `--tasks 0,3` evaluates only these task ids. Reduced runs are marked partial, and their
+episodes may differ from the full evaluation's (section 11). `--quick-test` runs a short real evaluation (section 9). Simulator commands, sockets,
 ports, K, and g are runtime internals and are not part of the user contract.
 
 ### Checkpoint source
@@ -89,7 +96,7 @@ ports, K, and g are runtime internals and are not part of the user contract.
 - Relative paths and remote URLs are rejected. Download or otherwise prepare the checkpoint locally before
   running the evaluation.
 
-## 2. User Policy process contract
+## 2. User Policy process
 
 The user entrypoint installs `roboscope-kit`, implements `Policy`, and ends with:
 
@@ -98,22 +105,9 @@ if __name__ == "__main__":
     run(UserPolicy())
 ```
 
-The runtime reads the Policy process contract from `--policy-config`:
-
-```json
-{
-  "schema_version": 2,
-  "command": [
-    "/opt/user/bin/python",
-    "/workspace/user_policy.py"
-  ],
-  "cwd": "/workspace"
-}
-```
-
-`command` must be a non-empty string array whose executable is an absolute, runnable file, and `cwd` must
-be an existing absolute directory. The runtime validates the file at the start of every run, before any
-Policy starts.
+`--policy` is the command that starts the entrypoint, as typed in a terminal: a script, or a program with its
+arguments and environment variables. It starts in the directory `roboscope` runs in. The command is checked at
+the start of every run, before any Policy starts: its program must exist and be executable.
 
 For every inference replica the runtime:
 
@@ -136,12 +130,23 @@ Users do not declare evaluator concurrency; the runtime chooses K and g (section
 
 ## 3. Canonical LIBERO observation
 
-The SDK-native LIBERO worker renders both cameras at 256 × 256 and sends the following features:
+The SDK-native LIBERO worker renders both cameras at 256 × 256 by default and sends the following
+features. A Policy can negotiate other native render sizes per camera with
+`PolicyCapabilities.image_sizes` (64–1024 pixels per side, at most 480 × 640 with `osmesa`); the
+images then have the negotiated `(height, width, 3)` shape, and `policy_io.canonical_observations` is
+`false`. LIBERO-Plus renders the same wrist sizes. Its agent view takes square sizes from 64 × 64 to
+256 × 256 (roboscope-kit 0.8.0b83 or later in the Policy's own environment; a Policy on an older
+roboscope-kit is offered the agent view at 256 × 256 only). Its sensor-noise corruptions apply to the agent
+view only: the zoom blur rescales a square of the frame's height, and the fog adds a fixed 256 × 256 plasma
+map. Four of the five corruptions keep pixel-fixed parameters at every size (motion-blur radius, Gaussian
+sigma, glass-blur shuffle distance, the 256-pixel fog map), so a smaller agent view makes them relatively
+stronger; the zoom blur scales with the frame. This affects the sensor-noise tasks, 15–18% of each suite,
+and such runs are marked `canonical_observations: false`.
 
 | Feature | Type | Shape | Construction |
 | --- | --- | --- | --- |
-| `images.primary` | `uint8` | `(256, 256, 3)` | `agentview_image`, flipped on both image axes |
-| `images.wrist` | `uint8` | `(256, 256, 3)` | `robot0_eye_in_hand_image`, flipped on both image axes |
+| `images.primary` | `uint8` | `(256, 256, 3)` or negotiated | `agentview_image`, flipped on both image axes |
+| `images.wrist` | `uint8` | `(256, 256, 3)` or negotiated | `robot0_eye_in_hand_image`, flipped on both image axes |
 | `state.proprioception` | `float32` | `(16,)` | EEF position 3 + EEF quaternion 4 + gripper qpos 2 + joint positions 7 |
 | `language.instruction` | `str` | scalar | Official LIBERO task language instruction |
 
@@ -158,13 +163,26 @@ shapes before calling user inference code.
 
 The Policy returns `ActionChunk` containing either:
 
-- one `float32` action with shape `(7,)`; or
-- a `float32` chunk with shape `(N, 7)`, where `N` is declared in
+- one `float32` or `float64` action with shape `(7,)`; or
+- a `float32` or `float64` chunk with shape `(N, 7)`, where `N` is declared in
   `PolicyCapabilities.supported_action_chunk_sizes`.
 
-The seven values are the native LIBERO controller action: six end-effector delta values followed by the
-gripper command. The worker does not decode, clip, or normalize actions; the Policy must return a
-benchmark-valid native action. Actions from a chunk are executed in order, one simulator step at a time.
+This applies to LIBERO, LIBERO-Plus and LIBERO-Pro. `ActionSpec.dtype` remains `float32`,
+with `float64` declared in `ActionSpec.additional_dtypes`. Validation accepts either dtype;
+transport and the Worker preserve the dtype and values through `env.step`, without casting.
+Existing `float32` Policies keep their original action values and execution precision.
+Other benchmark action contracts are unchanged. Both the CLI and the Policy environment
+need roboscope-kit 0.8.0b91 or later to use the expanded contract; older Policy servers
+continue to support `float32` only.
+
+The seven values are the native LIBERO controller action: six end-effector values followed by the gripper
+command. Under the default `libero.delta-eef-v1` the six values are LIBERO's position and axis-angle deltas.
+A Policy that declares `libero.absolute-eef-v1` in `PolicyCapabilities.action_representations` returns the
+absolute target instead: the end-effector position in the world frame and the axis-angle orientation of the
+controller's end-effector site (its `ee_ori_mat`). The observation's `robot0_eef_quat` is the body frame, so a
+Policy that sends it back as a target rotates the gripper. After the settle steps of every episode the worker
+sets `use_delta = False` on each robot's OSC controller, as the X-VLA LIBERO client does. The worker
+does not decode, clip, or normalize actions; the Policy must return a benchmark-valid native action. Actions from a chunk are executed in order, one simulator step at a time.
 A new observation is sent to the Policy only after the cached chunk is exhausted.
 
 The SDK validates numeric dtype, action dimension, and declared chunk size before the worker receives the
@@ -173,7 +191,7 @@ action.
 ## 5. Episode protocol
 
 A scored evaluation runs every task of the requested suite in ascending task-id order; a quick test runs
-task `0` only. For every selected task, episodes use indices `0..episodes-1`. The value must not exceed the
+task `0`, or the first of `--tasks`, only. For every selected task, episodes use indices `0..episodes-1`. The value must not exceed the
 50 initial states every official LIBERO task ships.
 
 The environment seed is the manifest's `seed`, `7`. It is applied once when a worker creates a task
@@ -185,8 +203,9 @@ For task `t` and episode index `e`:
 
 1. the worker calls `Policy.reset()` with `task_id=str(t)` and the official instruction;
 2. the environment is reset and initialized with `task_suite.get_task_init_states(t)[e]`;
-3. the worker executes the manifest's `settle_steps`, 10, native no-op actions `[0, 0, 0, 0, 0, 0, -1]`;
-   if the episode terminates during them, it ends with zero policy steps;
+3. the worker executes the manifest's `settle_steps`, 10, native no-op actions `[0, 0, 0, 0, 0, 0, -1]`
+   under delta control; if the episode terminates during them, it ends with zero policy steps. With
+   `libero.absolute-eef-v1` the controllers then switch to absolute targets for the rest of the episode;
 4. the Policy/environment loop runs until official success/termination or the suite horizon;
 5. exactly one terminal `EvaluationRecord` is committed.
 
@@ -266,8 +285,53 @@ Every file is written under `--output-dir`:
 | `autotune/selection.json` | Candidate measurements, rejection reasons, resource signals, and the final K/g, updated as candidates start, advance, and stop |
 | `autotune/policy-pool/` | Policy replica logs of an autotuned run; the same replicas serve the probes and the scored pass |
 | `autotune/candidate-k<K>-g<G>/` | Each probe's own manifest, result, events, worker logs, and queue |
-| `video/` | One MP4 per episode, `task-<TT>-episode-<EE>-<success\|failure>.mp4`, when the manifest sets `save_videos: true`; never written by a quick test |
-| `self-test.json` | The runtime paths `--self-test` checked |
+| `videos/` | One MP4 per episode that `--videos` keeps, `<record_id>--<task_slug>--<success\|failure>.mp4`; the episode's record in `queue/completed/` names it under `metadata.video` |
+| `trace/` | One gzipped JSON trace per episode attempt, `task-<TTTT>-episode-<EEEE>[-attempt-<AA>].json.gz`, when `--trace` or manifest `trace: true` is set; never written by autotune probes; see [7.1](#71-failure-attribution) |
+| `self-test.json` | The runtime paths `roboscope check` checked |
+
+### 7.1 Failure attribution
+
+Two **experimental** options turn a LIBERO run into a diagnostic run (pass them on `roboscope eval` or set them in manifest defaults; benchmarks without trace support refuse them before loading the Policy). Neither changes what the Policy receives, and autotune probes always keep both off; `--quick-test` turns them on only when given explicitly on the command line.
+
+| CLI flag / manifest default | Effect |
+| --- | --- |
+| `--trace` / `trace: true` | After every policy step the Worker records the action, the end-effector pose, the truth value of every BDDL goal predicate, the objects the gripper touches and grasps, the positions of the movable objects and goal destinations, and digests of the full Policy observation and action (preserving float32/float64 dtype). The tracer only reads simulator state and disables chunk camera gating so every step hashes a rendered frame. |
+| `--repeats N` / `repeats: N` | The Worker runs every episode N times in a row from the same saved state, passing the same `episode_id` to the Policy on each attempt so per-episode Policy seeding stays identical. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt; because `env.reset()` advances LIBERO's global NumPy RNG on each repeat, subsequent episodes see a different RNG history than an official run, so `repeats` above 1 is strictly diagnostic and not an official score. |
+
+`python -m roboscope_kit.runtime.benchmarks.libero.attribution <output-dir>/trace --output attribution.json`
+prints the failure causes, the stability verdicts and the divergence origins as Markdown tables and writes the
+per-episode attribution as JSON. Each failed episode gets one cause, from the unmet goal predicate whose object
+the instruction names first:
+
+| Cause | Meaning |
+| --- | --- |
+| `no_contact` | The gripper never touched the goal object. |
+| `wrong_object` | The gripper touched only movable objects that no goal names. |
+| `grasp_failed` | The gripper touched the goal object but never grasped it (also applies to non-prehensile pushing tasks). |
+| `holding_at_timeout` | The goal object was still grasped when the step budget ran out. |
+| `dropped_before_target` | The object was released more than `--near-target-m` (default 0.10 m) horizontal (XY) distance from its destination at the release step. |
+| `placement_failed` | The object was released near its destination and the predicate stayed false. |
+| `articulation_incomplete` | The gripper touched the drawer, door or knob but did not finish the motion. |
+| `undone` | The predicate held at some step and was false again at the end. |
+
+With `repeats` above 1, each episode is `stable_success`, `stable_failure` or `flaky`, and every later attempt is
+compared with attempt 0 step by step. The first bitwise difference and the first material difference (an initial
+pose or post-step position apart by more than 1 mm, or an action apart by more than 1e-3) are each attributed to
+the earliest causal origin: the initial observation (`initial_state`), a different action after the same
+observations (`policy`), a different observation after the same actions (`simulator`), or a step-count mismatch
+(`length`).
+
+`--html report.html` also writes a self-contained HTML report: failure causes, failures by task, stability and
+divergence origins (material and bitwise), and an episode inspector covering every failed attempt and every
+attempt of a flaky episode, with a per-step timeline of the goal predicates, contacts, grasps and object positions.
+The report uses only locally installed fonts and embeds its data, so it opens offline and prints to PDF; the
+printed copy replaces the inspector with one failed attempt per cause. `--video-dir` points at the episode MP4s
+(default: `<trace-dir>/../videos`, then `<trace-dir>/../video`), named `<record_id>--...--<success|failure>.mp4`
+or `task-<TT>-episode-<EE>-<success|failure>.mp4` (attempt 0). Each matched attempt gets a player linked by a
+relative path, a button that seeks to 15 steps before the decisive step, and timeline clicks that seek to the
+clicked step, at `--video-fps` frames per policy step (default 10). When `ffmpeg` is available, three keyframes
+per attempt (15 steps before the decisive step, the decisive step, the last frame) are embedded as JPEGs so the
+PDF shows them too.
 
 ## 8. Error contract
 
@@ -290,8 +354,8 @@ scheduler logs outside the output directory. The examples below allocate a fresh
 
 ```bash
 SELF_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-self-test.XXXXXX")
-python -m roboscope_kit.runtime.benchmark --benchmark libero --self-test \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json --output-dir "$SELF_TEST_OUTPUT"
+roboscope check libero <install-dir>/benchmark-manifest.json \
+    --output-dir "$SELF_TEST_OUTPUT"
 ```
 
 This needs no checkpoint, Policy, or GPU. It checks that the manifest supports LIBERO and that its
@@ -302,13 +366,33 @@ it as its last step.
 
 ```bash
 QUICK_TEST_OUTPUT=$(mktemp -d "${TMPDIR:-/tmp}/libero-quick-test.XXXXXX")
-python -m roboscope_kit.runtime.benchmark --benchmark libero --suite <suite> --quick-test \
-    --checkpoint-source <checkpoint> --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json --output-dir "$QUICK_TEST_OUTPUT"
+roboscope eval libero <suite> --quick-test \
+    --checkpoint <checkpoint> --runtime <install-dir> \
+    --policy my_policy.py --output-dir "$QUICK_TEST_OUTPUT"
 ```
 
-Quick test fixes task id `0`, `K=1`, `g=1`, one episode, and disables video. It verifies checkpoint access,
-Policy startup and loading, SDK communication, and a real LIBERO rollout.
+Quick test fixes task id `0`, `K=1`, `g=1`, one episode, and records no video unless `--videos` is given. It
+verifies checkpoint access, Policy startup and loading, SDK communication, and a real LIBERO rollout.
+
+### Episode videos
+
+`--videos none|all|failures|successes` (default `none`) picks the episodes of LIBERO, LIBERO+ and LIBERO-Pro
+that keep a video, and `--max-videos N` keeps at most `N` across all Workers of the run (a shared `flock`-ed
+count in `videos/.quota`). A manifest's `save_videos: true` still means `all`, except in a quick test.
+Autotune probes never record. Videos are the agent-view camera at 10 fps, upright, in the flat directory
+`<output-dir>/videos/` as `<record_id>--<task_slug>--<success|failure>.mp4`, at most 180 bytes; a record id
+that is not lower-case and file-name safe, or is too long, gets `--<sha256(record_id)[:8]>` so that no two
+episodes share a file. The episode's record names its video as `metadata.video` (for example
+`videos/task-0000-episode-0000--put-the-bowl-on-the-plate--failure.mp4`); a record without a video has no
+such key. `roboscope merge` refuses two records naming the same video.
+
+Recording leaves the episodes themselves unchanged and keeps the simulation loop free of video work: the
+Worker keeps references to the frames the simulator rendered, and only an episode the mode keeps is flipped
+upright and encoded, on one background thread with one ffmpeg thread, into a Worker-private temporary file
+that is renamed into place when complete. An episode the mode drops costs no copy, flip, encode or write.
+The encoder queue is bounded at two episodes, and a Worker waits for queued videos before it exits and fails
+if one could not be encoded. With `chunk_camera_rendering`, the camera gate stays on and a video holds the
+frames rendered for Policy requests, one per action chunk.
 
 ### Scored evaluation
 
@@ -318,13 +402,14 @@ and aggregation must all match this protocol.
 
 ## 10. LIBERO+
 
-LIBERO+ (`--benchmark libero_plus`, protocol `libero-plus-v1`) runs the LIBERO worker above against the
-LIBERO-plus task suites, so sections 2–9 apply unchanged, with these differences:
+LIBERO+ (`roboscope eval libero_plus`, protocol `libero-plus-v1`) runs the LIBERO worker above against the
+LIBERO-plus task suites, so sections 2–9 apply unchanged, with these differences (the negotiated camera
+sizes of section 3 have their own LIBERO-Plus range, described there):
 
 | | LIBERO+ |
 | --- | --- |
 | Suites (tasks) | `libero_spatial` (2,402), `libero_object` (2,518), `libero_goal` (2,591), `libero_10` (2,519); no `libero_90` |
-| Episodes per task | manifest `episodes`, 1 |
+| Episodes per task | manifest `episodes`, 1; `--episodes` cannot exceed 1, because variants with added objects or difficulty levels ship one initial state |
 | Probe workload | `probe_task_count` tasks × `probe_episodes_per_task` episodes, fixed for every `K` |
 
 Build it with
@@ -342,7 +427,7 @@ The remaining steps and the manifest layout match section 1, with `benchmark_roo
 
 ## 11. LIBERO-Pro
 
-LIBERO-Pro (`--benchmark libero_pro`, protocol `libero-pro-v1`) runs the LIBERO worker above against the
+LIBERO-Pro (`roboscope eval libero_pro`, protocol `libero-pro-v1`) runs the LIBERO worker above against the
 released single-perturbation suites of [LIBERO-Pro](https://github.com/Zxy-MLlab/LIBERO-PRO). Sections 2–9
 apply, with the differences below.
 
@@ -369,17 +454,35 @@ pinned commit only, downloads the 320 task files from the pinned dataset revisio
 environment, and then, besides the import checks of section 1, loads every supported suite from the
 LIBERO-Pro registry and checks it has 10 tasks, a BDDL file per task, and 50 initial states per task.
 `LIBERO_PRO_URL` and `LIBERO_PRO_FILES_URL` select mirrors; the commit and checksums still apply. The
-manifest layout matches section 1 with `benchmark_root` set to `LIBERO-PRO`. `--self-test` additionally
+manifest layout matches section 1 with `benchmark_root` set to `LIBERO-PRO`. `roboscope check` additionally
 checks that each suite has its 10 BDDL and 10 initial-state files.
 
-Evaluate one suite per run, for example with the StarVLA demo snapshot:
+### Runtime options
+
+As in section 2, the runtime selects `(K, g)` via Autotune by default (`--concurrency K --replicas G`
+overrides; `--cuda-mps` runs Policy replicas under a private CUDA MPS daemon). The LIBERO-Pro manifest
+enables two lossless options in `defaults` while keeping canonical `256 × 256` observations
+(`canonical_observations: true`): `policy_encoding: "msgpack"` (with automatic JSON fallback) and
+`chunk_camera_rendering`. `chunk_camera_rendering` verifies `robosuite==1.4.0` and the standard
+two-camera configuration without corruptors, filters, or delays, skipping unconsumed RGB sensor calls
+during the first `settle_steps - 1` settle steps and intermediate steps inside an action chunk while
+keeping native `Observable` sampling substeps; it stays on when episodes record videos. Each
+completed work item records the negotiated `policy_encoding` and camera render/skip counts, and
+`result.json` records the manifest settings under `benchmark`.
+See [`benchmarks/libero_pro/README.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md)
+and [`benchmarks/libero_pro/THROUGHPUT.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).
+
+Name the suites to run, or none for all 16, for example with the StarVLA demo snapshot, in the StarVLA
+environment and from the StarVLA checkout:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark libero_pro --suite libero_goal_task --checkpoint-source /models/starvla-libero \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/RoboScope-Kit/examples/starvla/roboscope-policy.json \
-    --output-dir /runs/libero_pro/libero_goal_task
+cd /path/to/starVLA
+roboscope eval libero_pro libero_goal_task \
+    --checkpoint "$OLDPWD/models/starvla-libero" \
+    --runtime <install-dir> \
+    --policy /path/to/RoboScope-Kit/examples/starvla/starvla_policy.py \
+    --output-dir "$OLDPWD/runs/libero_pro/libero_goal_task"
+cd -
 ```
 
 ### Supported suites

@@ -14,6 +14,8 @@ from roboscope_kit.runtime.benchmark.factories import (
     representative_indices,
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
+from roboscope_kit.runtime.benchmark.video import resolve_video_mode
 
 from .adapter import LiberoBenchmarkAdapter, LiberoRuntimeConfig
 
@@ -44,8 +46,45 @@ class LiberoBenchmarkFactory:
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> LiberoBenchmarkAdapter:
-        task_ids = (0,) if request.quick_test else None
-        return self._create(request, manifest, task_ids=task_ids, episodes=self._episodes(request, manifest))
+        selection = self.selection(request, manifest)
+        task_ids = None
+        if request.quick_test or request.tasks is not None:
+            task_ids = tuple(int(task) for task in selection.tasks)
+        manifest_trace = manifest.defaults.get("trace", False)
+        if type(manifest_trace) is not bool:
+            raise ValueError("LIBERO trace must be a boolean")
+        manifest_repeats = manifest.defaults.get("repeats", 1)
+        if type(manifest_repeats) is not int or manifest_repeats < 1:
+            raise ValueError("LIBERO repeats must be a positive integer")
+        if request.repeats is not None and (type(request.repeats) is not int or request.repeats < 1):
+            raise ValueError("LIBERO repeats must be a positive integer")
+        trace = True if request.trace else (False if request.quick_test else manifest_trace)
+        repeats = (
+            request.repeats
+            if request.repeats is not None
+            else (1 if request.quick_test else manifest_repeats)
+        )
+        return self._create(
+            request,
+            manifest,
+            task_ids=task_ids,
+            episodes=selection.episodes,
+            record_videos=True,
+            trace=trace,
+            repeats=repeats,
+        )
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        # Task names exist only in the simulator environment, so tasks are selected by id.
+        count = LIBERO_TASK_COUNTS[request.suite]
+        return select(
+            request,
+            {str(task_id): LIBERO_INITIAL_STATES for task_id in range(count)},
+            default=manifest.defaults.get("episodes", 50),
+            available=f"0 to {count - 1}",
+            inexact="an episode's start depends on the episodes its simulator ran before",
+        )
 
     def create_probe(
         self,
@@ -90,9 +129,16 @@ class LiberoBenchmarkFactory:
         *,
         task_ids: tuple[int, ...] | None,
         episodes: int,
+        record_videos: bool = False,
+        trace: bool = False,
+        repeats: int = 1,
     ) -> LiberoBenchmarkAdapter:
         self.validate_suite(request.suite)
         runtime = self._runtime(manifest)
+        # Autotune probes never record: they measure the evaluation, not the video encoder.
+        video_mode = "none"
+        if record_videos:
+            video_mode = resolve_video_mode(request.videos, request.quick_test, manifest.defaults)
         return LiberoBenchmarkAdapter(
             LiberoRuntimeConfig(
                 python=runtime["python"],
@@ -107,7 +153,10 @@ class LiberoBenchmarkFactory:
                 seed=int(manifest.defaults.get("seed", 7)),
                 settle_steps=int(manifest.defaults.get("settle_steps", 10)),
                 render_backend=str(manifest.defaults.get("render_backend", "egl")),
-                save_videos=bool(manifest.defaults.get("save_videos", False)) and not request.quick_test,
+                video_mode=video_mode,
+                max_videos=request.max_videos if video_mode != "none" else None,
+                trace=trace,
+                repeats=repeats,
                 cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),
             )
         )
@@ -116,13 +165,5 @@ class LiberoBenchmarkFactory:
     def _runtime(manifest: BenchmarkManifest) -> dict[str, Path]:
         return {name: manifest.runtime_path(name) for name in ("python", "benchmark_root", "config_path")}
 
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", 50))
-        if value < 1:
-            raise ValueError("LIBERO episodes must be positive")
-        return value
 
 __all__ = ["LiberoBenchmarkFactory"]

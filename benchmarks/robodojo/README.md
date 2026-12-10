@@ -1,21 +1,32 @@
 # RoboDojo simulation
 
-`build-runtime.sh <install-dir>` builds the pinned Linux x86-64 simulator, downloads the benchmark assets,
-and writes `benchmark-manifest.json` under the install directory. It requires `git`, `curl`, `sha256sum`,
-the Debian system packages `cmake`, `build-essential`, and `ffmpeg`, a working CUDA build toolchain, and a
-compatible NVIDIA GPU. The builder installs an isolated Miniforge, runs RoboDojo's `scripts/install.sh -i`,
-then applies the Kit patches and checks the resulting environment. An existing `$HOME/miniconda3` is left
-alone. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
-Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes. Isaac Sim is
-licensed by NVIDIA; read its
-[license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html)
-and set `OMNI_KIT_ACCEPT_EULA=YES` yourself before building or running it. The build does not set
-`PRIVACY_CONSENT`.
+`roboscope build robodojo` builds the pinned Linux x86-64 simulator, downloads the benchmark assets, and
+writes `benchmark-manifest.json` under the install directory; `build-runtime.sh <install-dir>` does the same
+from a clone with a `KIT_PYTHON` (default `python3`) that has `roboscope-kit`. It requires `git`, `curl`,
+`sha256sum`, glibc 2.35 or newer (Ubuntu 22.04 or later, which the Isaac Sim 5.1 wheels need) and a
+compatible NVIDIA GPU; CUDA comes from pip wheels, so the host needs no `nvcc`. The builder installs an isolated Miniforge, runs RoboDojo's
+`scripts/install.sh --from conda`, which skips its system package step, then applies the Kit patches and checks the resulting
+environment. An existing `$HOME/miniconda3` is left alone. When the host has no `cmake`, or no `ffmpeg` with
+libx264, the build installs them from conda-forge into `<install-dir>/tools`, and the Worker uses them from
+there; when the host has no `gcc`, the build installs a conda-forge C compiler into `<install-dir>/build-tools`
+for building CuRobo's `pyliblzfse` dependency. The asset download is approximately 41 GB. The first simulator launch on an account also downloads
+Isaac Sim extensions from NVIDIA into `~/.local/share/ov`, and can sit silent for minutes; if a selective HTTP
+proxy (such as a GitHub/Hugging Face-only proxy) blocks the Omniverse extension registry while direct HTTPS
+works, the Worker bypasses the proxy for the Isaac Sim subprocess automatically. On Blackwell GPUs (`sm_120`,
+such as RTX PRO 6000 or RTX 50-series), Isaac Sim 5.1 crashes in `librtx.scenedb.plugin.so` on NVIDIA `595.x`
+drivers; use NVIDIA driver `580.xx` or a non-Blackwell RTX GPU.
+
+Isaac Sim is licensed by NVIDIA; read its
+[license](https://docs.isaacsim.omniverse.nvidia.com/latest/common/NVIDIA_Omniverse_License_Agreement.html).
+The build asks whether you accept it. `--accept-licenses` or `OMNI_KIT_ACCEPT_EULA=YES` accepts it without
+asking, which a build without a terminal needs. The build records the acceptance in
+`<install-dir>/accepted-licenses.json` and evaluations read it there; a runtime built before the record
+existed needs `OMNI_KIT_ACCEPT_EULA=YES` or a rebuild. The build does not set `PRIVACY_CONSENT`.
 
 The `arx_x5` suite contains the 42 base simulation tasks at the pinned RoboDojo revision.
 `arx_x5_randomized` contains the 12 additional randomized variants. The manifest records each task's
-upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix;
-requests above an upstream task limit are rejected. Work is divided into non-overlapping fixed-layout
+upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix,
+and `--tasks` selects tasks; requests above a selected task's limit are rejected. Work is divided into non-overlapping fixed-layout
 shards. A shard missing a layout or returning incomplete results fails rather than reporting a partial run.
 
 The simulator abandons a layout after a PhysX break or an unstable reset. The Worker evaluates such a layout
@@ -48,12 +59,22 @@ Two opt-in manifest defaults lower a simulator's GPU memory without changing wha
 
 The Policy receives `images.head`, `images.left_wrist`, and `images.right_wrist` as RGB uint8 arrays,
 `language.instruction` as a string, and `state.joints` as 14 float32 values ordered as six left-arm joints,
-left gripper, six right-arm joints, right gripper. `state.ee_pose` contains both end-effector poses as
-`[x, y, z, qw, qx, qy, qz]` in the environment frame. The default `robodojo.x5-joint-v1` action uses the
-joint-state order for absolute targets and gripper commands. The `robodojo.x5-ee-compact-quat-v1` action
-instead has `[x, y, z, qx, qy, qz, gripper]` for each arm; the missing quaternion `w` is reconstructed as
-nonnegative. A Policy that needs every intermediate observation can declare
-`step_observation_updates=("robodojo",)` and implement `observe(Observation)`: `act()` receives the
+left gripper, six right-arm joints, right gripper. `state.ee_pose` contains both end-effector poses as `[x, y,
+z, qw, qx, qy, qz]` in the environment frame. The default `robodojo.x5-joint-v1` action uses the joint-state
+order for absolute targets and gripper commands. The `robodojo.x5-ee-compact-quat-v1` action instead has `[x,
+y, z, qx, qy, qz, gripper]` for each arm; the missing quaternion `w` is reconstructed as nonnegative. The
+cameras render 480 × 640; a Policy can request any `(height, width)` from 64 to 2048 pixels per side for each
+camera with `PolicyCapabilities.image_sizes`. A camera with a negotiated size renders natively at that size
+with its own lens and pose, and is neither cropped nor resized. The build's `camera-sizes.patch` passes these
+sizes to RoboDojo's camera templates and changes only each camera's `resolution`, so the horizontal field of
+view stays the camera's own and the vertical one follows the aspect ratio, as RoboDojo's camera manager
+derives its intrinsics. A size whose aspect ratio is not 4:3 therefore shows more or less of the scene
+vertically: the Gemini head camera at 224 × 224 sees about 96° vertically instead of about 80°. Saved
+videos pad odd sizes by one pixel. Negotiated sizes need roboscope-kit 0.8.0b83 or later in the
+Policy environment. Runtimes built before this patch have no `negotiated_camera_sizes` in their installed
+manifest, so the Kit offers them 480 × 640 only; rebuild the runtime to use other sizes. Without `image_sizes`
+the cameras, observations and videos are unchanged. A Policy that needs every intermediate observation can
+declare `step_observation_updates=("robodojo",)` and implement `observe(Observation)`: `act()` receives the
 first observation of a chunk, and `observe()` receives the intermediate observations in step order.
 
 The manifest also exposes the experimental `async_video`, `unpaced_render`, and `control_state_reuse`
@@ -66,7 +87,7 @@ intended workload.
 The simulator source, IsaacLab, CuRobo, XPolicyLab, package constraints, and the asset dataset are pinned
 by the build script. Its submodule selections keep the upstream installer's `--remote` updates at those
 tested revisions.
-Model code and checkpoints are supplied separately through the standard Kit Policy configuration;
+Model code and checkpoints are supplied separately through `roboscope eval --policy`;
 [`examples/xpolicylab/`](../../examples/xpolicylab/README.md) serves XPolicyLab policies this way.
 The experimental [`examples/pyrua/`](../../examples/pyrua/README.md) uses the interactive Policy
 contract to preserve PyRUA-Lean's waiting, early finish and native verdict on one environment per Worker;

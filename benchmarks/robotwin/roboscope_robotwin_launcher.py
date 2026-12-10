@@ -4,11 +4,10 @@
 from __future__ import annotations
 
 import argparse
-import base64
+import importlib.util
 import json
 import os
 import socket
-import struct
 import sys
 import time
 import types
@@ -18,9 +17,6 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-PROTOCOL_VERSION = 1
-HEADER = struct.Struct(">I")
-TYPE_KEY = "__roboscope_type__"
 ACTIVE_MODELS = set()
 # RoboTwin official qpos ordering applied by the reference model2robotwin_interface.
 ACTION_REMAP = [0, 1, 2, 3, 4, 5, 12, 6, 7, 8, 9, 10, 11, 13]
@@ -70,37 +66,90 @@ def decode_ee_action(action):
     return decoded
 
 
+_PROTOCOL = None
+
+
+def _load_protocol():
+    """Load Kit's standalone ``protocol.py`` directly without importing ``roboscope_kit``.
+
+    RoboTwin runs in CPython 3.8 while ``roboscope_kit`` targets Python 3.11+, so importing the
+    package would fail on ``roboscope_kit/__init__.py``. ``protocol.py`` itself has no intra-package
+    imports and stays Python 3.8 compatible; ``robotwin/worker.py`` passes its path via
+    ``ROBOSCOPE_PROTOCOL_MODULE`` (matching ``ROBOSCOPE_PROFILING_MODULE``).
+
+    Loaded lazily so callers that only import scene/action helpers from this file (such as
+    RoboInF's ``robotwin_runtime.py`` copy) do not need ``ROBOSCOPE_PROTOCOL_MODULE``.
+    """
+
+    global _PROTOCOL
+    if _PROTOCOL is not None:
+        return _PROTOCOL
+    path = os.environ.get("ROBOSCOPE_PROTOCOL_MODULE")
+    if not path:
+        parents = Path(__file__).resolve().parents
+        if len(parents) > 2:
+            candidate = (
+                parents[2]
+                / "packages"
+                / "roboscope-kit"
+                / "src"
+                / "roboscope_kit"
+                / "protocol.py"
+            )
+            if candidate.is_file():
+                path = str(candidate)
+    if not path:
+        raise RuntimeError(
+            "ROBOSCOPE_PROTOCOL_MODULE is required to load roboscope_kit.protocol; "
+            "run through a current roboscope-kit worker or rebuild the runtime with "
+            "`roboscope build robotwin <install-dir>`"
+        )
+    spec = importlib.util.spec_from_file_location("_roboscope_protocol", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load protocol module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _PROTOCOL = module
+    return module
+
+
 def encode(value):
-    if isinstance(value, np.ndarray):
-        contiguous = np.ascontiguousarray(value)
-        return {
-            TYPE_KEY: "ndarray",
-            "dtype": contiguous.dtype.str,
-            "shape": list(contiguous.shape),
-            "data": base64.b64encode(contiguous.tobytes()).decode("ascii"),
-        }
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, dict):
-        return {key: encode(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [encode(item) for item in value]
-    return value
+    return _load_protocol()._encode(value)
 
 
 def decode(value):
-    if isinstance(value, list):
-        return [decode(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    if value.get(TYPE_KEY) == "ndarray":
-        data = base64.b64decode(value["data"], validate=True)
-        return np.frombuffer(data, dtype=np.dtype(value["dtype"])).reshape(value["shape"]).copy()
-    return {key: decode(item) for key, item in value.items()}
+    return _load_protocol()._decode(value)
+
+
+def _load_profiling():
+    """Kit's NVTX helper for ``--profile`` Workers; ``None`` outside a profile run.
+
+    This launcher runs in RoboTwin's interpreter, which need not have roboscope_kit
+    installed, so the Worker passes the helper's file path. The helper writes ranges
+    through Nsight Systems' injection library with ctypes and needs no package.
+    """
+
+    path = os.environ.get("ROBOSCOPE_PROFILING_MODULE")
+    if not path or not os.environ.get("ROBOSCOPE_PROFILE"):
+        return None
+
+    spec = importlib.util.spec_from_file_location("_roboscope_profiling", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module if module.ENABLED else None
+
+
+PROFILING = _load_profiling()
 
 
 class PolicySocketClient:
     def __init__(self, socket_path):
+        protocol = _load_protocol()
+        preferred = (os.environ.get("ROBOSCOPE_POLICY_ENCODING") or "msgpack").lower()
+        if preferred not in protocol.ENCODINGS:
+            raise ValueError("ROBOSCOPE_POLICY_ENCODING must be json or msgpack")
+        self._protocol = protocol
+        self._encoding = None if preferred == "msgpack" and protocol.msgpack is not None else "json"
         self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.connection.settimeout(900)
         self._connect_with_retry(socket_path)
@@ -120,34 +169,40 @@ class PolicySocketClient:
         raise last_error
 
     def request(self, operation, payload):
+        if PROFILING is not None:
+            with PROFILING.request(operation):
+                return self._request(operation, payload)
+        return self._request(operation, payload)
+
+    def _request(self, operation, payload):
+        if self._encoding is None:
+            result = self._exchange("health", {"encodings": ["msgpack"]}, "json")
+            accepted = result.get("encodings") if isinstance(result, dict) else None
+            self._encoding = (
+                "msgpack" if isinstance(accepted, list) and "msgpack" in accepted else "json"
+            )
+        return self._exchange(operation, payload, self._encoding)
+
+    def _exchange(self, operation, payload, encoding):
+        protocol = self._protocol
         request_id = str(uuid.uuid4())
-        message = encode(
-            {
-                "version": PROTOCOL_VERSION,
-                "request_id": request_id,
-                "operation": operation,
-                "payload": payload,
-            }
-        )
-        body = json.dumps(message, separators=(",", ":")).encode("utf-8")
-        self.connection.sendall(HEADER.pack(len(body)) + body)
-        size = HEADER.unpack(self._receive(HEADER.size))[0]
-        response = decode(json.loads(self._receive(size).decode("utf-8")))
+        message = {
+            "version": protocol.PROTOCOL_VERSION,
+            "request_id": request_id,
+            "operation": operation,
+            "payload": payload,
+        }
+        protocol.send_message(self.connection, message, encoding)
+        received = protocol.receive_frame(self.connection)
+        if received is None:
+            raise RuntimeError("Policy socket closed unexpectedly")
+        response, _ = received
+        protocol.validate_version(response)
         if response.get("request_id") != request_id:
             raise RuntimeError("Policy response request_id mismatch")
         if not response.get("ok"):
             raise RuntimeError(f"Policy request failed: {response.get('error')}")
         return response.get("result")
-
-    def _receive(self, size):
-        chunks = []
-        while size:
-            chunk = self.connection.recv(size)
-            if not chunk:
-                raise RuntimeError("Policy socket closed unexpectedly")
-            chunks.append(chunk)
-            size -= len(chunk)
-        return b"".join(chunks)
 
     def close(self):
         self.connection.close()
@@ -194,6 +249,8 @@ class ModelClient:
         self.episode_id = f"robotwin-{uuid.uuid4()}"
         self.raw_actions = None
         self.prev_action = None
+        if PROFILING is not None:
+            PROFILING.episode_start()
         self.client.request(
             "reset",
             {
@@ -212,6 +269,8 @@ class ModelClient:
         self.episode_id = ""
         self.raw_actions = None
         self.client.request("end_episode", {"episode_id": episode_id})
+        if PROFILING is not None:
+            PROFILING.episode_end()
 
     def close(self):
         try:
@@ -384,7 +443,38 @@ def instrument_eval_source(path):
                 raise RuntimeError(f"unexpected RoboTwin evaluator source near {original.strip()!r}")
             source = source.replace(original, replacement)
     source = _inject_episode_end(source)
+    source = _inject_camera_sizes(source)
     return _inject_seed_cache(source)
+
+
+def _inject_camera_sizes(source):
+    """Record evaluation videos at the negotiated head-camera size (``ROBOTWIN_CAMERA_SIZES``).
+
+    RoboTwin encodes yuv420p with libx264, which needs even dimensions, so the video of an odd head-camera
+    size is padded by one pixel; the ffmpeg arguments for even sizes stay RoboTwin's own.
+    """
+
+    value = os.environ.get("ROBOTWIN_CAMERA_SIZES")
+    head = json.loads(value).get("head_camera") if value else None
+    if head is None:
+        return source
+    height, width = (int(dimension) for dimension in head)
+    replacements = {
+        '        video_size = str(camera_config["w"]) + "x" + str(camera_config["h"])\n': (
+            f'        video_size = "{width}x{height}"\n'
+        ),
+    }
+    if height % 2 or width % 2:
+        replacements['                    "-pix_fmt",\n'] = (
+            '                    "-vf",\n'
+            '                    "pad=ceil(iw/2)*2:ceil(ih/2)*2",\n'
+            '                    "-pix_fmt",\n'
+        )
+    for original, replacement in replacements.items():
+        if source.count(original) != 1:
+            raise RuntimeError(f"unexpected RoboTwin evaluator source near {original.strip()!r}")
+        source = source.replace(original, replacement)
+    return source
 
 
 def _inject_runtime_contract(source):
@@ -817,6 +907,66 @@ def install_shared_engine():
     Base_Task.setup_scene = setup_scene_on_shared_engine
 
 
+class _UnusedCamera:
+    """Stand-in for a RoboTwin camera that this evaluation never reads (observer and world cameras)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.entity = self
+
+    def set_pose(self, _pose):
+        return None
+
+    def __getattr__(self, attr):
+        raise RuntimeError(f"RoboTwin camera {self.name!r} was not created; it is unused in this evaluation")
+
+
+class _LeanCameraScene:
+    """Scene proxy for ``Camera.load_camera`` that skips the observer and world cameras."""
+
+    UNUSED = ("observer_camera", "world_camera1")
+
+    def __init__(self, scene):
+        self._scene = scene
+
+    def add_camera(self, name, *args, **kwargs):
+        if name in self.UNUSED:
+            return _UnusedCamera(name)
+        return self._scene.add_camera(name, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._scene, name)
+
+
+def install_lean_cameras():
+    """Skip the observer and the two world cameras (``ROBOTWIN_SKIP_UNUSED_CAMERAS=0`` keeps them).
+
+    The observer camera serves third-view data and the world cameras the world point cloud; with video,
+    the viewer, point-cloud, observer, third-view and segmentation data off they never take a picture.
+    They have fixed poses and draw no random numbers. Scene entities are numbered in creation order, so
+    segmentation data keeps them to keep the official labels. Any later use of them raises.
+    """
+
+    from envs._base_task import Base_Task
+
+    fresh_load_camera = Base_Task.load_camera
+
+    def load_camera_lean(self, **kwags):
+        data = self.data_type or {}
+        if (self.eval_video_path is not None or self.render_freq
+                or any(data.get(key) for key in ("pointcloud", "observer", "third_view", "mesh_segmentation",
+                                                "actor_segmentation"))):
+            return fresh_load_camera(self, **kwags)
+        scene = self.scene
+        self.scene = _LeanCameraScene(scene)
+        try:
+            fresh_load_camera(self, **kwags)
+        finally:
+            self.scene = scene
+
+    Base_Task.load_camera = load_camera_lean
+
+
 class GripperOnlyPlanner:
     """Qpos eval-mode planner: gripper interpolation identical to CuroboPlanner.
 
@@ -1026,6 +1176,218 @@ def _close_active_models() -> None:
                 raise
 
 
+# Cameras a Policy negotiated away from the task config's size: a JSON object {camera name: [height,
+# width]} set by the Kit's RoboTwin worker. The task_config files, which the frozen
+# seed protocol hashes, stay unchanged. The same constant is CAMERA_SIZES_ENV in the Kit's robotwin/worker.py.
+CAMERA_SIZES_ENV = "ROBOTWIN_CAMERA_SIZES"
+SIZED_CAMERAS = ("head_camera", "left_camera", "right_camera")
+
+
+def camera_sizes_from_env():
+    """The negotiated ``{camera name: (height, width)}``; empty when every camera keeps its config size."""
+
+    value = os.environ.get(CAMERA_SIZES_ENV)
+    if not value:
+        return {}
+    sizes = {}
+    for name, size in json.loads(value).items():
+        if name not in SIZED_CAMERAS:
+            raise ValueError(f"{CAMERA_SIZES_ENV} names unknown camera {name!r}")
+        height, width = (int(dimension) for dimension in size)
+        if height < 1 or width < 1:
+            raise ValueError(f"{CAMERA_SIZES_ENV} size of {name} must be positive; got {size!r}")
+        sizes[name] = (height, width)
+    return sizes
+
+
+class SizedCameraScene:
+    """Scene proxy for ``Camera.load_camera`` that creates the named cameras at the given sizes.
+
+    Only width and height change: the field of view, clipping planes, pose and the random draws of the
+    camera setup stay as the task config sets them, so each image is what RoboTwin renders when the
+    camera type in ``_camera_config.yml`` has that width and height.
+    """
+
+    def __init__(self, scene, sizes):
+        self._scene = scene
+        self._sizes = sizes
+
+    def add_camera(self, name, *args, **kwargs):
+        if name in self._sizes:
+            kwargs["height"], kwargs["width"] = self._sizes[name]
+        return self._scene.add_camera(name, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._scene, name)
+
+
+def install_camera_sizes():
+    """Create the cameras a Policy negotiated (``ROBOTWIN_CAMERA_SIZES``) at their negotiated size.
+
+    RoboTwin reads each camera's width and height from its camera type in ``_camera_config.yml``. The
+    override replaces only those two values when ``Camera.load_camera`` creates the head and wrist cameras,
+    so the task_config files, the camera setup's random draws and the frozen seed protocol are unchanged.
+    """
+
+    from envs.camera.camera import Camera
+    sizes = camera_sizes_from_env()
+    fresh_load_camera = Camera.load_camera
+
+    def load_camera_sized(self, scene):
+        return fresh_load_camera(self, SizedCameraScene(scene, sizes))
+
+    Camera.load_camera = load_camera_sized
+
+
+def install_skip_unread_static_cameras():
+    """Do not render static cameras whose images the policy never reads (``front_camera`` on aloha-agilex).
+
+    ``eval_step`` sends only the head, left and right images to the policy. The front camera is still
+    created, so the scene is built exactly as before; only its per-observation ``take_picture`` and
+    ``get_picture`` are skipped. Each camera renders with its own renderer, so the three used images are
+    unchanged. Settings that read every camera (video, viewer, point clouds, depth, segmentation, observer or
+    third-view data) keep the official behavior.
+    """
+
+    from envs.camera.camera import Camera
+
+    used = ("head_camera",)
+    fresh_update, fresh_rgba = Camera.update_picture, Camera.get_rgba
+
+    def _reads_all(self):
+        task = getattr(self, "_roboscope_task", None)
+        return task is None or task.eval_video_path is not None or task.render_freq or any(
+            (task.data_type or {}).get(key) for key in ("pointcloud", "observer", "third_view", "depth",
+                                                        "mesh_segmentation", "actor_segmentation"))
+
+    def update_picture(self):
+        if _reads_all(self):
+            return fresh_update(self)
+        if self.collect_wrist_camera:
+            self.left_camera.take_picture()
+            self.right_camera.take_picture()
+        for camera, name in zip(self.static_camera_list, self.static_camera_name):  # noqa: B905 - CPython 3.8
+            if name in used:
+                camera.take_picture()
+
+    def get_rgba(self):
+        if _reads_all(self):
+            return fresh_rgba(self)
+        cameras, names = self.static_camera_list, self.static_camera_name
+        kept = [(c, n) for c, n in zip(cameras, names) if n in used]  # noqa: B905 - CPython 3.8 has no strict=
+        self.static_camera_list, self.static_camera_name = [c for c, _ in kept], [n for _, n in kept]
+        try:
+            return fresh_rgba(self)
+        finally:
+            self.static_camera_list, self.static_camera_name = cameras, names
+
+    Camera.update_picture = update_picture
+    Camera.get_rgba = get_rgba
+
+    from envs._base_task import Base_Task
+
+    fresh_load_camera = Base_Task.load_camera
+
+    def load_camera_tagged(self, **kwags):
+        fresh_load_camera(self, **kwags)
+        self.cameras._roboscope_task = self
+
+    Base_Task.load_camera = load_camera_tagged
+
+
+def install_acyclic_check_arm_function():
+    """Store ``check_arm_function`` as the gripper method's name instead of a bound method.
+
+    ``click_bell`` and ``click_alarmclock`` assign ``self.check_arm_function =
+    self.is_left_gripper_close`` (or the right one) in ``load_actors``. A bound method
+    stored on its own instance is a reference cycle, so a finished task of either kind
+    keeps its SAPIEN scene on the GPU until the cyclic garbage collector runs. This
+    descriptor keeps the assignment and every read verbatim: reading returns the same
+    bound gripper method, built on access, so the task object holds no reference to
+    itself. Any other value is stored as assigned.
+    """
+
+    from envs._base_task import Base_Task
+
+    gripper_checks = ("is_left_gripper_close", "is_right_gripper_close")
+
+    def get_check_arm_function(self):
+        try:
+            value = self.__dict__["_roboscope_check_arm_function"]
+        except KeyError:
+            raise AttributeError("check_arm_function") from None
+        return getattr(self, value) if isinstance(value, str) else value
+
+    def set_check_arm_function(self, function):
+        name = getattr(function, "__name__", None)
+        if getattr(function, "__self__", None) is self and name in gripper_checks:
+            self.__dict__["_roboscope_check_arm_function"] = name
+        else:
+            self.__dict__["_roboscope_check_arm_function"] = function
+
+    Base_Task.check_arm_function = property(get_check_arm_function, set_check_arm_function)
+
+
+def install_cluttered_table_reset_patch():
+    """Prevent upstream ``Base_Task.get_cluttered_table`` mutable defaults from drifting.
+
+    Upstream ``Base_Task.get_cluttered_table`` declares mutable ``xlim=[-0.59, 0.59]`` and
+    ``ylim=[-0.34, 0.34]`` defaults and adds ``self.table_xy_bias`` to them in place. In a
+    long-lived eval-session worker that runs multiple tasks in one process, a few episodes of
+    ``dump_bin_bigbin`` or ``put_bottles_dustbin`` (``table_xy_bias=[0.3, 0.0]``) shift ``xlim``
+    off the table for every subsequent ``demo_randomized`` task on that worker, causing both
+    empty cluttered tables and spurious ``UnStableError`` setup failures. Passing fresh list
+    copies keeps every episode identical to a fresh process.
+    """
+
+    from envs._base_task import Base_Task
+
+    original_get_cluttered_table = Base_Task.get_cluttered_table
+
+    def get_cluttered_table_fresh_defaults(
+        self,
+        cluttered_numbers=10,
+        xlim=None,
+        ylim=None,
+        zlim=None,
+    ):
+        return original_get_cluttered_table(
+            self,
+            cluttered_numbers=cluttered_numbers,
+            xlim=[-0.59, 0.59] if xlim is None else list(xlim),
+            ylim=[-0.34, 0.34] if ylim is None else list(ylim),
+            zlim=[0.741] if zlim is None else list(zlim),
+        )
+
+    Base_Task.get_cluttered_table = get_cluttered_table_fresh_defaults
+
+
+def _release_task_scene(namespace: dict) -> None:
+    """Free the finished task's SAPIEN scene before the next task builds its own.
+
+    ``Base_Task.close_env`` leaves the last scene attached to the task object, so the
+    scene lives as long as the task object. ``install_acyclic_check_arm_function``
+    removes the one reference cycle RoboTwin's tasks create; dropping the evaluator's
+    globals and collecting here frees the task object, and clearing SAPIEN's render
+    cache afterwards releases unreferenced randomized meshes/textures from VRAM so
+    long-lived workers stay at a bounded single-scene footprint.
+    """
+
+    import gc
+
+    namespace.clear()
+    gc.collect()
+    if os.environ.get("ROBOTWIN_RENDER_SERVICE"):
+        # CPU-only evaluators never initialize a renderer. SAPIEN clear_cache() can segfault there;
+        # the render service owns and clears the GPU resources.
+        return
+    sapien_module = sys.modules.get("sapien")
+    render = getattr(sapien_module, "render", None)
+    clear_cache = getattr(render, "clear_cache", None)
+    if callable(clear_cache):
+        clear_cache()
+
+
 def run_single_task(script: Path, remaining: list[str]) -> None:
     sys.argv = [str(script)] + remaining
     source = instrument_eval_source(script)
@@ -1079,6 +1441,7 @@ def run_eval_session(script: Path) -> None:
                 exec(compile(source, str(script), "exec"), namespace)
             finally:
                 _close_active_models()
+                _release_task_scene(namespace)
         except BaseException:
             traceback.print_exc()
             sys.stdout.flush()
@@ -1117,11 +1480,43 @@ def main():
     install_model_client()
     if os.environ.get("ROBOTWIN_DISABLE_VIDEO") == "1":
         disable_video_logging()
-    # Share one SAPIEN Engine/Renderer across episodes in this process (the
-    # dominant per-episode cost is rebuilding the engine + RT pipeline).
-    # ROBOTWIN_SHARED_ENGINE=0 disables it for A/B timing.
-    if os.environ.get("ROBOTWIN_SHARED_ENGINE", "1") == "1":
-        install_shared_engine()
+    render_service = os.environ.get("ROBOTWIN_RENDER_SERVICE")
+    if render_service:
+        # Central rendering: this process simulates on the CPU and its render service on the GPU builds
+        # the same scene, with the cameras of the lean-camera and skip-unread patches below.
+        video_off = os.environ.get("ROBOTWIN_DISABLE_VIDEO") == "1"
+        if action_type != "qpos" or seed_cache_enabled != "1" or not video_off:
+            raise RuntimeError("RoboTwin central rendering requires qpos actions, a seed cache and video off")
+        import roboscope_robotwin_render
+
+        roboscope_robotwin_render.install_worker(
+            robotwin_root, render_service, camera_sizes=camera_sizes_from_env()
+        )
+    else:
+        # Share one SAPIEN Engine/Renderer across episodes in this process (the
+        # dominant per-episode cost is rebuilding the engine + RT pipeline).
+        # ROBOTWIN_SHARED_ENGINE=0 disables it for A/B timing.
+        if os.environ.get("ROBOTWIN_SHARED_ENGINE", "1") == "1":
+            install_shared_engine()
+        # Unused cameras cost driver calls per scene: 6.3 -> 5.3 s for the first observation of a new scene at
+        # 48 concurrent evaluators on 4x RTX PRO 5000; the three used cameras' images are unchanged.
+        if os.environ.get("ROBOTWIN_SKIP_UNUSED_CAMERAS", "1") == "1":
+            install_lean_cameras()
+        # The GPU time-slices the ray tracing of every evaluator on a card, so each rendered camera waits for
+        # the others: at K48/g8 on 4x RTX PRO 5000, not rendering front_camera raises steady throughput from
+        # 511 to 583 steps/s with the three used images unchanged. ROBOTWIN_SKIP_UNREAD_CAMERAS=0 renders
+        # every camera.
+        if os.environ.get("ROBOTWIN_SKIP_UNREAD_CAMERAS", "1") == "1":
+            install_skip_unread_static_cameras()
+        # Set by the Kit only when a Policy negotiated a camera size other than the task config's.
+        if os.environ.get("ROBOTWIN_CAMERA_SIZES"):
+            install_camera_sizes()
+    # Without the bound-method cycle, finished click_bell/click_alarmclock tasks free their scene as soon as
+    # the evaluator returns instead of when the cyclic garbage collector runs.
+    install_acyclic_check_arm_function()
+    # Keep Base_Task.get_cluttered_table's default xlim/ylim fresh across episodes and tasks in
+    # long-lived eval-session workers (dump_bin_bigbin / put_bottles_dustbin mutate them in place).
+    install_cluttered_table_reset_patch()
     # The qf-hoisted loop and GripperOnlyPlanner are qpos-only optimizations.
     # EE evaluation keeps the official take_action and CuroboPlanner even when a
     # seed cache skips the unrelated expert play_once seed validation.
@@ -1136,10 +1531,14 @@ def main():
     if action_type == "ee" and seed_cache_enabled == "1":
         install_ee_eval_planner()
         install_shared_curobo_planner()
-    if os.environ.get("ROBOTWIN_EVAL_SESSION") == "1":
-        run_eval_session(args.script)
-        return
-    run_single_task(args.script, remaining)
+    try:
+        if os.environ.get("ROBOTWIN_EVAL_SESSION") == "1":
+            run_eval_session(args.script)
+        else:
+            run_single_task(args.script, remaining)
+    finally:
+        if render_service:
+            roboscope_robotwin_render.close_worker_client()
 
 
 if __name__ == "__main__":

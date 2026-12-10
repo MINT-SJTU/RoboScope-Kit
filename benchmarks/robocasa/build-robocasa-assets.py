@@ -3,9 +3,12 @@
 import hashlib
 import importlib
 import json
+import os
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zipfile import ZipFile
@@ -22,17 +25,112 @@ def verify_file(path, item):
         raise RuntimeError(f"Asset SHA-256 mismatch: {path.name}")
 
 
+_HF_BOX_FALLBACK_BASE = (
+    "https://huggingface.co/datasets/gnrteehfffg/robocasa_assets/resolve/"
+    "3dde32edadf14e2e53e8b8c8a41e0d90e01fedee"
+)
+_HF_BOX_FALLBACK_FILES = {
+    "textures.zip": "textures.zip",
+    "fixtures.zip": "fixtures.zip",
+    "objaverse.zip": "objaverse_v8.zip",
+    "generative_textures.zip": "generative_textures.zip",
+}
+
+
+def download_url_for(url):
+    hf_endpoint = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+    if hf_endpoint and url.startswith("https://huggingface.co/"):
+        return hf_endpoint + url[len("https://huggingface.co"):]
+    return url
+
+
+def candidate_urls_for(name, url):
+    primary = download_url_for(url)
+    fallback_name = _HF_BOX_FALLBACK_FILES.get(name)
+    if fallback_name and url.startswith("https://utexas.box.com/"):
+        hf_url = download_url_for(f"{_HF_BOX_FALLBACK_BASE}/{fallback_name}")
+        if os.environ.get("HF_ENDPOINT", "").strip():
+            return [hf_url, primary]
+        return [primary, hf_url]
+    return [primary]
+
+
 def download_file(cache, name, item):
     target = cache / name
     if not target.exists():
         temporary = target.with_suffix(target.suffix + ".partial")
-        subprocess.run([
-            "curl", "--fail", "--location", "--silent", "--show-error",
-            "--retry", "5", "--connect-timeout", "30", "--output",
-            str(temporary), item["url"],
-        ], check=True)
-        verify_file(temporary, item)
-        temporary.replace(target)
+        # If a previous run finished writing `.partial` (or left an oversized corrupt
+        # file) before `replace()`, handle it locally before calling `curl -C -`
+        # so RFC 9110 servers do not loop on HTTP 416 Range Not Satisfiable.
+        if temporary.exists() and temporary.stat().st_size >= item["bytes"]:
+            try:
+                verify_file(temporary, item)
+                temporary.replace(target)
+            except RuntimeError:
+                temporary.unlink(missing_ok=True)
+    if not target.exists():
+        temporary = target.with_suffix(target.suffix + ".partial")
+        last_error = None
+        urls = candidate_urls_for(name, item["url"])
+        for idx, url in enumerate(urls):
+            if idx > 0:
+                temporary.unlink(missing_ok=True)
+            fresh_retries = 0
+            for attempt in range(5):
+                if temporary.exists() and temporary.stat().st_size >= item["bytes"]:
+                    try:
+                        verify_file(temporary, item)
+                        temporary.replace(target)
+                        last_error = None
+                        break
+                    except RuntimeError:
+                        temporary.unlink(missing_ok=True)
+                had_partial = temporary.exists()
+                cmd = [
+                    "curl", "--fail", "--location", "--silent", "--show-error",
+                    "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "120",
+                    "-C", "-", "--write-out", "%{http_code}", "--output", str(temporary), url,
+                ]
+                try:
+                    # Retry in Python rather than curl --retry so `-C -` always resumes from
+                    # the bytes already written to `temporary`.
+                    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                    if result.returncode != 0:
+                        if result.stderr:
+                            sys.stderr.write(result.stderr)
+                        http_code = result.stdout.strip()
+                        if result.returncode in (33, 36) or (
+                            result.returncode == 22 and http_code == "416"
+                        ):
+                            temporary.unlink(missing_ok=True)
+                        raise subprocess.CalledProcessError(
+                            result.returncode, cmd, output=result.stdout, stderr=result.stderr,
+                        )
+                    verify_file(temporary, item)
+                    temporary.replace(target)
+                    last_error = None
+                    break
+                except RuntimeError as exc:
+                    # A completed download that fails size/SHA-256 verification cannot be
+                    # resumed; discard it and retry once cleanly if it started from a partial.
+                    temporary.unlink(missing_ok=True)
+                    last_error = exc
+                    if not had_partial or fresh_retries > 0:
+                        break
+                    fresh_retries += 1
+                except subprocess.CalledProcessError as exc:
+                    # Keep partial bytes on transient transfer failure (e.g. EOF, timeout,
+                    # HTTP 503) so the next attempt resumes; range errors (33/36/416) were
+                    # already unlinked above.
+                    if exc.returncode in (33, 36):
+                        temporary.unlink(missing_ok=True)
+                    last_error = exc
+                    if attempt < 4:
+                        time.sleep(2)
+            if last_error is None:
+                break
+        if last_error is not None:
+            raise last_error
     verify_file(target, item)
     print(f"Asset verified: {name}", flush=True)
     return target
@@ -51,6 +149,24 @@ def extract_archive(archive, config):
         raise RuntimeError(f"Asset archive did not create {destination}")
 
 
+def _hf_mirror_urlopen(orig_urlopen):
+    def wrapped(url, *args, **kwargs):
+        if isinstance(url, str):
+            url = download_url_for(url)
+        elif isinstance(url, urllib.request.Request):
+            rewritten = download_url_for(url.full_url)
+            if rewritten != url.full_url:
+                url = urllib.request.Request(
+                    rewritten,
+                    data=url.data,
+                    headers=dict(url.header_items()),
+                    method=url.get_method(),
+                )
+        return orig_urlopen(url, *args, **kwargs)
+
+    return wrapped
+
+
 def main():
     source = Path(sys.argv[1]).resolve()
     cache = Path(sys.argv[2]).resolve()
@@ -61,9 +177,14 @@ def main():
     groot = importlib.import_module("download_groot_assets")
     registry = {name: kitchen.DOWNLOAD_ASSET_REGISTRY[name]
                 for name in ("textures", "fixtures", "objaverse", "generative_textures")}
-    gr1 = groot.get_groot_asset_registry(
-        groot.DownloadConfig.from_args(), inputs["groot_revision"],
-    )
+    orig_urlopen = urllib.request.urlopen
+    urllib.request.urlopen = _hf_mirror_urlopen(orig_urlopen)
+    try:
+        gr1 = groot.get_groot_asset_registry(
+            groot.DownloadConfig.from_args(), inputs["groot_revision"],
+        )
+    finally:
+        urllib.request.urlopen = orig_urlopen
     if set(gr1) != {"lightwheel", "sketchfab"}:
         raise RuntimeError("The pinned GR1 asset registries are incomplete")
     registry.update(gr1)

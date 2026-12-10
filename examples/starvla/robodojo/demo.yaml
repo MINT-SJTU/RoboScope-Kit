@@ -1,0 +1,25 @@
+# RoboDojo ARX X5 demo: StarVLA's released Qwen3-VL-4B-OFT checkpoint.
+# Predicts 50-step absolute joint chunks and executes 16 steps per replanning cycle.
+benchmark: robodojo
+suites: [arx_x5]
+checkpoint:
+  repo: StarVLA/Qwen3vl4b-OFT-RoboDojo
+  revision: 97123d6ef9f88b99801d07f3ad0720ca7c539777
+starvla_revision: fcb00759f3b0fcc02aae71cc67aa7a3306317d5a
+policy: starvla_policy.py
+# Merged into the checkpoint's config.yaml.
+config:
+  framework:
+    qwenvl:
+      # Use a snapshot-relative path so offline loading never queries the Hub.
+      base_vlm: ./playground/Pretrained_models/Qwen3-VL-4B-Instruct
+  inference:
+    dtype: bfloat16
+    unnorm_key: arx_x5
+    execute_horizon: 16
+    inputs:
+      images: [images.head, images.left_wrist, images.right_wrist]
+      language: language.instruction
+      state: state.joints
+    kwargs:
+      do_sample: false

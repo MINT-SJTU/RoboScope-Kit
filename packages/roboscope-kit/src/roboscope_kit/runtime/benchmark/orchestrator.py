@@ -10,16 +10,17 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence  # noqa: UP035 - this alias is evaluated by Python 3.8
+from typing import Any, Callable, Iterable, Mapping, Sequence  # noqa: UP035 - this alias is evaluated by Python 3.8
 
 from .adapters import BenchmarkAdapter, InferenceAdapter, WorkerContext
 from .autotune import ProbeCapacityReached, ProbeLimits, ProbeTimedOut
 from .cuda_mps import CudaMpsSession
-from .metrics import read_jsonl_since, summarize_events
 from .nsys import profiled_process
 from .processes import InferencePool, ManagedProcess, ProcessFailureKind, start_process
 from .queue import WorkQueue, atomic_json
-from .resources import GpuSampler, cpu_quota, cpu_window, gpu_window, read_cpu_stat
+from .resources import GpuSampler, cpu_quota, cpu_window, gpu_window, host_memory_limit, read_cpu_stat
+from .resume import ResumeRefused, read_json, resumed_items, utc_now
+from .run_cache import longest_first
 from .schema import EvaluationRecord, WorkItem, WorkResult, validate_terminal_accounting
 from .sharding import (
     DEFAULT_EPISODES_PER_SHARD,
@@ -48,6 +49,16 @@ class RuntimeConfig:
     shard_episodes: int = DEFAULT_EPISODES_PER_SHARD
     shard_build: dict[str, str] | None = None
     profile: bool = False
+    # Mean episode wall time per task from earlier runs; the formal pass hands out the
+    # longest items first so no long task starts last.
+    task_seconds: Mapping[str, float] | None = None
+    # Host memory limit from the manifest (``host_memory_bytes``); detected when unset.
+    host_memory_bytes: int | None = None
+    # What the run evaluates (benchmark, suite, selection, Policy, checkpoint), kept in manifest.json so
+    # that ``--resume`` can check a command against it.
+    request: Mapping[str, Any] | None = None
+    # Continue the interrupted run in output_dir: keep its completed items, evaluate the rest.
+    resume: bool = False
 
     def __post_init__(self) -> None:
         if not self.gpu_devices or len(self.gpu_devices) != len(set(self.gpu_devices)):
@@ -79,17 +90,21 @@ ProgressCallback = Callable[["dict[str, Any]", Sequence[WorkResult]], None]
 
 def aggregate_standard_results(results: Sequence[WorkResult], total_records: int) -> dict[str, Any]:
     records = [record for result in results for record in result.records]
-    successes = sum(record.success for record in records)
+    scored = [record for record in records if record.metadata.get("success_metric") != "return"]
+    successes = sum(record.success for record in scored)
+    return_count = len(records) - len(scored)
     total_steps = sum(record.steps for record in records)
     return {
         "state": "complete" if len(records) == total_records else "running",
         "episodes": len(records),
         "successes": successes,
-        "failures": len(records) - successes,
+        "failures": len(scored) - successes,
         "total_steps": total_steps,
         "total_episodes": total_records,
-        "success_rate": successes / len(records) if records else 0.0,
+        "success_rate": successes / len(scored) if scored else None if return_count else 0.0,
         "completed_items": len(results),
+        **({"success_evaluated_episodes": len(scored), "return_evaluated_episodes": return_count}
+           if return_count else {}),
     }
 
 
@@ -100,6 +115,8 @@ def terminal_records(results: Sequence[WorkResult]) -> list[EvaluationRecord]:
 class ParallelBenchmarkRuntime:
     """Coordinate inference replicas, evaluator workers, queueing, and result accounting."""
 
+    task_seconds_for: Callable[[dict[str, Any]], Mapping[str, float]] | None = None
+
     def __init__(
         self,
         *,
@@ -108,8 +125,11 @@ class ParallelBenchmarkRuntime:
         benchmark: BenchmarkAdapter,
         server_pool: InferencePool | None = None,
         cuda_mps: CudaMpsSession | None = None,
+        task_seconds_for: Callable[[dict[str, Any]], Mapping[str, float]] | None = None,
     ) -> None:
         self.config = config
+        # Per-task times recorded under one execution contract; looked up once the Policy is loaded.
+        self.task_seconds_for = task_seconds_for
         self.inference = inference
         self.benchmark = benchmark
         self.queue = WorkQueue(config.output_dir / "queue")
@@ -144,6 +164,9 @@ class ParallelBenchmarkRuntime:
         # Seconds from evaluation start at which the controller first saw each work item completed.
         self.item_completion_s: dict[str, float] = {}
         self.evaluation_started_s = 0.0
+        # Items and episodes an interrupted run already evaluated, when this pass resumes it.
+        self.prior_item_ids: set[str] = set()
+        self.prior_record_ids: set[str] = set()
 
     def run(
         self,
@@ -178,13 +201,21 @@ class ParallelBenchmarkRuntime:
             items, shard_metadata = shard
         else:
             shard_metadata = None
+        previous = None
+        if self.config.resume and self.config.probe_limits is None:
+            previous = read_json(self.config.output_dir / "manifest.json")
+            if previous is not None and previous.get("items"):
+                # Checked before the Policy loads: the run's items, in the order it handed them out.
+                items = resumed_items(previous, items)
+            else:
+                previous = None  # The run stopped before its evaluation began: start it over.
         total_records = sum(item.expected_results for item in items)
         benchmark_metadata = self.benchmark.metadata()
         self.config.output_dir.mkdir(parents=True, exist_ok=True)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         events_path = self.config.output_dir / "events.jsonl"
-        events_path.write_text("", encoding="utf-8")
-        self.queue.initialize(items)
+        if previous is None:
+            events_path.write_text("", encoding="utf-8")
         self._clear_worker_state()
         append_event(events_path, {"type": "phase", "phase": "server-starting"})
         previous_replicas = set(self.server_pool.contexts)
@@ -244,18 +275,32 @@ class ParallelBenchmarkRuntime:
             },
         )
         policy_io = self.inference.execution_contract().to_dict()
-        atomic_json(
-            self.config.output_dir / "manifest.json",
-            {
-                "sdk_version": 1,
-                "benchmark": benchmark_metadata,
-                "policy_io": policy_io,
-                "items": [item.to_dict() for item in items],
-                "total_records": total_records,
-                **({"profile": True} if self.config.profile else {}),
-                **({"shard": shard_metadata} if shard_metadata is not None else {}),
-            },
-        )
+        task_seconds = self.config.task_seconds
+        if not task_seconds and self.task_seconds_for is not None:
+            task_seconds = self.task_seconds_for(policy_io)
+        resumes: list[dict[str, Any]] = []
+        if previous is not None:
+            remaining_items = self._resume_queue(previous, policy_io, events_path)
+            resumes = list(previous["resumes"])
+        else:
+            if task_seconds and self.config.probe_limits is None:
+                items = longest_first(items, task_seconds)
+            self.queue.initialize(items)
+            remaining_items = len(items)
+            atomic_json(
+                self.config.output_dir / "manifest.json",
+                {
+                    "sdk_version": 1,
+                    **({"request": dict(self.config.request)} if self.config.request is not None else {}),
+                    "benchmark": benchmark_metadata,
+                    "policy_io": policy_io,
+                    "items": [item.to_dict() for item in items],
+                    "total_records": total_records,
+                    **({"profile": True} if self.config.profile else {}),
+                    **({"shard": shard_metadata} if shard_metadata is not None else {}),
+                    "execution": {"concurrency": self.config.concurrency, "replicas": self.config.replicas},
+                },
+            )
         maximum_workers = self.server_pool.maximum_workers_per_replica()
         if maximum_workers is not None and self.config.concurrency > self.config.replicas * maximum_workers:
             self._stop_owned_server_pool()
@@ -263,7 +308,6 @@ class ParallelBenchmarkRuntime:
                 f"concurrency {self.config.concurrency} exceeds policy capacity "
                 f"{self.config.replicas * maximum_workers}"
             )
-        inference_offsets = self._inference_metric_offsets()
         sampler = GpuSampler(gpu_devices=self.config.gpu_devices)
         before_cpu = read_cpu_stat()
         sampler.start()
@@ -273,7 +317,7 @@ class ParallelBenchmarkRuntime:
             append_event(events_path, {"type": "phase", "phase": "workers-starting"})
             runtime_prepare_started = time.monotonic()
             with benchmark_phase(phase_timing_callback, "runtime_prepare_s"):
-                self._start_workers(min(self.config.concurrency, len(items)))
+                self._start_workers(max(1, min(self.config.concurrency, remaining_items)))
                 self.initial_workers_per_gpu = self._workers_per_gpu()
                 self._wait_workers_ready(events_path, total_records, probe_deadline)
                 runtime_prepare_s = time.monotonic() - runtime_prepare_started
@@ -295,6 +339,10 @@ class ParallelBenchmarkRuntime:
             self.queue.request_stop()
             samples = sampler.stop()
             self._stop_workers()
+            # A benchmark may own processes its Workers share (RoboTwin's render services).
+            close_benchmark = getattr(self.benchmark, "close", None)
+            if close_benchmark is not None:
+                close_benchmark()
             inference_metadata = self.inference.metadata()
             self._stop_owned_server_pool()
         elapsed_s = time.monotonic() - started
@@ -308,9 +356,19 @@ class ParallelBenchmarkRuntime:
         validate_terminal_accounting(results, total_records)
         standard = aggregate_standard_results(results, total_records)
         standard["elapsed_s"] = elapsed_s
-        standard["steps_per_s"] = standard["total_steps"] / max(elapsed_s, 1e-9)
-        standard["episodes_per_s"] = standard["episodes"] / max(elapsed_s, 1e-9)
-        steady = steady_throughput(results, self.item_completion_s)
+        # A resumed pass's rates count only the episodes it evaluated itself.
+        evaluated = [
+            record for result in results for record in result.records
+            if record.record_id not in self.prior_record_ids
+        ]
+        standard["steps_per_s"] = sum(record.steps for record in evaluated) / max(elapsed_s, 1e-9)
+        standard["episodes_per_s"] = len(evaluated) / max(elapsed_s, 1e-9)
+        if resumes:
+            standard["resumed_episodes"] = len(self.prior_record_ids)
+        steady = steady_throughput(
+            [result for result in results if result.item_id not in self.prior_item_ids],
+            self.item_completion_s,
+        )
         if steady is not None:
             standard["steady_steps_per_s"] = steady["steps_per_s"]
             standard["steady_window"] = steady
@@ -329,7 +387,9 @@ class ParallelBenchmarkRuntime:
             },
             "record_success": {
                 record.record_id: record.success for result in results for record in result.records
+                if record.metadata.get("success_metric") != "return"
             },
+            **({"resume": {"resumes": resumes}} if resumes else {}),
             "inference": inference_metadata,
             "policy_io": policy_io,
             "benchmark": benchmark_metadata,
@@ -340,6 +400,10 @@ class ParallelBenchmarkRuntime:
                 "cpu": cpu_window(before_cpu, read_cpu_stat(), elapsed_s, cpu_quota()),
                 "gpu": gpu_window(samples, self.config.gpu_count),
                 "gpu_samples": len(samples),
+                "host": {
+                    "peak_memory_bytes": max(sampler.host_memory_samples, default=None),
+                    "limit_bytes": self.config.host_memory_bytes or host_memory_limit(),
+                },
             },
             "recovery": {
                 "worker_failures": self.failure_events,
@@ -351,13 +415,6 @@ class ParallelBenchmarkRuntime:
                 "final_workers_per_gpu": surviving_workers_per_gpu,
             },
         }
-        inference_events = [
-            event
-            for path in sorted(self.server_pool.output_dir.glob("inference-metrics-*.jsonl"))
-            for event in read_jsonl_since(path, inference_offsets.get(path, 0))
-        ]
-        if inference_events:
-            output["inference_metrics"] = summarize_events(inference_events)
         output["runtime"]["output_dir"] = str(self.config.output_dir)
         atomic_json(self.config.output_dir / "result.json", output)
         append_event(events_path, {"type": "complete", **standard})
@@ -405,12 +462,6 @@ class ParallelBenchmarkRuntime:
                 "action": "abort",
             },
         )
-
-    def _inference_metric_offsets(self) -> dict[Path, int]:
-        return {
-            path: path.stat().st_size
-            for path in self.server_pool.output_dir.glob("inference-metrics-*.jsonl")
-        }
 
     def _start_workers(self, worker_count: int) -> None:
         execution_contract = self.inference.execution_contract()
@@ -495,7 +546,36 @@ class ParallelBenchmarkRuntime:
 
         seen_s = time.monotonic() - self.evaluation_started_s
         for item_id in item_ids:
-            self.item_completion_s.setdefault(item_id, seen_s)
+            if item_id not in self.prior_item_ids:
+                self.item_completion_s.setdefault(item_id, seen_s)
+
+    def _resume_queue(self, previous: dict[str, Any], policy_io: dict[str, Any], events_path: Path) -> int:
+        """Continue the queue of the interrupted run, record the resume and return the items left."""
+
+        if previous.get("policy_io") != policy_io:
+            self._stop_owned_server_pool()
+            before, after = previous.get("policy_io") or {}, policy_io
+            fields = sorted(key for key in set(before) | set(after) if before.get(key) != after.get(key))
+            raise ResumeRefused(
+                f"--resume: the Policy negotiated another contract than the run's ({', '.join(fields)}); "
+                "run it with a new --output-dir"
+            )
+        keep_partial = bool(getattr(self.benchmark, "resumes_within_item", False))
+        counts = self.queue.resume(keep_partial=keep_partial)
+        observed, completed_ids = self.queue.observe()
+        self.prior_item_ids = set(completed_ids)
+        self.prior_record_ids = {record.record_id for result in observed for record in result.records}
+        resume = {
+            "resumed_at": utc_now(),
+            "within_item": keep_partial,
+            "concurrency": self.config.concurrency,
+            "replicas": self.config.replicas,
+            **counts,
+        }
+        previous["resumes"] = [*previous.get("resumes", ()), resume]
+        atomic_json(self.config.output_dir / "manifest.json", previous)
+        append_event(events_path, {"type": "resume", **resume})
+        return counts["pending_items"]
 
     def _check_replicas(self, events_path: Path, total_records: int) -> None:
         try:
@@ -640,8 +720,11 @@ class ParallelBenchmarkRuntime:
         return {
             "requested_workers": self.config.concurrency,
             "initial_workers": sum(self.initial_workers_per_gpu.values()),
+            # A Worker that exited for a planned recycle after the last exit scan is
+            # restarted by the next scan; it is not a lost Worker.
             "final_workers": sum(
-                managed.process.poll() is None for managed in self.workers.values()
+                managed.process.poll() is None or self._is_planned_recycle(worker_id, managed)
+                for worker_id, managed in self.workers.items()
             ),
             "worker_failures": len(self.failure_events),
             "oom_events": sum(
@@ -691,6 +774,7 @@ class ParallelBenchmarkRuntime:
             for worker_id, managed in self.workers.items()
             if self.worker_contexts[worker_id].gpu_slot == gpu_slot
             and managed.process.poll() is not None
+            and not self._is_planned_recycle(worker_id, managed)
         ]
         for worker_id, managed in late_failures:
             failed_by_id[worker_id] = managed

@@ -7,9 +7,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
-from contextlib import ExitStack
+import threading
+import traceback
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -18,14 +22,15 @@ from roboscope_kit.benchmark_specs import (
     BenchmarkName,
     BenchmarkSpec,
     MetaworldBenchmarkDefinition,
+    benchmark_camera_support,
+    benchmark_rendered_image_features,
     get_benchmark_spec,
 )
+from roboscope_kit.policy import DEFAULT_EVAL_MODE, EVAL_MODES
 from roboscope_kit.policy_config import PolicyRuntimeConfig, load_policy_runtime_config
-from roboscope_kit.runtime.benchmarks.metaworld.config import (
-    load_evaluation_config,
-    resolve_evaluation_config,
-)
+from roboscope_kit.runtime.benchmarks.metaworld.config import resolve_evaluation_config
 
+from .adapters import CPU_DEVICE
 from .autotune import (
     ProbeLimits,
     ProbeProgressFn,
@@ -36,7 +41,7 @@ from .autotune import (
     run_autotune,
 )
 from .cuda_mps import CudaMpsSession
-from .factories import BenchmarkFactory, BenchmarkRunRequest
+from .factories import BenchmarkFactory, BenchmarkRunRequest, check_trace_request
 from .manifest import (
     BenchmarkManifest,
     load_benchmark_manifest,
@@ -45,28 +50,98 @@ from .nsys import require_nsys
 from .orchestrator import ParallelBenchmarkRuntime, RuntimeConfig, append_event
 from .output import reserve_output_directory
 from .policy_process import PolicyProcessAdapter
+from .processes import reap_children_on_exit
 from .queue import atomic_json
 from .registry import benchmark_factory
+from .resources import cpu_quota, host_memory_limit
+from .resume import ResumeRefused, check_resume, read_json
+from .run_cache import CACHE_MODES, RunCache, checkpoint_identity, gpu_models, task_seconds_from_queues
+from .selection import Selection, parse_tasks
 from .sharding import DEFAULT_EPISODES_PER_SHARD, shard_build
 from .timing import BenchmarkTimingRecorder, PhaseTimingCallback, benchmark_phase
+from .video import VIDEO_MODES, check_video_request
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--benchmark", choices=tuple(item.value for item in BenchmarkName), required=True)
-    parser.add_argument("--suite")
+    parser.add_argument(
+        "--benchmark",
+        choices=tuple(item.value for item in BenchmarkName),
+        required=True,
+        help="benchmark to evaluate or self-test",
+    )
+    parser.add_argument(
+        "--suite",
+        help="benchmark suite to evaluate; required for evaluation, not for --self-test",
+    )
     parser.add_argument("--checkpoint-source", type=Path, help="absolute path to a local checkpoint")
     parser.add_argument(
         "--output-dir", type=Path, required=True,
         help="new or empty run directory; directories containing only errors.jsonl can be retried",
     )
-    parser.add_argument("--episodes", type=int)
-    parser.add_argument("--quick-test", action="store_true")
-    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue the interrupted run in --output-dir: keep its completed episodes and evaluate the "
+        "rest; the command must match the run's",
+    )
+    parser.add_argument(
+        "--episodes",
+        type=int,
+        help="evaluate the first N episodes of every task (CALVIN: the first N sequences; SimplerEnv: of "
+        "every variant)",
+    )
+    parser.add_argument(
+        "--tasks",
+        metavar="TASK[,TASK...]",
+        help="evaluate only these tasks of the suite; LIBERO benchmarks take task ids",
+    )
+    parser.add_argument(
+        "--quick-test",
+        action="store_true",
+        help="run a short real evaluation with one Worker and one Server",
+    )
+    parser.add_argument(
+        "--videos",
+        choices=VIDEO_MODES,
+        help="episodes that keep a video in <output-dir>/videos/: none (default), all, failures or "
+        "successes; a quick test records only when given; LIBERO benchmarks only",
+    )
+    parser.add_argument(
+        "--max-videos",
+        type=int,
+        metavar="N",
+        help="keep at most N videos across the run's Workers; needs --videos",
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="[experimental] record per-step privileged simulator state in <output-dir>/trace/ for failure "
+        "attribution; LIBERO only",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        metavar="N",
+        help="[experimental] run each episode N times from the same initial state to measure stability "
+        "(diagnostic, not an official score); LIBERO only",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="run benchmark runtime checks without loading the Policy",
+    )
     parser.add_argument(
         "--cuda-mps",
         action="store_true",
         help="run the Policy replicas under a private NVIDIA CUDA MPS daemon (default: off)",
+    )
+    parser.add_argument(
+        "--eval-mode",
+        choices=EVAL_MODES,
+        default=DEFAULT_EVAL_MODE,
+        help="evaluation consistency mode: strict (default, protocol-faithful) or fast "
+        "(opt-in throughput optimizations that may introduce small numeric or per-episode differences)",
     )
     parser.add_argument(
         "--shard-index",
@@ -85,9 +160,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_EPISODES_PER_SHARD,
         help="episode budget per shard when --shard-count is omitted",
     )
-    parser.add_argument("--benchmark-manifest", type=Path, required=True)
+    parser.add_argument(
+        "--benchmark-manifest",
+        type=Path,
+        required=True,
+        help="benchmark manifest (benchmark-manifest.json) defining suites, runtime paths, and defaults",
+    )
     parser.add_argument("--policy-config", type=Path, help="Policy process contract (roboscope-policy.json)")
-    parser.add_argument("--evaluation-config", type=Path)
     parser.add_argument(
         "--profile",
         action="store_true",
@@ -98,6 +177,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--autotune-strategy",
         help=f"K/g autotune strategy, one of {', '.join(autotune_strategies())}; overrides the "
         "manifest's autotune_strategy",
+    )
+    parser.add_argument(
+        "--run-cache",
+        choices=CACHE_MODES,
+        default="use",
+        help="reuse this host's earlier search result and per-task episode times (use, the default), "
+        "search again and overwrite them (refresh), or neither read nor write them (off)",
     )
     parser.add_argument(
         "--concurrency",
@@ -121,6 +207,9 @@ class EvaluationPlan:
     evaluation_config: dict[str, Any] | None
     gpu_devices: tuple[str, ...]
     shard_kwargs: dict[str, Any]
+    selection: Selection
+    # What this run evaluates; manifest.json keeps it so that --resume can check a command against it.
+    identity: dict[str, Any] | None = None
 
 
 def _record_error(output_dir: Path, exc: Exception) -> None:
@@ -131,6 +220,7 @@ def _record_error(output_dir: Path, exc: Exception) -> None:
             "component": "runtime",
             "error_type": type(exc).__name__,
             "message": str(exc),
+            "traceback": "".join(traceback.format_exception(exc)),
         },
     )
 
@@ -140,18 +230,43 @@ def _cli_error(exc: Exception) -> int:
     return 1
 
 
+@contextmanager
+def exit_on_termination() -> Iterator[None]:
+    """Turn SIGTERM and SIGHUP into ``SystemExit`` so cleanup runs.
+
+    Workers, Policy replicas and the CUDA MPS daemon run in their own sessions, so
+    a signal to the CLI's process group does not reach them. Without this, the
+    default action ends the CLI before its ``finally`` blocks stop them.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    # Keep a handler someone else installed, such as nohup ignoring SIGHUP.
+    signals = [name for name in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(name) == signal.SIG_DFL]
+
+    def stop(signum, frame) -> None:
+        for name in signals:  # A repeated signal must not interrupt the cleanup.
+            signal.signal(name, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    previous = {name: signal.signal(name, stop) for name in signals}
+    try:
+        yield
+    finally:
+        for name, handler in previous.items():
+            signal.signal(name, handler)
+
+
 def main(argv: list[str] | None = None) -> int:
+    with exit_on_termination():
+        return _main(argv)
+
+
+def _main(argv: list[str] | None) -> int:
     args = parse_args(argv)
     try:
         benchmark = BenchmarkName(args.benchmark)
-        if args.autotune_strategy not in (None, *autotune_strategies()):
-            raise ValueError(f"--autotune-strategy must be one of {autotune_strategies()}")
-        manifest = load_benchmark_manifest(args.benchmark_manifest)
-        if args.autotune_strategy is not None:
-            manifest = replace(
-                manifest,
-                defaults={**manifest.defaults, "autotune_strategy": args.autotune_strategy},
-            )
+        manifest = _load_manifest(args)
         factory = benchmark_factory(benchmark)
         if args.self_test:
             manifest.validate_request(benchmark, None)
@@ -169,11 +284,18 @@ def main(argv: list[str] | None = None) -> int:
 
     with ExitStack() as stack:
         try:
-            stack.enter_context(reserve_output_directory(args.output_dir))
-        except OSError as exc:
+            resume = bool(getattr(args, "resume", False))
+            lock = stack.enter_context(reserve_output_directory(args.output_dir, resume=resume))
+            if plan is not None and resume:
+                # Refused before the Policy loads, leaving the run's directory as it is.
+                check_resume(args.output_dir, plan.identity)
+        except (OSError, ResumeRefused) as exc:
             return _cli_error(exc)
+        stack.enter_context(reap_children_on_exit(lock))
         timing_recorder = None
         try:
+            if plan is not None and read_json(args.output_dir / "manifest.json") is None:
+                atomic_json(args.output_dir / "manifest.json", {"sdk_version": 1, "request": plan.identity})
             if args.self_test:
                 result = factory.self_test(manifest, args.output_dir)
                 atomic_json(args.output_dir / "self-test.json", result)
@@ -190,12 +312,148 @@ def main(argv: list[str] | None = None) -> int:
                 timing_recorder.close()
 
 
+def check_request(argv: list[str]) -> str | None:
+    """Why an evaluation with these arguments would be refused, or ``None``.
+
+    Only reads: it needs no GPU, starts nothing and leaves the output directory alone.
+    """
+
+    args = parse_args(argv)
+    try:
+        benchmark = BenchmarkName(args.benchmark)
+        manifest = _load_manifest(args)
+        _check_evaluation(args, benchmark, manifest, benchmark_factory(benchmark))
+    except (ValueError, OSError, RuntimeError) as exc:  # Anything else is a defect, not a refusal.
+        return " ".join(str(exc).splitlines())
+    return None
+
+
+def check_resume_request(argv: list[str]) -> str | None:
+    """Why ``--resume`` with these arguments would be refused, also by the run's request, or ``None``.
+
+    A complete run is not refused here: a command of several suites skips it. Only reads, like
+    :func:`check_request`.
+    """
+
+    args = parse_args(argv)
+    try:
+        benchmark = BenchmarkName(args.benchmark)
+        manifest = _load_manifest(args)
+        factory = benchmark_factory(benchmark)
+        policy, _spec, evaluation_config, selection = _check_evaluation(args, benchmark, manifest, factory)
+        identity = _run_identity(args, benchmark, manifest, policy, evaluation_config, selection)
+        check_resume(args.output_dir, identity, allow_complete=True)
+    except (ValueError, OSError, RuntimeError) as exc:
+        return " ".join(str(exc).splitlines())
+    return None
+
+
+def _load_manifest(args: argparse.Namespace) -> BenchmarkManifest:
+    if args.autotune_strategy not in (None, *autotune_strategies()):
+        raise ValueError(f"--autotune-strategy must be one of {autotune_strategies()}")
+    manifest = load_benchmark_manifest(args.benchmark_manifest)
+    if args.autotune_strategy is not None:
+        manifest = replace(
+            manifest,
+            defaults={**manifest.defaults, "autotune_strategy": args.autotune_strategy},
+        )
+    return manifest
+
+
 def _preflight_evaluation(
     args: argparse.Namespace,
     benchmark: BenchmarkName,
     manifest,
     factory: BenchmarkFactory,
 ) -> EvaluationPlan:
+    policy, benchmark_spec, evaluation_config, selection = _check_evaluation(
+        args, benchmark, manifest, factory
+    )
+    gpu_devices = detect_gpu_devices()
+    if not gpu_devices:
+        if manifest.defaults.get("requires_gpu", True):
+            raise RuntimeError("benchmark runtime requires at least one visible GPU")
+        if args.cuda_mps:
+            raise ValueError("--cuda-mps needs a visible GPU")
+        gpu_devices = (CPU_DEVICE,)
+    fixed = args.concurrency is not None
+    if not fixed and not args.quick_test and args.autotune_strategy is None:
+        # A manifest may fix K/g for a workload too small to search, as the toy benchmark's does.
+        concurrency, replicas = manifest.defaults.get("concurrency"), manifest.defaults.get("replicas")
+        if concurrency is not None and replicas is not None:
+            args.concurrency, args.replicas = int(concurrency), int(replicas)
+    if selection.partial and selection.inexact and not args.quick_test:
+        print(
+            f"{benchmark.value}: a reduced run may not reproduce these episodes of the full evaluation; "
+            f"{selection.inexact}",
+            file=sys.stderr,
+        )
+    resume = bool(getattr(args, "resume", False))
+    if resume and selection.inexact and not args.quick_test:
+        print(
+            f"{benchmark.value}: a resumed run may not reproduce the episodes an uninterrupted run would "
+            f"have evaluated; {selection.inexact}",
+            file=sys.stderr,
+        )
+    if resume and benchmark is BenchmarkName.RLBENCH and not args.quick_test and not selection.partial:
+        print(
+            "rlbench: formal mode evaluates the whole suite as one work item in one simulator process, so "
+            "--resume does not help: it evaluates the suite again from its first episode",
+            file=sys.stderr,
+        )
+    return EvaluationPlan(
+        policy, benchmark_spec, evaluation_config, gpu_devices, _shard_kwargs(args, manifest), selection,
+        _run_identity(args, benchmark, manifest, policy, evaluation_config, selection),
+    )
+
+
+def _run_identity(
+    args: argparse.Namespace,
+    benchmark: BenchmarkName,
+    manifest: BenchmarkManifest,
+    policy: PolicyRuntimeConfig,
+    evaluation_config: dict[str, Any] | None,
+    selection: Selection,
+) -> dict[str, Any]:
+    """Everything that decides which episodes a run evaluates and how; a resume must match all of it."""
+
+    tasks = parse_tasks(args.tasks)
+    build = shard_build(manifest)
+    record: dict[str, Any] = {
+        "benchmark": benchmark.value,
+        "suite": args.suite,
+        "tasks": list(tasks) if tasks is not None else None,
+        "episodes": args.episodes,
+        "selection": selection.describe(),
+        "quick_test": bool(args.quick_test),
+        "eval_mode": args.eval_mode,
+        "shard": (
+            {"index": args.shard_index, "count": args.shard_count, "episodes": args.shard_episodes}
+            if args.shard_index is not None else None
+        ),
+        "checkpoint": checkpoint_identity(args.checkpoint_source),
+        "policy": {
+            "command": list(policy.command),
+            "cwd": str(policy.cwd),
+            "benchmark_config": policy.benchmark_config,
+        },
+        "evaluation_config": evaluation_config,
+        "kit_version": build["kit_version"],
+        "benchmark_manifest_sha256": build["manifest_sha256"],
+    }
+    if getattr(args, "trace", False):
+        record["trace"] = True
+    if getattr(args, "repeats", None) is not None:
+        record["repeats"] = args.repeats
+    return record
+
+
+def _check_evaluation(
+    args: argparse.Namespace,
+    benchmark: BenchmarkName,
+    manifest: BenchmarkManifest,
+    factory: BenchmarkFactory,
+) -> tuple[PolicyRuntimeConfig, BenchmarkSpec, dict[str, Any] | None, Selection]:
     if not args.suite:
         raise ValueError("--suite is required for benchmark evaluation")
     if not args.checkpoint_source:
@@ -204,6 +462,8 @@ def _preflight_evaluation(
         raise ValueError("--policy-config is required for benchmark evaluation")
     if args.episodes is not None and args.episodes < 1:
         raise ValueError("--episodes must be positive")
+    check_video_request(benchmark, getattr(args, "videos", None), getattr(args, "max_videos", None))
+    check_trace_request(benchmark, bool(getattr(args, "trace", False)), getattr(args, "repeats", None))
     if args.quick_test and args.shard_index is not None:
         raise ValueError("--quick-test cannot be combined with sharding")
     if benchmark is BenchmarkName.RLBENCH and args.shard_index is not None:
@@ -224,6 +484,12 @@ def _preflight_evaluation(
         if not args.quick_test and not fixed:
             raise ValueError("--profile requires --quick-test or --concurrency and --replicas")
         require_nsys()
+    if getattr(args, "resume", False) and args.profile:
+        raise ValueError("--profile captures a run's first episodes and cannot be combined with --resume")
+    if getattr(args, "resume", False) and args.autotune_strategy is not None:
+        raise ValueError(
+            "--resume continues with the run's K/g and cannot be combined with --autotune-strategy"
+        )
     if args.shard_count is not None and args.shard_index is None:
         raise ValueError("--shard-count requires --shard-index")
     if args.shard_index is not None and args.shard_index < 0:
@@ -236,13 +502,31 @@ def _preflight_evaluation(
     factory.validate_suite(args.suite)
     _validate_checkpoint(args.checkpoint_source)
     policy = load_policy_runtime_config(args.policy_config)
-    evaluation_config = _resolve_evaluation_config(benchmark, args.evaluation_config, policy)
+    evaluation_config = _resolve_evaluation_config(benchmark, policy)
     benchmark_spec = _build_benchmark_spec(benchmark, args.suite, evaluation_config)
-    gpu_devices = detect_gpu_devices()
-    if not gpu_devices:
-        raise RuntimeError("benchmark runtime requires at least one visible GPU")
-    return EvaluationPlan(
-        policy, benchmark_spec, evaluation_config, gpu_devices, _shard_kwargs(args, manifest),
+    request = _run_request(args, benchmark, args.checkpoint_source)
+    return policy, benchmark_spec, evaluation_config, factory.selection(request, manifest)
+
+
+def _run_request(
+    args: argparse.Namespace,
+    benchmark: BenchmarkName,
+    checkpoint: Path,
+    evaluation_config_path: Path | None = None,
+) -> BenchmarkRunRequest:
+    return BenchmarkRunRequest(
+        benchmark=benchmark,
+        suite=args.suite,
+        checkpoint_path=checkpoint,
+        output_dir=args.output_dir,
+        episodes=args.episodes,
+        quick_test=args.quick_test,
+        evaluation_config_path=evaluation_config_path,
+        tasks=parse_tasks(args.tasks),
+        videos=getattr(args, "videos", None),
+        max_videos=getattr(args, "max_videos", None),
+        trace=bool(getattr(args, "trace", False)),
+        repeats=getattr(args, "repeats", None),
     )
 
 
@@ -268,20 +552,36 @@ def _run_evaluation(
     if plan.evaluation_config is not None:
         evaluation_config_path = args.output_dir / "evaluation-config.json"
         atomic_json(evaluation_config_path, plan.evaluation_config)
-    request = BenchmarkRunRequest(
-        benchmark=benchmark,
-        suite=args.suite,
-        checkpoint_path=checkpoint,
-        output_dir=args.output_dir,
-        episodes=args.episodes,
-        quick_test=args.quick_test,
-        evaluation_config_path=evaluation_config_path,
-    )
+    request = _run_request(args, benchmark, checkpoint, evaluation_config_path)
     policy = plan.policy
     benchmark_spec = plan.benchmark_spec
     gpu_devices = plan.gpu_devices
     shard_kwargs = plan.shard_kwargs
+    if benchmark is BenchmarkName.MANISKILL and shard_kwargs:
+        from roboscope_kit.runtime.benchmarks.maniskill.shard_identity import shard_input_identity
+
+        with benchmark_phase(phase_timing_callback, "checkpoint_identity_s"):
+            shard_kwargs = {
+                **shard_kwargs,
+                "shard_build": {
+                    **shard_kwargs["shard_build"],
+                    **shard_input_identity(checkpoint, policy),
+                },
+            }
     fixed = args.concurrency is not None
+    resume = bool(getattr(args, "resume", False))
+    run_kwargs: dict[str, Any] = {"request": getattr(plan, "identity", None), "resume": resume}
+    resumed_mode = False
+    if getattr(args, "resume", False) and not fixed and not args.quick_test:
+        # A resume keeps the run's K/g rather than searching again; --concurrency/--replicas override it.
+        execution = (read_json(args.output_dir / "manifest.json") or {}).get("execution") or {}
+        if execution.get("concurrency") and execution.get("replicas"):
+            args.concurrency, args.replicas = int(execution["concurrency"]), int(execution["replicas"])
+            fixed = resumed_mode = True
+    prepare_runtime = getattr(factory, "prepare_runtime", None)
+    if callable(prepare_runtime):
+        prepare_runtime(request, manifest, all_suite_profiles=not args.quick_test and not fixed)
+    run_cache = _open_run_cache(args, benchmark, manifest, plan, checkpoint)
     cuda_mps: CudaMpsSession | None = None
     try:
         if args.cuda_mps:
@@ -293,7 +593,8 @@ def _run_evaluation(
             if args.quick_test:
                 selected = {"k": 1, "g": 1, "mode": "quick-test"}
             else:
-                selected = {"k": args.concurrency, "g": args.replicas, "mode": "fixed"}
+                mode = "resumed" if resumed_mode else "fixed"
+                selected = {"k": args.concurrency, "g": args.replicas, "mode": mode}
             with autotune_phase(phase_timing_callback):
                 pass
             output = run_candidate(
@@ -311,6 +612,9 @@ def _run_evaluation(
                 shard_kwargs=shard_kwargs,
                 cuda_mps=cuda_mps,
                 profile=args.profile,
+                task_seconds_for=run_cache.task_seconds_for,
+                eval_mode=args.eval_mode,
+                run_kwargs=run_kwargs,
             )
         else:
             output, selected = _autotuned_run(
@@ -324,35 +628,85 @@ def _run_evaluation(
                 phase_timing_callback,
                 shard_kwargs=shard_kwargs,
                 cuda_mps=cuda_mps,
+                run_cache=run_cache,
+                eval_mode=args.eval_mode,
+                run_kwargs=run_kwargs,
             )
     finally:
         if cuda_mps is not None:
             cuda_mps.stop()
+    execution_contract = (output.get("inference") or {}).get("execution_contract") or {}
+    if not args.quick_test:
+        run_cache.bind(execution_contract)
+        recovery = output.get("recovery") or {}
+        if recovery.get("oom_events") or recovery.get("worker_failures"):
+            # A run that ran out of memory or lost a Worker finished on a scaled-down or retried
+            # configuration, so neither its K/g nor its task times describe a healthy run.
+            run_cache.forget_selection(borrowed="full_evaluation" in selected)
+        else:
+            run_cache.store(
+                selection=selected if selected.get("mode") == "dynamic-probe" else None,
+                task_seconds=task_seconds_from_queues([args.output_dir / "queue"]),
+            )
+    output["selection"] = plan.selection.describe()
     output["autotune"] = selected
+    output["run_cache"] = run_cache.describe()
     output["cuda_mps"] = cuda_mps.metadata() if cuda_mps is not None else {"enabled": False}
+    output["eval_mode"] = args.eval_mode
+    output["active_fast_optimizations"] = list(execution_contract.get("active_fast_optimizations") or ())
     atomic_json(args.output_dir / "result.json", output)
     return 0
 
 
+def _open_run_cache(
+    args: argparse.Namespace,
+    benchmark: BenchmarkName,
+    manifest: BenchmarkManifest,
+    plan: EvaluationPlan,
+    checkpoint: Path,
+) -> RunCache:
+    """The run cache entry of this host, workload, checkpoint and Policy."""
+
+    mode = "off" if args.quick_test or args.profile else args.run_cache
+    fields: dict[str, Any] = {}
+    if mode != "off":
+        fields = {
+            **shard_build(manifest),
+            "benchmark": benchmark.value,
+            "suite": args.suite,
+            "episodes": args.episodes,
+            "evaluation_config": plan.evaluation_config,
+            "checkpoint": checkpoint_identity(checkpoint),
+            "policy_config": args.policy_config.read_text(encoding="utf-8"),
+            "gpu_models": gpu_models(plan.gpu_devices),
+            "cpu_cores": cpu_quota(),
+            "host_memory_bytes": host_memory_limit(),
+            "cuda_mps": bool(args.cuda_mps),
+            "eval_mode": getattr(args, "eval_mode", DEFAULT_EVAL_MODE),
+        }
+    requested = args.tasks is not None or args.episodes is not None
+    if mode == "off" or not requested:
+        return RunCache(mode, fields)
+    # A reduced run starts from the K/g of this host's full evaluation when there is one.
+    full = RunCache("use", {**fields, "episodes": None}) if plan.selection.partial else None
+    if args.tasks is not None:
+        fields["tasks"] = list(plan.selection.tasks)
+    return RunCache(mode, fields, full=full)
+
+
 def _resolve_evaluation_config(
     benchmark: BenchmarkName,
-    path: Path | None,
     policy: PolicyRuntimeConfig,
 ) -> dict[str, Any] | None:
-    """Resolve the benchmark evaluation config without writing run artifacts.
+    """Resolve the MetaWorld camera configuration without writing run artifacts.
 
-    Priority is an explicit ``--evaluation-config`` file, then the Policy file's
-    ``benchmark_config`` declaration, then the default. Every worker and
-    the Policy ``load`` spec therefore consume the same resolved object.
+    The Policy file's ``benchmark_config.metaworld`` declaration applies when present, otherwise the
+    default camera. Every worker and the Policy ``load`` spec consume the same resolved object.
     """
 
     if benchmark is not BenchmarkName.METAWORLD:
-        if path is not None:
-            raise ValueError("--evaluation-config is only supported for the metaworld benchmark")
         return None
-    declared = policy.benchmark_config.get("metaworld")
-    config = load_evaluation_config(path) if path is not None else resolve_evaluation_config(declared)
-    return config
+    return resolve_evaluation_config(policy.benchmark_config.get("metaworld"))
 
 
 def _build_benchmark_spec(
@@ -378,6 +732,9 @@ def _autotuned_run(
     phase_timing_callback: PhaseTimingCallback,
     shard_kwargs: dict[str, Any] | None = None,
     cuda_mps: CudaMpsSession | None = None,
+    run_cache: RunCache | None = None,
+    eval_mode: str = DEFAULT_EVAL_MODE,
+    run_kwargs: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Load the policy pool once, probe candidates against it, then run for real.
 
@@ -385,7 +742,9 @@ def _autotuned_run(
     probes grow it incrementally so every candidate measures the requested
     replica count without reloading replicas that are already running.
     Autotune probes always run the unsharded workload; sharding applies to the
-    final pass only.
+    final pass only. A run cache entry for this host replaces the search with its
+    selection, and its per-task episode times, with those of the probes, order the
+    final pass longest first.
     """
 
     gpu_count = len(gpu_devices)
@@ -394,9 +753,13 @@ def _autotuned_run(
         vram_per_gpu_bytes = detect_gpu_memory_bytes(gpu_devices)
         if vram_per_gpu_bytes is not None:
             defaults["vram_per_gpu_bytes"] = vram_per_gpu_bytes
+    if "host_memory_bytes" not in defaults:
+        host_memory_bytes = host_memory_limit()
+        if host_memory_bytes is not None:
+            defaults["host_memory_bytes"] = host_memory_bytes
     bounds = resolve_bounds(gpu_count, defaults)
     limits = resolve_limits(defaults)
-    shared = _build_inference(policy, request, manifest, benchmark_spec)
+    shared = _build_inference(policy, request, manifest, benchmark_spec, eval_mode=eval_mode)
     from .processes import InferencePool
 
     pool = InferencePool(
@@ -407,24 +770,55 @@ def _autotuned_run(
         ready_timeout_s=float(manifest.defaults.get("ready_timeout_s", 900)),
         cuda_mps=cuda_mps,
     )
+    cached = run_cache.reusable_selection() if run_cache is not None else None
     try:
+        if run_cache is not None and run_cache.has_sized_entries:
+            # Entries recorded at negotiated camera sizes are told apart by the Policy's execution
+            # contract, which is known once a replica has loaded; every probe and the final pass
+            # reuse that replica. Caches with only canonical entries are read as before.
+            with benchmark_phase(phase_timing_callback, "policy_load_s"):
+                pool.scale(gpu_count)
+            run_cache.bind(shared.execution_contract().to_dict())
+            cached = run_cache.reusable_selection()
         with autotune_phase(phase_timing_callback):
-            selected = run_autotune(
-                measure=lambda k, g, probe_limits, probe_progress: _measure_shared(
-                    factory,
-                    request,
-                    manifest,
-                    pool,
-                    gpu_devices,
-                    k,
-                    g,
-                    probe_limits,
-                    probe_progress,
-                    output_dir,
-                ),
-                output_dir=output_dir / "autotune",
-                bounds=bounds,
-                limits=limits,
+            if cached is not None:
+                borrowed = "full_evaluation" in cached
+                selected = {
+                    **cached,
+                    "mode": "cached-full-evaluation" if borrowed else "cached",
+                    "searched_mode": cached.get("mode"),
+                }
+                if borrowed:
+                    print(
+                        f"autotune: using K={cached['k']}, g={cached['g']} of this host's full evaluation "
+                        f"({cached['full_evaluation']})",
+                        file=sys.stderr,
+                    )
+            else:
+                selected = run_autotune(
+                    measure=lambda k, g, probe_limits, probe_progress: _measure_shared(
+                        factory,
+                        request,
+                        manifest,
+                        pool,
+                        gpu_devices,
+                        k,
+                        g,
+                        probe_limits,
+                        probe_progress,
+                        output_dir,
+                    ),
+                    output_dir=output_dir / "autotune",
+                    bounds=bounds,
+                    limits=limits,
+                )
+        # Probe episodes ran under other concurrencies; a formal run's times take precedence.
+        task_seconds = task_seconds_from_queues(sorted((output_dir / "autotune").glob("candidate-*/queue")))
+        if run_cache is not None:
+            task_seconds.update(
+                run_cache.task_seconds_for(shared.execution_contract().to_dict())
+                if pool.contexts
+                else run_cache.task_seconds
             )
         final = _run_with_pool(
             factory=factory,
@@ -438,13 +832,22 @@ def _autotuned_run(
             probe=False,
             phase_timing_callback=phase_timing_callback,
             shard_kwargs=shard_kwargs,
+            task_seconds=task_seconds or None,
+            run_kwargs=run_kwargs,
         )
         return final, selected
     finally:
         pool.stop()
 
 
-def _build_inference(policy, request, manifest, benchmark_spec: BenchmarkSpec) -> PolicyProcessAdapter:
+def _build_inference(
+    policy,
+    request,
+    manifest,
+    benchmark_spec: BenchmarkSpec,
+    *,
+    eval_mode: str = DEFAULT_EVAL_MODE,
+) -> PolicyProcessAdapter:
     return PolicyProcessAdapter(
         command=policy.command,
         checkpoint_path=request.checkpoint_path,
@@ -453,6 +856,15 @@ def _build_inference(policy, request, manifest, benchmark_spec: BenchmarkSpec) -
         benchmark_spec=benchmark_spec,
         cwd=policy.cwd,
         load_timeout_s=float(manifest.defaults.get("ready_timeout_s", 900)),
+        eval_mode=eval_mode,
+        camera_support=benchmark_camera_support(
+            benchmark_spec,
+            dict(manifest.defaults),
+            manifest.benchmark_protocols.get(request.benchmark),
+        ),
+        rendered_image_features=benchmark_rendered_image_features(
+            benchmark_spec, manifest.benchmark_protocols.get(request.benchmark)
+        ),
     )
 
 
@@ -496,6 +908,13 @@ def _shard_kwargs(args: argparse.Namespace, manifest: BenchmarkManifest) -> dict
     }
 
 
+def _manifest_host_memory(manifest: BenchmarkManifest) -> int | None:
+    """The manifest's ``host_memory_bytes``, which autotune uses in place of the detected limit."""
+
+    value = manifest.defaults.get("host_memory_bytes")
+    return int(value) if value else None
+
+
 def _run_with_pool(
     *,
     factory: BenchmarkFactory,
@@ -511,6 +930,8 @@ def _run_with_pool(
     phase_timing_callback: PhaseTimingCallback | None = None,
     progress_callback=None,
     shard_kwargs: dict[str, Any] | None = None,
+    task_seconds: dict[str, float] | None = None,
+    run_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     adapter = (
         factory.create_probe(request, manifest, concurrency) if probe else factory.create(request, manifest)
@@ -523,8 +944,11 @@ def _run_with_pool(
             concurrency=concurrency,
             base_port=int(manifest.defaults.get("base_port", 16694)),
             ready_timeout_s=float(manifest.defaults.get("ready_timeout_s", 900)),
+            host_memory_bytes=_manifest_host_memory(manifest),
             probe_limits=probe_limits,
+            task_seconds=task_seconds,
             **(shard_kwargs or {}),
+            **(run_kwargs or {}),
         ),
         inference=pool.adapter,
         benchmark=adapter,
@@ -552,11 +976,15 @@ def run_candidate(
     shard_kwargs: dict[str, Any] | None = None,
     cuda_mps: CudaMpsSession | None = None,
     profile: bool = False,
+    task_seconds: dict[str, float] | None = None,
+    task_seconds_for: Callable[[dict[str, Any]], Mapping[str, float]] | None = None,
+    eval_mode: str = DEFAULT_EVAL_MODE,
+    run_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     adapter = (
         factory.create_probe(request, manifest, concurrency) if probe else factory.create(request, manifest)
     )
-    inference = _build_inference(policy, request, manifest, benchmark_spec)
+    inference = _build_inference(policy, request, manifest, benchmark_spec, eval_mode=eval_mode)
     return ParallelBenchmarkRuntime(
         config=RuntimeConfig(
             output_dir=output_dir,
@@ -565,12 +993,16 @@ def run_candidate(
             concurrency=concurrency,
             base_port=int(manifest.defaults.get("base_port", 16694)),
             ready_timeout_s=float(manifest.defaults.get("ready_timeout_s", 900)),
+            host_memory_bytes=_manifest_host_memory(manifest),
             profile=profile,
+            task_seconds=task_seconds,
             **(shard_kwargs or {}),
+            **(run_kwargs or {}),
         ),
         inference=inference,
         benchmark=adapter,
         cuda_mps=cuda_mps,
+        task_seconds_for=task_seconds_for,
     ).run(phase_timing_callback=phase_timing_callback)
 
 
@@ -584,13 +1016,16 @@ def detect_gpu_devices() -> tuple[str, ...]:
             if len(devices) != len(set(devices)):
                 raise ValueError("CUDA_VISIBLE_DEVICES must contain unique device identifiers")
             return devices
-    result = subprocess.run(
-        ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except FileNotFoundError:  # No NVIDIA driver: this host has no GPU to offer.
+        return ()
     return tuple(line.strip() for line in result.stdout.splitlines() if line.strip())
 
 

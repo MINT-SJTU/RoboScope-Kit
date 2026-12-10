@@ -185,6 +185,9 @@ class MetaworldRuntimeConfig:
 class MetaworldBenchmarkAdapter:
     """Run the RoboScope MetaWorld MT50 Protocol v1 against an SDK Policy."""
 
+    # A resumed task replays the kept episodes' resets and continues with the next goal.
+    resumes_within_item = True
+
     def __init__(self, config: MetaworldRuntimeConfig) -> None:
         self.config = config
 
@@ -217,6 +220,8 @@ class MetaworldBenchmarkAdapter:
             "--worker-state-dir",
             str(context.state_dir),
         )
+        for feature, (height, width) in sorted(context.execution_contract.image_sizes.items()):
+            command += ("--image-size", f"{feature}={height}x{width}")
         return ProcessSpec(
             command=command,
             env={
@@ -229,7 +234,6 @@ class MetaworldBenchmarkAdapter:
                 "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 "MUJOCO_GL": self.config.render_backend,
                 "PYOPENGL_PLATFORM": self.config.render_backend,
-                "MUJOCO_EGL_DEVICE_ID": context.gpu_device,
                 "OMP_NUM_THREADS": threads,
                 "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads,

@@ -25,10 +25,13 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, TextIO
+
+from .processes import unwatch_process, watch_process
 
 # The kernel truncates process names to 15 bytes, which covers both
 # nvidia-cuda-mps-control and nvidia-cuda-mps-server.
@@ -64,6 +67,9 @@ class CudaMpsSession:
         self.max_clients = 0
         self._controller: subprocess.Popen | None = None
         self._controller_log: TextIO | None = None
+        # Replicas on different GPUs start in parallel; the control daemon refuses
+        # concurrent connections ("Cannot send command to MPS control daemon process").
+        self._control_lock = threading.Lock()
 
     # Lifecycle -----------------------------------------------------------
 
@@ -88,6 +94,7 @@ class CudaMpsSession:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        watch_process(self._controller.pid)
         try:
             self._wait_ready()
         except BaseException:
@@ -106,6 +113,8 @@ class CudaMpsSession:
                 except (CudaMpsError, subprocess.TimeoutExpired):
                     _stop_group(controller)
         finally:
+            if controller is not None:
+                unwatch_process(controller.pid)
             self._controller = None
             if self._controller_log is not None:
                 self._controller_log.close()
@@ -211,6 +220,10 @@ class CudaMpsSession:
             time.sleep(0.1)
 
     def _control(self, command: str) -> str:
+        with self._control_lock:
+            return self._control_unlocked(command)
+
+    def _control_unlocked(self, command: str) -> str:
         try:
             result = subprocess.run(
                 [self.control],

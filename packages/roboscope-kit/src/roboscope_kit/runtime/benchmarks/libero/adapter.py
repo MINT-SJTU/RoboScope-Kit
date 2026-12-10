@@ -23,6 +23,7 @@ from roboscope_kit.runtime.benchmark import (
     WorkResult,
 )
 from roboscope_kit.runtime.benchmark.kit_path import KIT_PACKAGE, kit_import_root
+from roboscope_kit.runtime.benchmark.video import VIDEOS_DIR, validate_video_options
 
 
 def _libero_paths(libero_home: Path) -> dict[str, Path]:
@@ -92,7 +93,10 @@ class LiberoRuntimeConfig:
     seed: int = 7
     settle_steps: int = 10
     render_backend: str = "egl"
-    save_videos: bool = False
+    video_mode: str = "none"
+    max_videos: int | None = None
+    trace: bool = False
+    repeats: int = 1
     cpu_threads: int = 1
 
     def __post_init__(self) -> None:
@@ -102,8 +106,13 @@ class LiberoRuntimeConfig:
             raise ValueError("LIBERO chunk size must be positive and settle steps cannot be negative")
         if self.cpu_threads < 1:
             raise ValueError("LIBERO cpu_threads must be positive")
+        if type(self.trace) is not bool:
+            raise ValueError("LIBERO trace must be a boolean")
+        if type(self.repeats) is not int or self.repeats < 1:
+            raise ValueError("LIBERO repeats must be a positive integer")
         if self.render_backend not in {"egl", "osmesa"}:
             raise ValueError(f"unsupported LIBERO render backend: {self.render_backend}")
+        validate_video_options(self.video_mode, self.max_videos)
 
 
 class _TaskSamplingConfig(Protocol):
@@ -173,7 +182,7 @@ class LiberoBenchmarkAdapter:
                             "start_episode": start_episode,
                             "num_trials": count,
                         },
-                        expected_results=count,
+                        expected_results=count * self.config.repeats,
                     )
                 )
                 ordinal += 1
@@ -198,13 +207,28 @@ class LiberoBenchmarkAdapter:
             str(self.config.seed),
             "--settle-steps",
             str(self.config.settle_steps),
+            "--action-representation",
+            context.execution_contract.action_representation,
             "--queue-dir",
             str(context.queue_dir),
             "--worker-state-dir",
             str(context.state_dir),
         )
-        if self.config.save_videos:
-            command += ("--video-dir", str(context.output_dir / "video"))
+        if self.config.video_mode != "none":
+            command += (
+                "--video-mode", self.config.video_mode, "--video-dir", str(context.output_dir / VIDEOS_DIR),
+            )
+            if self.config.max_videos is not None:
+                command += ("--max-videos", str(self.config.max_videos))
+        if self.config.trace:
+            command += ("--trace-dir", str(context.output_dir / "trace"))
+        if self.config.repeats > 1:
+            command += ("--repeats", str(self.config.repeats))
+        image_sizes = context.execution_contract.image_sizes
+        for feature, flag in (("images.primary", "--primary-size"), ("images.wrist", "--wrist-size")):
+            if feature in image_sizes:
+                height, width = image_sizes[feature]
+                command += (flag, f"{height}x{width}")
         threads = str(self.config.cpu_threads)
         env = {
             "PYTHONPATH": f"{self.config.libero_home}:{kit_import_root()}:{os.environ.get('PYTHONPATH', '')}",
@@ -221,7 +245,6 @@ class LiberoBenchmarkAdapter:
         }
         if self.config.render_backend == "egl":
             env["CUDA_VISIBLE_DEVICES"] = context.gpu_device
-            env["MUJOCO_EGL_DEVICE_ID"] = context.gpu_device
         return ProcessSpec(command=command, env=env)
 
     def aggregate(self, results: Sequence[WorkResult]) -> dict[str, Any]:
@@ -261,7 +284,7 @@ class LiberoBenchmarkAdapter:
         }
 
     def metadata(self) -> dict[str, Any]:
-        return {
+        info: dict[str, Any] = {
             "adapter": type(self).__name__,
             "benchmark": "libero",
             "suite": self.config.suite,
@@ -272,6 +295,11 @@ class LiberoBenchmarkAdapter:
             "seed": self.config.seed,
             "render_backend": self.config.render_backend,
         }
+        if self.config.trace:
+            info["trace"] = True
+        if self.config.repeats > 1:
+            info["repeats"] = self.config.repeats
+        return info
 
 
 __all__ = [

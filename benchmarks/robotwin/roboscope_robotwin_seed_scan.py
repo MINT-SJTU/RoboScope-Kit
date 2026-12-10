@@ -32,6 +32,7 @@ Output layout matches what the evaluation launcher consumes:
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib
 import os
 import pickle
@@ -211,6 +212,120 @@ def install_shared_engine_patch(context: SharedSapienContext) -> None:
     Base_Task.setup_scene = setup_scene_on_shared_engine
 
 
+class PlannerStateSnapshot:
+    """Capture and restore cuRobo's post-warmup RNG and graph-planner buffers.
+
+    Reusing a warm ``CuroboPlanner`` across seeds avoids repeating the ~25 s
+    ``MotionGen.warmup()``, but each ``plan_single`` / ``plan_batch`` call
+    advances cuRobo's internal ``HaltonGenerator`` streams and mutates
+    ``graph_planner`` buffers. Snapshotting those streams immediately after
+    ``Robot.set_planner`` and restoring them before every seed's ``play_once``
+    keeps warm-planner validity identical to a cold single-seed expert check.
+    """
+
+    def __init__(self) -> None:
+        self._entries: list[tuple[object, list[tuple[object, object, object]]]] = []
+
+    def capture(self, robot: object) -> None:
+        from curobo.util.sample_lib import HaltonGenerator
+
+        def collect(obj: object, seen: set[int], out: list[object]) -> None:
+            oid = id(obj)
+            if oid in seen:
+                return
+            seen.add(oid)
+            if isinstance(obj, HaltonGenerator):
+                out.append(obj)
+                return
+            if isinstance(obj, (list, tuple, set)):
+                for item in obj:
+                    collect(item, seen, out)
+            elif isinstance(obj, dict):
+                for item in obj.values():
+                    collect(item, seen, out)
+            elif hasattr(obj, "__dict__"):
+                for item in obj.__dict__.values():
+                    collect(item, seen, out)
+
+        entries: list[tuple[object, list[tuple[object, object, object]]]] = []
+        for attr in ("left_planner", "right_planner"):
+            planner = getattr(robot, attr, None)
+            if planner is None:
+                continue
+            gens: list[object] = []
+            collect(planner, set(), gens)
+            gen_states = []
+            for gen in gens:
+                int_gen = getattr(gen, "_int_gen", None)
+                gen_states.append(
+                    (
+                        gen,
+                        copy.deepcopy(gen.sequencer),
+                        int_gen.get_state().clone() if int_gen is not None else None,
+                    )
+                )
+            entries.append((planner, gen_states))
+        self._entries = entries
+
+    def restore(self) -> None:
+        for planner, gen_states in self._entries:
+            for mg_attr in ("motion_gen", "motion_gen_batch"):
+                mg = getattr(planner, mg_attr, None)
+                graph = getattr(mg, "graph_planner", None)
+                if graph is not None and hasattr(graph, "reset_buffer"):
+                    graph.reset_buffer()
+            for gen, sequencer, int_state in gen_states:
+                gen.sequencer = copy.deepcopy(sequencer)
+                if int_state is not None:
+                    gen._int_gen.set_state(int_state.clone())
+
+
+def install_cluttered_table_reset_patch() -> None:
+    """Prevent upstream ``Base_Task.get_cluttered_table`` mutable defaults from drifting.
+
+    ``Base_Task.get_cluttered_table`` declares mutable ``xlim=[-0.59, 0.59]`` and
+    ``ylim=[-0.34, 0.34]`` defaults and adds ``self.table_xy_bias`` to them in place.
+    For tasks with non-zero ``table_xy_bias`` (``dump_bin_bigbin``, ``put_bottles_dustbin``),
+    reusing one process across seeds shifts ``xlim`` off the table after a few seeds so no
+    cluttered objects are placed. Passing fresh copies keeps every seed identical to a cold
+    single-seed run.
+    """
+    from envs._base_task import Base_Task
+
+    original_get_cluttered_table = Base_Task.get_cluttered_table
+
+    def get_cluttered_table_fresh_defaults(
+        self,
+        cluttered_numbers=10,
+        xlim=None,
+        ylim=None,
+        zlim=None,
+    ):
+        return original_get_cluttered_table(
+            self,
+            cluttered_numbers=cluttered_numbers,
+            xlim=[-0.59, 0.59] if xlim is None else list(xlim),
+            ylim=[-0.34, 0.34] if ylim is None else list(ylim),
+            zlim=[0.741] if zlim is None else list(zlim),
+        )
+
+    Base_Task.get_cluttered_table = get_cluttered_table_fresh_defaults
+
+
+def install_planner_state_reset_patch(snapshot: PlannerStateSnapshot) -> None:
+    """Capture cuRobo's exact post-warmup state right after ``Robot.set_planner``."""
+    from envs.robot.robot import Robot
+
+    original_set_planner = Robot.set_planner
+
+    def set_planner_with_snapshot(self, scene=None):
+        result = original_set_planner(self, scene=scene)
+        snapshot.capture(self)
+        return result
+
+    Robot.set_planner = set_planner_with_snapshot
+
+
 def main() -> int:
     args = parse_args()
     if args.seed_count < 1:
@@ -239,6 +354,9 @@ def main() -> int:
     # Robot.reset's isinstance(existing, CuroboPlanner) guard.
     context = SharedSapienContext()
     install_shared_engine_patch(context)
+    install_cluttered_table_reset_patch()
+    planner_snapshot = PlannerStateSnapshot()
+    install_planner_state_reset_patch(planner_snapshot)
 
     if args.init_stagger_s > 0:
         # Stagger the one-time cuRobo warmup / first scene build so concurrent
@@ -269,6 +387,7 @@ def main() -> int:
         setup_start = time.perf_counter()
         try:
             env.setup_demo(now_ep_num=0, seed=seed, is_test=True, **task_args)
+            planner_snapshot.restore()
             setup_s = time.perf_counter() - setup_start
             play_start = time.perf_counter()
             episode_info = env.play_once()

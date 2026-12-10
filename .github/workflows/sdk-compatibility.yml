@@ -3,7 +3,8 @@ name: SDK compatibility
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "release/*"]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +22,13 @@ jobs:
           python-version: "3.13"
       - run: python -m pip install build twine ruff vermin==1.9.1
       - run: python ci/python_support.py check
+      - name: Check package metadata and release tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            python ci/pypi_release.py check-metadata --tag "${GITHUB_REF_NAME}"
+          else
+            python ci/pypi_release.py check-metadata
+          fi
       - id: matrix
         run: echo "value=$(python ci/python_support.py matrix)" >> "$GITHUB_OUTPUT"
       - name: Check SDK syntax and standard-library baseline
@@ -68,12 +76,14 @@ jobs:
           INTERPRETER_RESULT: ${{ needs.interpreters.result }}
         run: test "$POLICY_RESULT" = success && test "$INTERPRETER_RESULT" = success
 
-  publish-pypi:
-    name: Publish SDK to PyPI
-    # Publish from main only: every push, plus manual runs to retry a failed release.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  publish-release:
+    name: Publish release to PyPI and GitHub
+    # Publish from version tags only (vX.Y.Z or vX.Y.Z{a,b,rc}N), plus manual tag reruns.
+    if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')
     needs: [compatibility-gate]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     concurrency:
       group: sdk-pypi-release
       cancel-in-progress: false
@@ -90,8 +100,8 @@ jobs:
         working-directory: sdk-dist
         run: sha256sum --check SHA256SUMS
       - id: release
-        name: Check whether this version is already published
-        run: python ci/pypi_release.py plan >> "$GITHUB_OUTPUT"
+        name: Validate release tag and check PyPI status
+        run: python ci/pypi_release.py plan --tag "${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
       - name: Install publisher
         if: steps.release.outputs.publish == 'true'
         run: python -m pip install twine
@@ -109,3 +119,28 @@ jobs:
         run: python ci/pypi_release.py verify
       - name: Verify installation from official PyPI
         run: bash ci/verify-pypi.sh
+      - name: Extract release notes from CHANGELOG.md
+        run: python ci/pypi_release.py notes --tag "${GITHUB_REF_NAME}" --output release-notes.md
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} already exists; updating release assets"
+            gh release upload "$TAG" sdk-dist/*.whl sdk-dist/*.tar.gz sdk-dist/SHA256SUMS --clobber
+          else
+            args=(
+              release create "$TAG"
+              sdk-dist/*.whl sdk-dist/*.tar.gz sdk-dist/SHA256SUMS
+              --verify-tag
+              --title "roboscope-kit ${VERSION}"
+              --notes-file release-notes.md
+            )
+            if [[ "$PRERELEASE" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi

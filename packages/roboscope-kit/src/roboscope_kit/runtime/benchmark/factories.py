@@ -7,12 +7,34 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from roboscope_kit.benchmark_specs import BenchmarkName
 
 from .adapters import BenchmarkAdapter
 from .manifest import BenchmarkManifest
+
+if TYPE_CHECKING:
+    from .selection import Selection
+
+
+# Benchmarks that currently support experimental --trace / --repeats diagnostics.
+TRACE_BENCHMARKS = frozenset({BenchmarkName.LIBERO})
+
+
+def check_trace_request(benchmark: BenchmarkName, trace: bool, repeats: int | None) -> None:
+    """Refuse invalid or unsupported experimental trace/repeats options before Policy load."""
+
+    if type(trace) is not bool:
+        raise ValueError("--trace must be a boolean")
+    if repeats is not None and (type(repeats) is not int or repeats < 1):
+        raise ValueError(f"--repeats must be a positive integer; got {repeats!r}")
+    if (trace or repeats is not None) and benchmark not in TRACE_BENCHMARKS:
+        supported = ", ".join(sorted(item.value for item in TRACE_BENCHMARKS))
+        raise ValueError(
+            f"--trace and --repeats are experimental and not supported for {benchmark.value} yet; "
+            f"supported: {supported}"
+        )
 
 
 @dataclass(frozen=True)
@@ -24,10 +46,25 @@ class BenchmarkRunRequest:
     episodes: int | None
     quick_test: bool
     evaluation_config_path: Path | None = None
+    tasks: tuple[str, ...] | None = None
+    # --videos as given (None: not given) and --max-videos; see runtime.benchmark.video.
+    videos: str | None = None
+    max_videos: int | None = None
+    # Experimental diagnostics: --trace (False: not given) and --repeats (None: not given).
+    trace: bool = False
+    repeats: int | None = None
 
 
 class BenchmarkFactory(Protocol):
     def validate_suite(self, suite: str) -> None: ...
+
+    def selection(
+        self,
+        request: BenchmarkRunRequest,
+        manifest: BenchmarkManifest,
+    ) -> Selection:
+        """The tasks and episodes ``create`` evaluates; raises ``ValueError`` for an invalid request."""
+        ...
 
     def create(
         self,
@@ -86,8 +123,10 @@ def nested_task_prefix(total: int, count: int) -> tuple[int, ...]:
 
 
 __all__ = [
+    "TRACE_BENCHMARKS",
     "BenchmarkFactory",
     "BenchmarkRunRequest",
+    "check_trace_request",
     "nested_task_order",
     "nested_task_prefix",
     "representative_indices",

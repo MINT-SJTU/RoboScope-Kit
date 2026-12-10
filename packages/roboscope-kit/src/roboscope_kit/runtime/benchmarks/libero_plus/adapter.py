@@ -24,6 +24,7 @@ from roboscope_kit.runtime.benchmark import (
     WorkResult,
 )
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.video import VIDEOS_DIR, validate_video_options
 from roboscope_kit.runtime.benchmarks.libero.adapter import (
     stratified_task_ids,
     write_libero_config,
@@ -45,7 +46,8 @@ class LiberoPlusRuntimeConfig:
     seed: int = 7
     settle_steps: int = 10
     render_backend: str = "egl"
-    save_videos: bool = False
+    video_mode: str = "none"
+    max_videos: int | None = None
     cpu_threads: int = 1
 
     def __post_init__(self) -> None:
@@ -57,6 +59,7 @@ class LiberoPlusRuntimeConfig:
             raise ValueError("LIBERO+ cpu_threads must be positive")
         if self.render_backend not in {"egl", "osmesa"}:
             raise ValueError(f"unsupported LIBERO+ render backend: {self.render_backend}")
+        validate_video_options(self.video_mode, self.max_videos)
 
 
 class LiberoPlusBenchmarkAdapter:
@@ -109,13 +112,24 @@ class LiberoPlusBenchmarkAdapter:
             str(self.config.seed),
             "--settle-steps",
             str(self.config.settle_steps),
+            "--action-representation",
+            context.execution_contract.action_representation,
             "--queue-dir",
             str(context.queue_dir),
             "--worker-state-dir",
             str(context.state_dir),
         )
-        if self.config.save_videos:
-            command += ("--video-dir", str(context.output_dir / "video"))
+        if self.config.video_mode != "none":
+            command += (
+                "--video-mode", self.config.video_mode, "--video-dir", str(context.output_dir / VIDEOS_DIR),
+            )
+            if self.config.max_videos is not None:
+                command += ("--max-videos", str(self.config.max_videos))
+        image_sizes = context.execution_contract.image_sizes
+        for feature, flag in (("images.primary", "--primary-size"), ("images.wrist", "--wrist-size")):
+            if feature in image_sizes:
+                height, width = image_sizes[feature]
+                command += (flag, f"{height}x{width}")
         threads = str(self.config.cpu_threads)
         env = {
             "PYTHONPATH": f"{self.config.libero_home}:{kit_import_root()}:{os.environ.get('PYTHONPATH', '')}",
@@ -132,7 +146,6 @@ class LiberoPlusBenchmarkAdapter:
         }
         if self.config.render_backend == "egl":
             env["CUDA_VISIBLE_DEVICES"] = context.gpu_device
-            env["MUJOCO_EGL_DEVICE_ID"] = context.gpu_device
         return ProcessSpec(command=command, env=env)
 
     def aggregate(self, results: Sequence[WorkResult]) -> dict[str, Any]:

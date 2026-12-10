@@ -9,11 +9,10 @@ set -Eeuo pipefail
 #     LIBERO-plus/              sylvestf/LIBERO-plus at SOURCE_REF, with libero/libero/assets
 #                               from the pinned Hugging Face assets.zip
 #     config/config.yaml        LIBERO path config written by the kit
-#     self-test/                output of the kit's --self-test
+#     self-test/                output of the `roboscope check`
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  python -m roboscope_kit.runtime.benchmark --benchmark libero_plus \
-#          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
+# Then:  roboscope eval libero_plus <suite> --runtime <install-dir> ...
 #
 # Requires Linux x86_64, conda or micromamba, git, curl, unzip, network access,
 # room for the 6.4 GB assets.zip and its extracted tree, and KIT_PYTHON (default
@@ -56,8 +55,10 @@ SOURCE_REF="4976dc30028e805ff8094b55501d532c48fec182"
 ASSETS_REPO="Sylvest/LIBERO-plus"
 ASSETS_REVISION="dd2bd61b7d9a6fef1abc52d606e983b41886a149"
 ASSETS_SHA256="96764a4bfbdaea98d4411598caeab235458318fe0f549611b93d1a323027b3cf"
-ASSETS_URL="https://huggingface.co/datasets/${ASSETS_REPO}/resolve/${ASSETS_REVISION}/assets.zip"
-TORCH_INDEX_URL="https://download.pytorch.org/whl/cpu"
+HF_ENDPOINT_BASE="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT_BASE="${HF_ENDPOINT_BASE%/}"
+ASSETS_URL="${HF_ENDPOINT_BASE}/datasets/${ASSETS_REPO}/resolve/${ASSETS_REVISION}/assets.zip"
+TORCH_INDEX_URL="${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cpu"
 KIT_PYTHON="${KIT_PYTHON:-python3}"
 
 fail() {
@@ -104,27 +105,72 @@ done
 # unzip the Hugging Face assets.zip straight into libero/libero, but every entry
 # of the shipped zip sits under a machine-specific prefix
 # (inspire/hdd/project/.../LIBERO-plus-0/assets), so a plain unzip produces an
-# inspire/ tree. Extract to scratch, then move the assets directory into place.
+# inspire/ tree. Download persistently into <install-dir>/downloads so retries
+# resume rather than discarding 6.4 GB, extract to scratch, then move into place.
+fetch_archive() {
+  # Retries happen in the outer loop rather than curl --retry so every retry
+  # re-evaluates `-C -` against the bytes already written to <target>.part.
+  local url="$1" expected_sha256="$2" target="$3" attempt http_code rc
+  if [[ -f "${target}" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}" | sha256sum -c - >/dev/null 2>&1; then
+    return 0
+  fi
+  install -d -m 0755 "$(dirname -- "${target}")"
+  for ((attempt = 1; attempt <= 10; attempt++)); do
+    if [[ -f "${target}.part" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
+      mv -- "${target}.part" "${target}"
+      return 0
+    fi
+    http_code="$(curl -fLsS --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+      -C - --write-out '%{http_code}' --output "${target}.part" "${url}")" && rc=0 || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      if printf '%s  %s\n' "${expected_sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
+        mv -- "${target}.part" "${target}"
+        return 0
+      fi
+      rm -f -- "${target}.part"
+    elif [[ "${rc}" -eq 33 || "${rc}" -eq 36 || ( "${rc}" -eq 22 && "${http_code}" == "416" ) ]]; then
+      rm -f -- "${target}.part"
+      sleep 2
+    else
+      sleep 5
+    fi
+  done
+  return 5
+}
+
 ASSETS_DIR="${SOURCE_ROOT}/libero/libero/assets"
 if [[ ! -d "${ASSETS_DIR}" ]]; then
   ASSETS_ZIP="${LIBERO_PLUS_ASSETS_ZIP:-}"
+  REMOVE_DOWNLOADED_ZIP=0
   if [[ -n "${ASSETS_ZIP}" ]]; then
     [[ -f "${ASSETS_ZIP}" ]] || fail "LIBERO_PLUS_ASSETS_ZIP does not exist: ${ASSETS_ZIP}"
+    [[ "$(sha256sum "${ASSETS_ZIP}" | awk '{print $1}')" == "${ASSETS_SHA256}" ]] ||
+      fail "LIBERO+ assets.zip does not match revision ${ASSETS_REVISION} (SHA-256 ${ASSETS_SHA256})" 5
   else
-    ASSETS_ZIP="${STAGING}/assets.zip"
-    curl --fail --location --silent --show-error --output "${ASSETS_ZIP}" "${ASSETS_URL}"
+    ASSETS_ZIP="${INSTALL_DIR}/downloads/assets.zip"
+    REMOVE_DOWNLOADED_ZIP=1
+    echo "LIBERO+: downloading assets.zip (6.4 GB)"
+    fetch_archive "${ASSETS_URL}" "${ASSETS_SHA256}" "${ASSETS_ZIP}" ||
+      fail "LIBERO+ failed to download verified assets.zip (revision ${ASSETS_REVISION}, SHA-256 ${ASSETS_SHA256})" 5
   fi
-  [[ "$(sha256sum "${ASSETS_ZIP}" | awk '{print $1}')" == "${ASSETS_SHA256}" ]] ||
-    fail "LIBERO+ assets.zip does not match revision ${ASSETS_REVISION} (SHA-256 ${ASSETS_SHA256})" 5
   unzip -q -o "${ASSETS_ZIP}" -d "${STAGING}/assets-extract"
   EXTRACTED="$(find "${STAGING}/assets-extract" -mindepth 1 -maxdepth 12 -type d -name assets -print -quit)"
   [[ -n "${EXTRACTED}" ]] || fail "LIBERO+ assets.zip contains no assets directory" 5
   mv -- "${EXTRACTED}" "${ASSETS_DIR}"
+  if [[ "${REMOVE_DOWNLOADED_ZIP}" -eq 1 ]]; then
+    rm -f -- "${ASSETS_ZIP}"
+    rmdir "${INSTALL_DIR}/downloads" 2>/dev/null || true
+  fi
+  echo "LIBERO+: verified and extracted assets"
 fi
 for entry in articulated_objects new_objects scenes stable_hope_objects stable_scanned_objects \
   textures turbosquid_objects serving_region.xml; do
   [[ -e "${ASSETS_DIR}/${entry}" ]] || fail "LIBERO+ assets directory is missing ${entry}" 5
 done
+# Reclaim any zip left behind if a previous run was interrupted between moving
+# extracted assets into place and deleting <install-dir>/downloads/assets.zip.
+rm -f -- "${INSTALL_DIR}/downloads/assets.zip" "${INSTALL_DIR}/downloads/assets.zip.part"
+rmdir "${INSTALL_DIR}/downloads" 2>/dev/null || true
 
 # conda-specs.txt keeps conda-meta's name-version-build spelling. conda accepts
 # it but micromamba reads the whole string as a package name, so pass
@@ -136,7 +182,7 @@ while IFS= read -r line; do
   CONDA_PACKAGES+=("${BASH_REMATCH[1]}=${BASH_REMATCH[2]}=${BASH_REMATCH[3]}")
 done < "${CONDA_SPECS}"
 if [[ ! -x "${ENV_PYTHON}" ]]; then
-  "${CONDA_BIN}" create --yes --quiet -c conda-forge --prefix "${ENV_PREFIX}" "${CONDA_PACKAGES[@]}"
+  "${CONDA_BIN}" create --yes --quiet -c conda-forge --override-channels --prefix "${ENV_PREFIX}" "${CONDA_PACKAGES[@]}"
 fi
 # Install the source tree first: it provides libero==0.1.0, which PyPI never
 # published, so pip then treats that pin of the lock as satisfied.
@@ -198,7 +244,6 @@ PY
 
 install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 rm -rf -- "${INSTALL_DIR}/self-test"
-"${KIT_PYTHON}" -m roboscope_kit.runtime.benchmark --benchmark libero_plus --self-test \
-  --benchmark-manifest "${INSTALL_DIR}/benchmark-manifest.json" \
+"${KIT_PYTHON}" -m roboscope_kit check libero_plus "${INSTALL_DIR}" \
   --output-dir "${INSTALL_DIR}/self-test"
 echo "Built LIBERO+ ${SOURCE_REF} in ${INSTALL_DIR}"

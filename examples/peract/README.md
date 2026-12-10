@@ -13,7 +13,6 @@ tasks of the PerAct paper with their released test episodes. The benchmark contr
 | `run_native.py` | Runs PerAct's own `eval.py` on the RLBench runtime and logs every episode |
 | `native_hooks.py` | The read-only logging hooks `run_native.py` installs in `eval.py`'s evaluation process |
 | `compare_native.py` | Pairs a Kit run with a native run episode by episode |
-| `roboscope-policy.json` | Policy process contract template |
 
 ## What the Policy keeps from upstream
 
@@ -44,35 +43,38 @@ keep.
 1. Build the RLBench runtime; it also holds the pinned PerAct source and torch this Policy uses:
 
    ```bash
-   benchmarks/rlbench/build-runtime.sh --accept-licenses /sim/rlbench
+   roboscope build rlbench ./runtimes/rlbench
    ```
 
-   **Passing `--accept-licenses` means that you accept the licences of CoppeliaSim Edu (free only for
-   educational entities and non-commercial use) and RLBench (non-commercial, internal or academic research
-   only).** Read them first: [CoppeliaSim licensing](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm),
-   [RLBench licence](https://github.com/stepjam/RLBench/blob/master/LICENSE). Without the flag the build stops
-   before downloading anything. The build also needs an Xvfb server on `PATH` or in `XVFB` (Ubuntu: `xvfb`).
+   **Confirming the prompt (or passing `--accept-licenses` in non-interactive shells) means that you accept
+   the licences of CoppeliaSim Edu (free only for educational entities and non-commercial use) and RLBench
+   (non-commercial, internal or academic research only).** Read them first:
+   [CoppeliaSim licensing](https://www.coppeliarobotics.com/helpFiles/en/licensing.htm),
+   [RLBench licence](https://github.com/stepjam/RLBench/blob/master/LICENSE). Acceptance is saved in
+   `accepted-licenses.json`. If the host has no `Xvfb`, the build installs pinned `xorg-xvfb-server`
+   and `mesalib` from conda-forge into `<install-dir>/tools` without root (CoppeliaSim still uses
+   the host's client `libGL`/Mesa libraries).
 
 2. Download the checkpoint (124 MB, Apache-2.0 like the PerAct source) and CLIP RN50 (256 MB, MIT):
 
    ```bash
-   python examples/peract/download_assets.py /models/peract
+   python examples/peract/download_assets.py ./models/peract
    ```
 
-3. Copy `roboscope-policy.json` and replace the paths. The command runs the runtime's own Python with the kit
-   source on `PYTHONPATH`, so the Policy uses exactly the PerAct and torch of the native comparison and nothing
-   is installed into the runtime. `PERACT_ROOT` is the runtime's PerAct checkout; `LD_LIBRARY_PATH` lets
-   PerAct's helpers import PyRep.
-
-4. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed:
+3. Evaluate with the benchmark CLI from any Python 3.11+ that has `roboscope-kit` installed. `--policy` runs
+   the runtime's own Python and `roboscope` puts the kit on its `PYTHONPATH`, so the Policy uses exactly the
+   PerAct and torch of the native comparison and nothing is installed into the runtime. `PERACT_ROOT` is the
+   runtime's PerAct checkout; `LD_LIBRARY_PATH` lets PerAct's helpers import PyRep:
 
    ```bash
-   CUDA_VISIBLE_DEVICES=0 python -m roboscope_kit.runtime.benchmark \
-       --benchmark rlbench --suite peract_18 --quick-test \
-       --checkpoint-source /models/peract \
-       --benchmark-manifest /sim/rlbench/benchmark-manifest.json \
-       --policy-config /path/to/roboscope-policy.json \
-       --output-dir /runs/peract-quick
+   CUDA_VISIBLE_DEVICES=0 roboscope eval rlbench peract_18 \
+       --quick-test \
+       --checkpoint ./models/peract \
+       --runtime ./runtimes/rlbench \
+       --policy "PERACT_ROOT=$PWD/runtimes/rlbench/src/peract COPPELIASIM_ROOT=$PWD/runtimes/rlbench/coppeliasim \
+           LD_LIBRARY_PATH=$PWD/runtimes/rlbench/coppeliasim \
+           ./runtimes/rlbench/env/bin/python examples/peract/peract_policy.py" \
+       --output-dir ./runs/peract-quick
    ```
 
    For the full 18 x 25 evaluation, replace `--quick-test` with `--concurrency 1 --replicas 1`. The run uses one
@@ -81,14 +83,14 @@ keep.
    RLBench does not support cross-instance sharding until the Policy and checkpoint identity can be verified
    across shards.
 
-5. Run PerAct's own `eval.py` on the same test episodes and compare:
+4. Run PerAct's own `eval.py` on the same test episodes and compare:
 
    ```bash
    CUDA_VISIBLE_DEVICES=0 PYTHONPATH=/path/to/RoboScope-Kit/packages/roboscope-kit/src \
-       /sim/rlbench/env/bin/python examples/peract/run_native.py --runtime /sim/rlbench \
-       --checkpoint-source /models/peract --output /runs/peract-native
-   python examples/peract/compare_native.py --kit-run /runs/peract-full \
-       --native /runs/peract-native --output /runs/peract-compare.json
+       ./runtimes/rlbench/env/bin/python examples/peract/run_native.py --runtime ./runtimes/rlbench \
+       --checkpoint-source ./models/peract --output ./runs/peract-native
+   python examples/peract/compare_native.py --kit-run ./runs/peract-full \
+       --native ./runs/peract-native --output ./runs/peract-compare.json
    ```
 
    `run_native.py` runs all 18 tasks in one process, as PerAct's README does; `--task` selects a subset.

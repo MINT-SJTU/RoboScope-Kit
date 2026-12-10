@@ -12,6 +12,7 @@ from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, nested_task_prefix
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import RoboDojoBenchmarkAdapter, RoboDojoRuntimeConfig
 from .tasks import SUITES, TASK_EPISODES
@@ -32,17 +33,15 @@ class RoboDojoBenchmarkFactory:
             raise ValueError("RoboDojo manifest does not match the pinned task protocol")
 
     def create(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> RoboDojoBenchmarkAdapter:
-        self.validate_suite(request.suite)
-        tasks = SUITES[request.suite][:1] if request.quick_test else SUITES[request.suite]
-        if request.quick_test:
-            counts = {task: 1 for task in tasks}
-        elif request.episodes is None:
-            counts = {task: TASK_EPISODES[task] for task in tasks}
-        else:
-            counts = {task: request.episodes for task in tasks}
+        selection = self.selection(request, manifest)
         return self._create(
-            manifest, request.suite, tasks, counts, int(manifest.defaults["episode_shard_size"])
+            manifest, request.suite, selection.tasks, dict(selection.counts),
+            int(manifest.defaults["episode_shard_size"]),
         )
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        return select(request, {task: TASK_EPISODES[task] for task in SUITES[request.suite]})
 
     def create_probe(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest, concurrency: int

@@ -9,9 +9,9 @@ set -Eeuo pipefail
 #     env/                      venv with exactly runtime-requirements.txt
 #     pip-freeze.txt            what env/ actually contains
 #
-# Usage: build-runtime.sh <install-dir>
-# Then:  python -m roboscope_kit.runtime.benchmark --benchmark robomimic --suite ph_low_dim \
-#          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
+# Usage: build-runtime.sh <install-dir>, with KIT_PYTHON naming a Python that has roboscope-kit
+# (default: python3)
+# Then:  roboscope eval robomimic ph_low_dim --runtime <install-dir> ...
 #
 # The environment pairs robomimic v0.4.0 with the robosuite v1.4.1 branch on the DeepMind
 # MuJoCo 2.3.7 bindings. The robomimic v0.1 model zoo was trained on the mujoco-py based
@@ -24,7 +24,6 @@ set -Eeuo pipefail
 # <install-dir> reuses the venv and re-applies the lock.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-KIT_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 [[ $# -eq 1 ]] || {
   echo "usage: $0 <install-dir>" >&2
   exit 2
@@ -34,7 +33,7 @@ INSTALL_DIR="$(cd -- "$1" && pwd -P)"
 
 MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 LOCK="${SCRIPT_DIR}/runtime-requirements.txt"
-KIT_SOURCE="${KIT_ROOT}/packages/roboscope-kit/src"
+KIT_PYTHON="${KIT_PYTHON:-python3}"
 PYTHON_INSTALL_DIR="${INSTALL_DIR}/python"
 VENV="${INSTALL_DIR}/env"
 PYTHON="${VENV}/bin/python"
@@ -49,11 +48,15 @@ if [[ "$(uname -s):$(uname -m)" != "Linux:x86_64" ]]; then
   echo "robomimic runtime builds require Linux x86_64" >&2
   exit 3
 fi
-if [[ ! -f "${MANIFEST}" || ! -f "${LOCK}" || ! -d "${KIT_SOURCE}/roboscope_kit" ]]; then
-  echo "robomimic manifest, runtime lock or kit source is missing" >&2
+if [[ ! -f "${MANIFEST}" || ! -f "${LOCK}" ]]; then
+  echo "robomimic manifest or runtime lock is missing" >&2
   exit 3
 fi
-for pin in "mujoco==2.3.7" "torch==" "numpy==" \
+"${KIT_PYTHON}" -c 'import roboscope_kit' 2>/dev/null || {
+  echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it or set KIT_PYTHON" >&2
+  exit 3
+}
+for pin in "mujoco==2.3.7" "torch==" "numpy==" "msgpack==1.2.4" \
   "robomimic @ git+${ROBOMIMIC_URL}@${ROBOMIMIC_COMMIT}" \
   "robosuite @ git+https://github.com/ARISE-Initiative/robosuite.git@${ROBOSUITE_COMMIT}"; do
   grep -qF "${pin}" "${LOCK}" || {
@@ -66,19 +69,19 @@ command -v git >/dev/null 2>&1 || {
   exit 3
 }
 command -v uv >/dev/null 2>&1 || {
-  echo "uv 0.11.14 is required to build the robomimic runtime" >&2
+  echo "uv is required to build the robomimic runtime; install it with: python -m pip install uv" >&2
   exit 3
 }
 UV_BIN="$(command -v uv)"
-if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the robomimic runtime" >&2
-  exit 3
-fi
 
 # Keep the interpreter inside <install-dir> so the environment does not depend
 # on the user's uv cache.
 export UV_PYTHON_INSTALL_DIR="${PYTHON_INSTALL_DIR}"
-"${UV_BIN}" python install --no-bin --no-progress "${PYTHON_VERSION}"
+export UV_PYTHON_INSTALL_BIN=0
+"${UV_BIN}" python install --managed-python --no-progress "${PYTHON_VERSION}" || {
+  echo "uv could not install CPython ${PYTHON_VERSION} (found $("${UV_BIN}" --version)). If it does not know the option or the version above, update it with: uv self update (or: python -m pip install --upgrade uv)" >&2
+  exit 3
+}
 if [[ ! -x "${PYTHON}" ]]; then
   "${UV_BIN}" venv \
     --python "${PYTHON_VERSION}" \
@@ -91,9 +94,59 @@ fi
 "${UV_BIN}" pip install \
   --python "${PYTHON}" \
   --no-progress \
-  --index-url https://pypi.org/simple \
+  --index-url "${ROBOSCOPE_PYPI_INDEX_URL:-${UV_DEFAULT_INDEX:-${UV_INDEX_URL:-${PIP_INDEX_URL:-https://pypi.org/simple}}}}" \
   --requirements "${LOCK}"
 "${UV_BIN}" pip freeze --python "${PYTHON}" > "${INSTALL_DIR}/pip-freeze.txt"
+
+# Apply the pinned source patch only through this builder. Replace the file atomically
+# so uv's hard-linked package cache and other runtime environments remain untouched.
+env -u PYTHONPATH "${PYTHON}" -I - "${SCRIPT_DIR}/runtime-patches.json" \
+  "${INSTALL_DIR}/runtime-patches.json" <<'PY'
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from importlib.metadata import distribution
+from pathlib import Path
+
+pins_path, report = map(Path, sys.argv[1:])
+pins = json.loads(pins_path.read_text())
+for pin in pins["patches"]:
+    patch = pins_path.parent / pin["patch"]
+    if hashlib.sha256(patch.read_bytes()).hexdigest() != pin["sha256"]:
+        raise SystemExit(f"source patch checksum differs from its pin: {patch}")
+    package = distribution(pin["distribution"])
+    targets = [(entry, Path(package.locate_file(entry["path"]))) for entry in pin["files"]]
+    states = [hashlib.sha256(target.read_bytes()).hexdigest() for _, target in targets]
+    if states == [entry["patched_sha256"] for entry, _ in targets]:
+        continue
+    if states != [entry["original_sha256"] for entry, _ in targets]:
+        raise SystemExit(f"installed files differ from the pinned original or patched set: {patch}")
+    with tempfile.TemporaryDirectory(prefix="roboscope-robomimic-patch-") as temporary:
+        for entry, target in targets:
+            source = Path(temporary) / entry["path"]
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(target.read_bytes())
+        subprocess.run(["git", "apply", "--check", str(patch)], cwd=temporary, check=True)
+        subprocess.run(["git", "apply", str(patch)], cwd=temporary, check=True)
+        patched_files = [(Path(temporary) / entry["path"]).read_bytes() for entry, _ in targets]
+    for (entry, _), patched in zip(targets, patched_files, strict=True):
+        if hashlib.sha256(patched).hexdigest() != entry["patched_sha256"]:
+            raise SystemExit(f"source patch produced unexpected bytes: {entry['path']}")
+    for (_, target), patched in zip(targets, patched_files, strict=True):
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+            replacement = Path(output.name)
+            output.write(patched)
+        try:
+            replacement.chmod(target.stat().st_mode & 0o777)
+            os.replace(replacement, target)
+        finally:
+            replacement.unlink(missing_ok=True)
+report.write_text(json.dumps(pins, indent=2) + "\n")
+print("robomimic simulator source patches verified")
+PY
 
 env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 "${PYTHON}" -I - "${ROBOMIMIC_COMMIT}" "${ROBOSUITE_COMMIT}" <<'PY'
 import json
@@ -104,6 +157,7 @@ robomimic_commit, robosuite_commit = sys.argv[1:3]
 for name, locked in (
     ("mujoco", "2.3.7"),
     ("numpy", "1.26.4"),
+    ("msgpack", "1.2.4"),
     ("torch", "2.4.1"),
     ("robomimic", "0.4.0"),
     ("robosuite", "1.4.1"),
@@ -131,24 +185,16 @@ print("robomimic runtime versions verified")
 PY
 
 # Regenerate every task's seeded initial states with the kit worker's reset path.
-env PYTHONPATH="${KIT_SOURCE}" CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 \
+KIT_IMPORT_ROOT="$(
+  "${KIT_PYTHON}" -c 'from roboscope_kit.runtime.benchmark.kit_path import kit_import_root; print(kit_import_root())'
+)"
+env PYTHONPATH="${KIT_IMPORT_ROOT}" CUDA_VISIBLE_DEVICES="" PYTHONDONTWRITEBYTECODE=1 \
   "${PYTHON}" -m roboscope_kit.runtime.benchmarks.robomimic.initial_states
 
 install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 echo "Built robomimic ph_low_dim in ${INSTALL_DIR}"
 
-# The kit runs its own check against the installed manifest. It needs a Python with
-# roboscope-kit installed; the robomimic environment does not need it.
-if [[ -n "${KIT_PYTHON:-}" ]] || python3 -c 'import roboscope_kit' >/dev/null 2>&1; then
-  KIT_PYTHON="${KIT_PYTHON:-python3}"
-  "${KIT_PYTHON}" -c 'import roboscope_kit' || {
-    echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it" >&2
-    exit 6
-  }
-  rm -rf -- "${INSTALL_DIR}/self-test"
-  "${KIT_PYTHON}" -m roboscope_kit.runtime.benchmark --benchmark robomimic --self-test \
-    --benchmark-manifest "${INSTALL_DIR}/benchmark-manifest.json" \
-    --output-dir "${INSTALL_DIR}/self-test"
-else
-  echo "Skipped the kit self-test: python3 cannot import roboscope_kit; set KIT_PYTHON to run it" >&2
-fi
+# The kit runs its own check against the installed manifest.
+rm -rf -- "${INSTALL_DIR}/self-test"
+"${KIT_PYTHON}" -m roboscope_kit check robomimic "${INSTALL_DIR}" \
+  --output-dir "${INSTALL_DIR}/self-test"

@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+:root {
+  --bg: #f4f4f5;
+  --sidebar: #fafafa;
+  --panel: #ffffff;
+  --fg: #09090b;
+  --fg-2: #3f3f46;
+  --muted: #71717a;
+  --subtle: #a1a1aa;
+  --line: #e4e4e7;
+  --line-strong: #d4d4d8;
+  --soft: #f4f4f5;
+  --track: #e4e4e7;
+  --accent: #18181b;
+  --accent-fg: #fafafa;
+  --accent-soft: #f4f4f5;
+  --ok: #16a34a;
+  --ok-bg: #f0fdf4;
+  --ok-line: #bbf7d0;
+  --warn: #b45309;
+  --warn-bg: #fffbeb;
+  --warn-line: #fde68a;
+  --bad: #dc2626;
+  --bad-bg: #fef2f2;
+  --bad-line: #fecaca;
+  --c-no_contact: #a16207;
+  --c-wrong_object: #be185d;
+  --c-grasp_failed: #dc2626;
+  --c-holding_at_timeout: #d97706;
+  --c-dropped_before_target: #2563eb;
+  --c-placement_failed: #0d9488;
+  --c-articulation_incomplete: #7c3aed;
+  --c-undone: #4d7c0f;
+  --c-unknown: #71717a;
+  --f-body: "Inter", "Lato", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Liberation Sans", sans-serif;
+  --f-mono: "JetBrains Mono", "Ubuntu Mono", "Noto Sans Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+:root[data-theme="dark"] {
+  --bg: #09090b;
+  --sidebar: #111113;
+  --panel: #141417;
+  --fg: #fafafa;
+  --fg-2: #d4d4d8;
+  --muted: #a1a1aa;
+  --subtle: #52525b;
+  --line: #27272a;
+  --line-strong: #3f3f46;
+  --soft: #1c1c20;
+  --track: #27272a;
+  --accent: #fafafa;
+  --accent-fg: #09090b;
+  --accent-soft: #27272a;
+  --ok: #22c55e;
+  --ok-bg: rgba(34, 197, 94, .10);
+  --ok-line: rgba(34, 197, 94, .32);
+  --warn: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, .10);
+  --warn-line: rgba(245, 158, 11, .34);
+  --bad: #f87171;
+  --bad-bg: rgba(239, 68, 68, .10);
+  --bad-line: rgba(239, 68, 68, .35);
+  --c-no_contact: #eab308;
+  --c-wrong_object: #f472b6;
+  --c-grasp_failed: #f87171;
+  --c-holding_at_timeout: #fbbf24;
+  --c-dropped_before_target: #60a5fa;
+  --c-placement_failed: #2dd4bf;
+  --c-articulation_incomplete: #a78bfa;
+  --c-undone: #a3e635;
+  --c-unknown: #a1a1aa;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg); font-family: var(--f-body);
+  font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+}
+.topbar {
+  background: var(--sidebar); border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; z-index: 20;
+}
+.topbar-in {
+  max-width: 1160px; margin: 0 auto; padding: 10px 24px;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand-mark {
+  width: 22px; height: 22px; border-radius: 5px; background: var(--accent); color: var(--accent-fg);
+  display: grid; place-items: center; font-family: var(--f-mono); font-size: 11px; font-weight: 700; flex: none;
+}
+.brand-name { font-size: 13px; font-weight: 600; color: var(--fg); letter-spacing: -.01em; }
+.brand-sep { color: var(--subtle); }
+.brand-sub { font-size: 12px; color: var(--muted); font-family: var(--f-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.theme-btn {
+  font: inherit; font-size: 12px; font-weight: 500; color: var(--fg-2);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+}
+.theme-btn:hover { border-color: var(--line-strong); color: var(--fg); }
+
+.wrap { max-width: 1160px; margin: 0 auto; padding: 24px 24px 56px; display: grid; gap: 22px; }
+h1, h2, h3 { font-family: var(--f-body); margin: 0; letter-spacing: -.015em; }
+h1 { font-size: 22px; line-height: 1.25; font-weight: 700; color: var(--fg); }
+h2 { font-size: 15px; font-weight: 600; color: var(--fg); }
+p { margin: 0; max-width: 78ch; }
+.muted { color: var(--muted); }
+.mono, code, .num { font-family: var(--f-mono); font-variant-numeric: tabular-nums lining-nums; }
+.mono, code { font-size: .92em; }
+
+.eyebrow {
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--muted); display: inline-flex; align-items: center; gap: 8px;
+}
+header.hero {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 18px 20px; display: grid; gap: 8px;
+}
+.hero-desc { font-size: 13px; color: var(--muted); line-height: 1.55; }
+.runline { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.runline span {
+  font-family: var(--f-mono); font-size: 11.5px; color: var(--fg-2);
+  background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 1px 7px;
+}
+
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.stat {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 14px 16px; display: grid; gap: 4px; align-content: start; min-width: 0;
+}
+.stat b {
+  font-size: 24px; font-weight: 700; line-height: 1.15; letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums lining-nums; color: var(--fg);
+}
+.stat span { font-size: 12px; color: var(--muted); line-height: 1.4; }
+
+section { display: grid; gap: 10px; }
+.sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 2px; }
+.sec-count { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; min-width: 0; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 12px; align-items: start; }
+
+.bars { display: grid; gap: 10px; }
+.bar { display: grid; grid-template-columns: 205px minmax(0, 1fr) 96px; gap: 12px; align-items: center; }
+.bar .track { height: 5px; background: var(--track); border-radius: 99px; overflow: hidden; min-width: 0; }
+.bar .fill { height: 100%; border-radius: 99px; }
+.bar .n { text-align: right; color: var(--fg-2); font-size: 12px; white-space: nowrap; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-family: var(--f-mono); font-size: 12px; color: var(--fg); white-space: nowrap; min-width: 0;
+}
+.chip i { width: 7px; height: 7px; border-radius: 2px; display: inline-block; flex: none; }
+
+dl.causes { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; margin: 0; font-size: 12.5px; align-items: baseline; }
+dl.causes dt { margin: 0; }
+dl.causes dd { margin: 0; color: var(--muted); }
+.caption { font-size: 12px; color: var(--muted); margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--soft); }
+th {
+  font-weight: 600; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+  background: var(--sidebar);
+}
+thead th { border-bottom: 1px solid var(--line-strong); }
+td.num, th.num { text-align: right; white-space: nowrap; }
+th.group { text-align: center; border-bottom: 1px solid var(--line); }
+.cell {
+  display: inline-block; min-width: 24px; text-align: center; border-radius: 4px;
+  padding: 1px 6px; font-family: var(--f-mono); font-size: 12px; font-weight: 600;
+  border: 1px solid transparent;
+}
+.stack { display: flex; height: 5px; border-radius: 99px; overflow: hidden; background: var(--track); min-width: 120px; gap: 1px; }
+.note {
+  border: 1px solid var(--line); border-left: 2px solid var(--fg); background: var(--sidebar);
+  padding: 10px 12px; border-radius: 6px; font-size: 12.5px; color: var(--fg-2); line-height: 1.5;
+}
+
+.inspector { display: grid; grid-template-columns: 312px minmax(0, 1fr); gap: 12px; align-items: start; }
+.rail {
+  background: var(--sidebar); border: 1px solid var(--line); border-radius: 8px; padding: 12px;
+  display: grid; gap: 10px; min-width: 0;
+}
+.filters { display: grid; grid-template-columns: 1fr; gap: 6px; }
+select {
+  width: 100%; max-width: 100%; min-width: 0; font: inherit; font-size: 12.5px;
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--fg); cursor: pointer;
+}
+select:hover { border-color: var(--line-strong); }
+.list { display: grid; gap: 6px; max-height: 660px; overflow-y: auto; padding-right: 2px; }
+.item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; text-align: left; font: inherit;
+  font-size: 12.5px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--fg); cursor: pointer; transition: border-color .1s ease, background .1s ease;
+}
+.item:hover { border-color: var(--line-strong); }
+.item.is-fail { background: var(--bad-bg); border-color: var(--bad-line); }
+.item[aria-selected="true"] { border-color: var(--fg); box-shadow: inset 0 0 0 0.5px var(--fg); }
+.item.is-fail[aria-selected="true"] { border-color: var(--bad); box-shadow: inset 0 0 0 0.5px var(--bad); }
+.item:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+.item-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--subtle); }
+.dot.stable_success { background: var(--ok); }
+.dot.flaky { background: var(--warn); }
+.dot.stable_failure { background: var(--bad); }
+.item small {
+  color: var(--muted); font-family: var(--f-mono); font-size: 11.5px; grid-column: 1 / -1;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.pill {
+  font-family: var(--f-mono); font-size: 11px; font-weight: 500; padding: 1px 6px;
+  border-radius: 4px; border: 1px solid var(--line); background: var(--soft); color: var(--fg-2);
+  white-space: nowrap; line-height: 1.4;
+}
+.pill.flaky { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
+.pill.stable_failure { color: var(--bad); background: var(--bad-bg); border-color: var(--bad-line); }
+.pill.stable_success { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
+
+.detail { display: grid; gap: 16px; min-width: 0; }
+.detail-head { display: grid; gap: 5px; }
+.goals-line {
+  font-family: var(--f-mono); font-size: 12px; color: var(--muted);
+  background: var(--sidebar); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px;
+}
+.attempt { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.attempt h3 { font-size: 13.5px; font-weight: 600; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.attempt h3 .mono { font-weight: 400; font-size: 12px; }
+.att-badge {
+  font-family: var(--f-mono); font-size: 11px; font-weight: 600; padding: 1px 6px;
+  border-radius: 4px; background: var(--soft); border: 1px solid var(--line); color: var(--fg);
+}
+svg.timeline { display: block; width: 100%; min-width: 520px; cursor: crosshair; }
+svg.timeline text { fill: var(--muted); font-family: var(--f-mono); font-size: 10.5px; }
+svg.timeline:not(.seekable) { cursor: default; }
+.legend {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted);
+  padding: 7px 10px; background: var(--sidebar); border: 1px solid var(--line); border-radius: 6px;
+}
+.media { display: grid; grid-template-columns: minmax(0, 290px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.media video {
+  width: 100%; border-radius: 6px; border: 1px solid var(--line); background: #09090b; display: block;
+}
+.media .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+button.jump {
+  font: inherit; font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg);
+}
+button.jump:hover { opacity: .88; }
+.filmstrip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.filmstrip figure {
+  margin: 0; display: grid; gap: 4px; background: var(--sidebar);
+  border: 1px solid var(--line); border-radius: 6px; padding: 5px;
+}
+.filmstrip figure.decisive { border-color: var(--frame, var(--fg)); background: var(--panel); }
+.filmstrip img { width: 100%; display: block; border-radius: 4px; cursor: pointer; }
+.filmstrip figcaption { font-family: var(--f-mono); font-size: 11px; color: var(--muted); padding: 0 2px; }
+.filmstrip figure.decisive figcaption { color: var(--fg); font-weight: 600; }
+
+.examples { display: grid; gap: 12px; }
+footer {
+  font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; justify-content: space-between;
+  gap: 6px; padding-top: 8px; border-top: 1px solid var(--line);
+}
+.print-only { display: none; }
+
+@media screen and (max-width: 860px) {
+  .grid2, .inspector, .media { grid-template-columns: minmax(0, 1fr); }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bar { grid-template-columns: 170px minmax(0, 1fr) 80px; }
+  .list { max-height: 280px; }
+}
+@page { size: A4; margin: 12mm 11mm; }
+@media print {
+  :root, :root[data-theme="dark"] {
+    --bg: #ffffff; --sidebar: #fafafa; --panel: #ffffff; --fg: #09090b; --fg-2: #3f3f46;
+    --muted: #71717a; --subtle: #a1a1aa; --line: #e4e4e7; --line-strong: #d4d4d8;
+    --soft: #f4f4f5; --track: #e4e4e7; --accent: #18181b; --accent-fg: #ffffff;
+    --ok: #16a34a; --ok-bg: #f0fdf4; --ok-line: #bbf7d0;
+    --warn: #b45309; --warn-bg: #fffbeb; --warn-line: #fde68a;
+    --bad: #dc2626; --bad-bg: #fef2f2; --bad-line: #fecaca;
+    color-scheme: light;
+  }
+  html, body { background: #fff; font-size: 9.5pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .topbar { display: none !important; }
+  .wrap { max-width: none; padding: 0; gap: 14px; }
+  h1 { font-size: 17pt; } h2 { font-size: 11.5pt; }
+  h2, .eyebrow, .sec-head { break-after: avoid; page-break-after: avoid; }
+  .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .grid2 { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  header.hero, .panel { padding: 10px 12px; }
+  .panel, .stat, .stats, .bars, .bar, dl.causes, tr, .note, .attempt, .legend, .filmstrip, figure, .example {
+    break-inside: avoid; page-break-inside: avoid;
+  }
+  thead { display: table-header-group; }
+  section { break-inside: auto; }
+  section > .sec-head + * { break-before: avoid; }
+  .scroll { overflow: visible; }
+  svg.timeline { min-width: 0; }
+  .screen-only, .media video, .media .controls { display: none !important; }
+  .media { grid-template-columns: minmax(0, 1fr); }
+  .filmstrip { max-width: 158mm; }
+  .print-only { display: grid; }
+  .item, select { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="topbar screen-only">
+  <div class="topbar-in">
+    <div class="brand">
+      <span class="brand-mark">RK</span>
+      <span class="brand-name">RoboScope Kit</span>
+      <span class="brand-sep">/</span>
+      <span class="brand-sub" id="topSuite">LIBERO failure attribution</span>
+    </div>
+    <button class="theme-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Light / Dark</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="hero">
+    <div class="eyebrow">LIBERO · Failure Attribution Report</div>
+    <h1 id="title"></h1>
+    <p class="hero-desc">Every cause below is computed from privileged simulator state recorded at each policy step: BDDL goal predicates, gripper contacts and grasps, and object positions. No human or VLM labels are involved.</p>
+    <div class="runline" id="runline"></div>
+  </header>
+
+  <div class="stats" id="stats"></div>
+
+  <section>
+    <div class="sec-head">
+      <h2>Why episodes fail</h2>
+      <span class="sec-count" id="causeCountTag"></span>
+    </div>
+    <div class="grid2">
+      <div class="panel"><div class="bars" id="causeBars"></div><p class="caption" id="causeCaption"></p></div>
+      <div class="panel"><dl class="causes" id="causeDefs"></dl></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>Failures by task</h2>
+      <span class="sec-count" id="taskCountTag"></span>
+    </div>
+    <div class="panel scroll" style="padding:0"><table id="taskTable"></table></div>
+  </section>
+
+  <section id="stabSection">
+    <div class="sec-head">
+      <h2>Does the same episode fail again?</h2>
+      <span class="sec-count" id="stabCountTag"></span>
+    </div>
+    <div class="grid2">
+      <div class="panel scroll" style="padding:0"><table id="stabTable"></table></div>
+      <div class="panel" style="display:grid;gap:12px;align-content:start">
+        <div class="scroll"><table id="divTable"></table></div>
+        <div class="note" id="divNote"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen-only">
+    <div class="sec-head">
+      <h2>Episode inspector</h2>
+      <span class="sec-count" id="inspectorCountTag"></span>
+    </div>
+    <p class="muted" id="inspectorIntro" style="font-size:13px"></p>
+    <div class="inspector">
+      <div class="rail">
+        <div class="filters">
+          <select id="fCause" aria-label="Filter by cause"></select>
+          <select id="fTask" aria-label="Filter by task"></select>
+        </div>
+        <div class="list" id="list" role="listbox" aria-label="Episodes"></div>
+      </div>
+      <div class="panel detail" id="detail"><p class="muted">Loading trace data…</p></div>
+    </div>
+  </section>
+
+  <section class="print-only" id="examplesSection">
+    <div class="sec-head">
+      <h2>Failed attempt examples</h2>
+      <span class="sec-count">one per cause</span>
+    </div>
+    <p class="muted" style="font-size:12.5px">The first failed attempt of each cause, preferring one with a recorded video. The full set is in the interactive inspector of the HTML report.</p>
+    <div class="examples" id="examples"></div>
+  </section>
+
+  <footer>
+    <span>Source: <code>roboscope_kit.runtime.benchmarks.libero.attribution</code></span>
+    <span>Trace files: <code>trace/task-TTTT-episode-EEEE[-attempt-AA].json.gz</code></span>
+  </footer>
+</div>
+
+<script id="report-data" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const rootEl = document.documentElement;
+const themeBtn = document.getElementById("themeToggle");
+function applyTheme(t) {
+  rootEl.dataset.theme = t;
+  if (themeBtn) themeBtn.textContent = t === "dark" ? "Light mode" : "Dark mode";
+}
+applyTheme(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+if (themeBtn) themeBtn.addEventListener("click", () => applyTheme(rootEl.dataset.theme === "dark" ? "light" : "dark"));
+
+const D = JSON.parse(document.getElementById("report-data").textContent);
+const M = Object.assign({ episodes: D.summary.episodes, attempts: (D.attempt_success || [0]).length, max_steps: 520, fps: 10, near_target_m: 0.10, task_episodes: {} }, D.meta || {});
+const CAUSES = {
+  no_contact: "Never touched the goal object",
+  wrong_object: "Touched only movable objects no goal names",
+  grasp_failed: "Touched the goal object, never grasped it",
+  holding_at_timeout: "Still holding the object when the step budget ran out",
+  dropped_before_target: `Released more than ${Math.round(M.near_target_m * 100)} cm (XY) from the destination`,
+  placement_failed: "Released near the destination, predicate stayed false",
+  articulation_incomplete: "Touched the drawer, door or knob, motion not finished",
+  undone: "Goal held at some step, false again at the end",
+  unknown: "No trace steps or no unmet goal recorded"
+};
+const css = (n) => `var(--c-${n}, var(--c-unknown))`;
+const el = (tag, attrs = {}, inner = "") => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (inner) e.innerHTML = inner; return e; };
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (n) => Number(n).toLocaleString("en-US");
+const pct = (n, d) => (d ? `${((100 * n) / d).toFixed(1)}%` : "–");
+const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+const short = (t) => `T${t}`;
+const taskName = (t) => D.tasks[t] || "";
+const chip = (c, label = c) => `<span class="chip"><i style="background:${css(c)}"></i>${label}</span>`;
+const verdictLabel = (v) => String(v).replace("_", " ");
+const stab = D.summary.stability || { episodes: 0, verdicts: {}, divergence_origins: {}, bitwise_divergence_origins: {} };
+const hasStability = stab.episodes > 0;
+
+document.getElementById("title").textContent = M.title || document.title;
+document.getElementById("topSuite").textContent = M.title || "LIBERO failure attribution";
+document.getElementById("runline").innerHTML = (M.runline || []).map((s) => `<span>${esc(s)}</span>`).join("");
+
+const sr = D.attempt_success || [];
+const totalAttempts = M.episodes * M.attempts;
+const failedAttempts = Object.values(D.all_causes).reduce((a, b) => a + b, 0);
+const bitwiseCount = (o, v) => (D.bitwise || []).filter((b) => b[1] === o && (v == null || b[0] === v)).reduce((a, b) => a + b[2], 0);
+const materialRows = D.material && D.material.length ? D.material : null;
+const stats = [
+  [pct(sr[0] || 0, M.episodes), sr.length > 1 ? `success, attempt 1 (${sr.slice(1).map((n) => pct(n, M.episodes)).join(" and ")} on reruns)` : "success"],
+  [fmt(failedAttempts), `failed attempts out of ${fmt(totalAttempts)}`],
+];
+if (hasStability) {
+  stats.push([fmt(stab.verdicts.flaky || 0), `flaky episodes of ${fmt(stab.episodes)} (${fmt(stab.verdicts.stable_failure || 0)} always fail)`]);
+  stats.push([fmt(bitwiseCount("policy")), "attempt pairs whose first bitwise difference was the model's action"]);
+} else {
+  stats.push([fmt(D.summary.failures), "failed episodes"]);
+  stats.push([fmt(D.summary.partial_failures), "failed episodes that met some goals"]);
+}
+document.getElementById("stats").innerHTML = stats.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${esc(s)}</span></div>`).join("");
+
+const decisive = {};
+for (const e of D.episodes) if (!e.success && e.goals.length) { const s = e.goals[0][2]; if (s != null) (decisive[e.cause] ||= []).push(s); }
+const order = Object.entries(D.all_causes).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+const maxCount = order.length ? order[0][1] : 1;
+document.getElementById("causeCountTag").textContent = `${fmt(failedAttempts)} failed · ${order.length} causes`;
+document.getElementById("causeBars").innerHTML = order.map(([c, n]) => {
+  const m = median(decisive[c] || []);
+  return `<div class="bar">${chip(c)}<div class="track"><div class="fill" style="width:${(n / maxCount) * 100}%;background:${css(c)}"></div></div><span class="n num">${n} · ${m == null ? "–" : "@" + m}</span></div>`;
+}).join("") || `<p class="muted">No failed attempts.</p>`;
+document.getElementById("causeCaption").textContent = `All ${fmt(failedAttempts)} failed attempts${M.attempts > 1 ? ` across the ${M.attempts} attempts` : ""}. Right column: count and median decisive step (the step at which the cause becomes visible).`;
+document.getElementById("causeDefs").innerHTML = order.map(([c]) => `<dt>${chip(c)}</dt><dd>${esc(CAUSES[c] || "")}</dd>`).join("");
+
+const tasks = Object.keys(D.tasks).map(Number).sort((a, b) => a - b);
+const causeCols = order.map(([c]) => c);
+const perTaskTotal = (t) => (M.task_episodes[t] || 0) * M.attempts;
+document.getElementById("taskCountTag").textContent = `${tasks.length} tasks`;
+document.getElementById("taskTable").innerHTML = `<thead><tr><th>Task</th>${causeCols.map((c) => `<th class="num" title="${c}">${chip(c, "")}</th>`).join("")}<th class="num">Failed</th></tr></thead><tbody>${tasks.map((t) => {
+  const pc = D.per_task[t] || {};
+  const tot = Object.values(pc).reduce((a, b) => a + b, 0);
+  const cells = causeCols.map((c) => { const n = pc[c] || 0; return `<td class="num">${n ? `<span class="cell" style="background:color-mix(in srgb, ${css(c)} 14%, transparent);border-color:color-mix(in srgb, ${css(c)} 34%, transparent);color:${css(c)}">${n}</span>` : `<span class="muted">·</span>`}</td>`; }).join("");
+  const denom = perTaskTotal(t);
+  return `<tr><td><span class="mono" style="color:var(--muted);margin-right:6px">${short(t)}</span>${esc(taskName(t))}</td>${cells}<td class="num">${tot}${denom ? `<span class="muted"> / ${denom}</span>` : ""}</td></tr>`;
+}).join("")}</tbody>`;
+
+if (!hasStability) {
+  document.getElementById("stabSection").hidden = true;
+} else {
+  document.getElementById("stabCountTag").textContent = `${fmt(stab.episodes)} episodes · ${M.attempts} attempts`;
+  document.getElementById("stabTable").innerHTML = `<thead><tr><th>Task</th><th>Stability</th><th class="num" style="color:var(--ok)">ok</th><th class="num" style="color:var(--warn)">flaky</th><th class="num" style="color:var(--bad)">fail</th></tr></thead><tbody>${tasks.map((t) => {
+    const s = D.stab_task[t] || {}; const a = s.stable_success || 0, f = s.flaky || 0, b = s.stable_failure || 0, n = a + f + b || 1;
+    return `<tr><td class="mono">${short(t)}</td><td style="width:52%"><div class="stack"><div style="width:${(a / n) * 100}%;background:var(--ok)"></div><div style="width:${(f / n) * 100}%;background:var(--warn)"></div><div style="width:${(b / n) * 100}%;background:var(--bad)"></div></div></td><td class="num">${a}</td><td class="num">${f}</td><td class="num">${b}</td></tr>`;
+  }).join("")}</tbody>`;
+  const count = (rows, o, v) => rows.filter((r) => r[1] === o && (v == null || r[0] === v)).reduce((a, r) => a + r[2], 0);
+  const hasLength = count(D.bitwise || [], "length") + count(materialRows || [], "length") > 0;
+  const origins = ["initial_state", "simulator", "policy", ...(hasLength ? ["length"] : []), "identical"];
+  const kinds = [["Bitwise", D.bitwise || []]];
+  if (materialRows) kinds.unshift(["Material", materialRows]);
+  const head1 = `<tr><th rowspan="2">First difference</th>${kinds.map(([k]) => `<th class="group" colspan="2">${k}</th>`).join("")}</tr>`;
+  const head2 = `<tr>${kinds.map(() => `<th class="num">all pairs</th><th class="num">flaky</th>`).join("")}</tr>`;
+  const body = origins.map((o) => `<tr><td class="mono">${o}</td>${kinds.map(([, rows]) => `<td class="num">${count(rows, o)}</td><td class="num">${count(rows, o, "flaky")}</td>`).join("")}</tr>`).join("");
+  document.getElementById("divTable").innerHTML = `<thead>${head1}${head2}</thead><tbody>${body}</tbody>`;
+  const pairs = (D.bitwise || []).reduce((a, b) => a + b[2], 0);
+  const flakyPairs = (D.bitwise || []).filter((b) => b[0] === "flaky").reduce((a, b) => a + b[2], 0);
+  const flakyEnv = bitwiseCount("initial_state", "flaky") + bitwiseCount("simulator", "flaky");
+  let note = `Across ${fmt(pairs)} attempt pairs, the first bitwise difference came from the model's action in ${fmt(bitwiseCount("policy"))}, from the first frame after reset in ${fmt(bitwiseCount("initial_state"))} and from the simulator mid-episode in ${fmt(bitwiseCount("simulator"))}.`;
+  if (flakyPairs) note += ` In flaky episodes, ${fmt(flakyEnv)} of ${fmt(flakyPairs)} pairs diverged on the environment side first.`;
+  if (materialRows) note += ` Material differences (beyond 1 mm or 1e-3 of action) are attributed to the origin of the first bitwise difference before them.`;
+  document.getElementById("divNote").textContent = note;
+}
+
+// Inspector
+const anyVideo = D.episodes.some((e) => e.video);
+document.getElementById("inspectorIntro").textContent = `Failed attempts${hasStability ? " and every attempt of flaky episodes" : ""}. The timeline shows the goal the cause refers to: when its predicate held, when the gripper touched or grasped its object, how far that object was from its destination, and how high it was lifted.${anyVideo ? " Click the timeline or any keyframe to seek the video." : ""}`;
+const groups = new Map();
+for (const e of D.episodes) { const k = `${e.task}-${e.ep}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+for (const g of groups.values()) g.sort((a, b) => a.att - b.att);
+document.getElementById("inspectorCountTag").textContent = `${groups.size} episodes`;
+const fCause = document.getElementById("fCause"), fTask = document.getElementById("fTask");
+fCause.innerHTML = `<option value="">All causes</option>` + causeCols.map((c) => `<option value="${c}">${c}</option>`).join("") + (hasStability ? `<option value="__flaky">Flaky episodes only</option>` : "");
+fTask.innerHTML = `<option value="">All tasks</option>` + tasks.map((t) => `<option value="${t}">${short(t)} ${esc(taskName(t)).slice(0, 48)}</option>`).join("");
+const list = document.getElementById("list");
+let selected = null;
+const pill = (v) => (v ? `<span class="pill ${v}">${verdictLabel(v)}</span>` : "");
+
+function refresh() {
+  const c = fCause.value, t = fTask.value;
+  const keys = [...groups.keys()].filter((k) => {
+    const g = groups.get(k);
+    if (t !== "" && String(g[0].task) !== t) return false;
+    if (c === "__flaky") return g[0].verdict === "flaky";
+    if (c) return g.some((e) => e.cause === c);
+    return true;
+  }).sort((a, b) => { const [ta, ea] = a.split("-").map(Number), [tb, eb] = b.split("-").map(Number); return ta - tb || ea - eb; });
+  list.innerHTML = "";
+  for (const k of keys) {
+    const g = groups.get(k), e0 = g[0];
+    const outcome = g.map((e) => (e.success ? "✓" : "✗")).join("");
+    const causes = [...new Set(g.filter((e) => !e.success).map((e) => e.cause))];
+    const cls = e0.verdict === "stable_failure" ? "item is-fail" : "item";
+    const b = el("button", { class: cls, role: "option", "aria-selected": k === selected ? "true" : "false" });
+    b.innerHTML = `<span class="item-top"><i class="dot ${e0.verdict || ""}"></i><span class="mono" style="font-weight:600">${short(e0.task)}·ep${e0.ep}</span>${causes.map((x) => chip(x, "")).join("")}${g.some((e) => e.video) ? `<span class="muted" style="font-size:10px">▶</span>` : ""}</span>${pill(e0.verdict)}<small>${outcome} · ${causes.join(", ") || "all succeeded"}</small>`;
+    b.addEventListener("click", () => { selected = k; refresh(); });
+    list.appendChild(b);
+  }
+  if (!keys.length) { document.getElementById("detail").innerHTML = `<p class="muted">No episodes match these filters.</p>`; return; }
+  if (!keys.includes(selected)) { selected = keys[0]; list.firstChild.setAttribute("aria-selected", "true"); }
+  show(groups.get(selected));
+}
+
+function legend() {
+  return `<div class="legend"><span><span class="chip"><i style="background:var(--ok)"></i>goal predicate true</span></span><span><span class="chip"><i style="background:var(--muted);opacity:.45"></i>touching</span></span><span><span class="chip"><i style="background:var(--fg)"></i>grasping</span></span><span>— distance to destination (m)</span><span>╌ height lifted (m)</span><span>┆ decisive step</span></div>`;
+}
+
+function show(g) {
+  const e0 = g[0];
+  const det = document.getElementById("detail");
+  det.innerHTML = `<div class="detail-head"><div class="eyebrow">${short(e0.task)} · episode ${e0.ep} ${pill(e0.verdict)}</div><h2>${esc(taskName(e0.task))}</h2><div class="goals-line">goals: ${e0.goal_state.map((s) => esc(s.join(" "))).join("  ·  ")}</div></div>${legend()}`;
+  for (const e of g) det.appendChild(attemptView(e, `Attempt ${e.att + 1}`));
+}
+
+function attemptView(e, label) {
+  const box = el("div", { class: "attempt" });
+  const g = e.goals[0];
+  const head = e.success ? `<span class="pill stable_success">success</span> <span class="mono muted">in ${e.steps} steps</span>` :
+    `${chip(e.cause)}<span class="muted mono">${g ? esc(g[0].join(" ")) : ""}${g && g[2] != null ? ` · step ${g[2]}` : ""}${g && g[3] != null ? ` · released ${g[3]} m away` : ""}${g && g[4] ? ` · touched ${esc(g[4])}` : ""}</span>`;
+  box.innerHTML = `<h3>${label ? `<span class="att-badge">${label}</span>` : ""}${head}</h3>`;
+  const player = e.video ? mediaView(e) : null;
+  box.appendChild(timeline(e, player));
+  if (player) box.appendChild(player.node);
+  return box;
+}
+
+function decisiveStep(e) { const g = e.goals[0]; return g && g[2] != null ? g[2] : null; }
+
+function mediaView(e) {
+  const node = el("div", { class: "media" });
+  const ds = decisiveStep(e);
+  const fps = M.fps || 10;
+  const frames = e.video.frames || [];
+  const strip = frames.length ? `<div class="filmstrip">${frames.map((f) => `<figure class="${f.label === "decisive" ? "decisive" : ""}" style="--frame:${css(e.cause)}"><img src="${f.src}" alt="step ${f.step}" data-step="${f.step}" loading="lazy"><figcaption>step ${f.step} · ${f.label}</figcaption></figure>`).join("")}</div>` : "";
+  const poster = frames.length ? ` poster="${frames[0].src}"` : "";
+  node.innerHTML = `<div class="screen-only"><video controls preload="metadata" playsinline${poster} src="${esc(e.video.src)}"></video><div class="controls">${ds != null ? `<button class="jump" type="button">Jump to decisive step ${ds}</button>` : ""}<span class="mono muted step-readout"></span></div></div>${strip}`;
+  if (!strip) node.style.gridTemplateColumns = "minmax(0, 290px)";
+  const video = node.querySelector("video");
+  const readout = node.querySelector(".step-readout");
+  const seek = (step, play) => { video.currentTime = Math.max(0, step) / fps; if (play) video.play().catch(() => {}); };
+  const btn = node.querySelector("button.jump");
+  if (btn) btn.addEventListener("click", () => seek(Math.max(0, ds - 15), true));
+  node.querySelectorAll(".filmstrip img").forEach((img) => img.addEventListener("click", () => seek(Number(img.dataset.step), false)));
+  const listeners = [];
+  video.addEventListener("timeupdate", () => { const s = Math.round(video.currentTime * fps); readout.textContent = `step ${s}`; listeners.forEach((f) => f(s)); });
+  return { node, seek, onStep: (f) => listeners.push(f) };
+}
+
+function ticks(max) {
+  const step = max > 600 ? 200 : max > 250 ? 100 : 50;
+  const out = [];
+  for (let s = 0; s < max - step * 0.4; s += step) out.push(s);
+  out.push(max);
+  return out;
+}
+
+function timeline(e, player) {
+  const W = 760, L = 78, R = 12, rowH = 10, nGoals = e.goal_state.length;
+  const top = 6, bandY = top + nGoals * (rowH + 5), plotY = bandY + rowH + 12, plotH = 68, H = plotY + plotH + 22;
+  const ser = e.series || [];
+  const maxStep = Math.max(M.max_steps || 0, e.steps, ser.length ? ser[ser.length - 1][0] + 1 : 1);
+  const x = (s) => L + (s / maxStep) * (W - L - R);
+  const parts = [];
+  e.goal_state.forEach((gs, i) => {
+    const y = top + i * (rowH + 5);
+    parts.push(`<text x="${L - 6}" y="${y + 9}" text-anchor="end">${esc(gs[0])}${i === e.focus ? " ◂" : ""}</text>`);
+    parts.push(`<rect x="${L}" y="${y}" width="${W - L - R}" height="${rowH}" rx="2" fill="var(--track)"/>`);
+    runs(ser, (r) => (r[1] >> i) & 1).forEach(([a, b]) => parts.push(`<rect x="${x(a)}" y="${y}" width="${Math.max(1.5, x(b) - x(a))}" height="${rowH}" rx="2" fill="var(--ok)"/>`));
+  });
+  parts.push(`<text x="${L - 6}" y="${bandY + 9}" text-anchor="end">${esc(String(e.obj).replace(/_\d+$/, "").slice(0, 11))}</text>`);
+  parts.push(`<rect x="${L}" y="${bandY}" width="${W - L - R}" height="${rowH}" rx="2" fill="var(--track)"/>`);
+  runs(ser, (r) => r[2] === 1).forEach(([a, b]) => parts.push(`<rect x="${x(a)}" y="${bandY}" width="${Math.max(1.5, x(b) - x(a))}" height="${rowH}" rx="2" fill="var(--muted)" fill-opacity=".45"/>`));
+  runs(ser, (r) => r[2] === 2).forEach(([a, b]) => parts.push(`<rect x="${x(a)}" y="${bandY}" width="${Math.max(1.5, x(b) - x(a))}" height="${rowH}" rx="2" fill="var(--fg)"/>`));
+  const ds = ser.filter((r) => r[3] != null);
+  const z0 = (ser.find((r) => r[4] != null) || [])[4];
+  const hs = z0 == null ? [] : ser.filter((r) => r[4] != null).map((r) => [r[0], Math.max(0, r[4] - z0)]);
+  const dMax = Math.max(0.3, ...ds.map((r) => r[3]), ...hs.map((r) => r[1]));
+  const y = (d) => plotY + plotH - (d / dMax) * plotH;
+  parts.push(`<rect x="${L}" y="${plotY}" width="${W - L - R}" height="${plotH}" rx="3" fill="none" stroke="var(--line)"/>`);
+  [0, dMax / 2, dMax].forEach((v) => parts.push(`<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v.toFixed(2)}</text>`));
+  if (hs.length) parts.push(`<polyline fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 3" points="${hs.map((r) => `${x(r[0]).toFixed(1)},${y(r[1]).toFixed(1)}`).join(" ")}"/>`);
+  if (ds.length) parts.push(`<polyline fill="none" stroke="var(--fg)" stroke-width="1.5" points="${ds.map((r) => `${x(r[0]).toFixed(1)},${y(r[3]).toFixed(1)}`).join(" ")}"/>`);
+  if (!ds.length && !hs.length) parts.push(`<text x="${(L + W) / 2}" y="${plotY + plotH / 2}" text-anchor="middle">no position recorded for this goal</text>`);
+  ticks(maxStep).forEach((s) => parts.push(`<text class="tick" data-step="${s}" x="${x(s)}" y="${H - 6}" text-anchor="middle">${s}</text>`));
+  const dstep = decisiveStep(e);
+  if (dstep != null) parts.push(`<line x1="${x(dstep)}" x2="${x(dstep)}" y1="${top}" y2="${plotY + plotH}" stroke="${css(e.cause)}" stroke-width="1.6" stroke-dasharray="3 3"/>`);
+  if (e.success) parts.push(`<line x1="${x(e.steps)}" x2="${x(e.steps)}" y1="${top}" y2="${plotY + plotH}" stroke="var(--ok)" stroke-width="1.6"/>`);
+  if (player) parts.push(`<line class="playhead" x1="${L}" x2="${L}" y1="${top}" y2="${plotY + plotH}" stroke="var(--fg)" stroke-width="1.6" visibility="hidden"/>`);
+  const wrap = el("div", { class: "scroll" });
+  wrap.innerHTML = `<svg class="timeline${player ? " seekable" : ""}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Timeline of attempt ${e.att + 1}">${parts.join("")}</svg>`;
+  if (player) {
+    const svg = wrap.querySelector("svg"), head = svg.querySelector(".playhead");
+    svg.addEventListener("click", (ev) => {
+      const tick = ev.target.closest && ev.target.closest(".tick");
+      let s;
+      if (tick) s = Number(tick.dataset.step);
+      else {
+        const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+        const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+        s = Math.round(((p.x - L) / (W - L - R)) * maxStep);
+      }
+      player.seek(Math.min(Math.max(0, s), Math.max(0, e.steps - 1)), false);
+    });
+    player.onStep((s) => { head.setAttribute("x1", x(s)); head.setAttribute("x2", x(s)); head.setAttribute("visibility", "visible"); });
+  }
+  return wrap;
+}
+
+function runs(ser, pred) {
+  const out = []; let a = null;
+  for (let i = 0; i < ser.length; i++) { const on = pred(ser[i]); if (on && a == null) a = ser[i][0]; if (!on && a != null) { out.push([a, ser[i][0]]); a = null; } }
+  if (a != null) out.push([a, ser[ser.length - 1][0] + 2]);
+  return out;
+}
+
+// One example per cause, shown in print and PDF instead of the interactive inspector.
+const examples = document.getElementById("examples");
+for (const c of causeCols) {
+  const pool = D.episodes.filter((e) => !e.success && e.cause === c);
+  const pick = pool.find((e) => e.video && (e.video.frames || []).length) || pool[0];
+  if (!pick) continue;
+  const box = el("div", { class: "panel example" });
+  box.innerHTML = `<div class="eyebrow">${short(pick.task)} · episode ${pick.ep} · attempt ${pick.att + 1} ${pill(pick.verdict)}</div><p style="margin:3px 0 8px;font-weight:600;font-size:13.5px">${esc(taskName(pick.task))}</p>`;
+  box.appendChild(attemptView(pick, ""));
+  box.querySelector(".attempt").style.borderTop = "0";
+  box.querySelector(".attempt").style.paddingTop = "0";
+  examples.appendChild(box);
+}
+if (!examples.children.length) document.getElementById("examplesSection").remove();
+else examples.insertAdjacentHTML("beforebegin", legend());
+
+fCause.addEventListener("change", refresh); fTask.addEventListener("change", refresh);
+const start = [...groups.keys()].find((k) => groups.get(k).some((e) => !e.success && e.video && (e.video.frames || []).length))
+  || [...groups.keys()].find((k) => groups.get(k).some((e) => e.video))
+  || [...groups.keys()][0];
+selected = start == null ? null : start;
+if (groups.size) refresh(); else document.getElementById("detail").innerHTML = `<p class="muted">No failed attempts to inspect.</p>`;
+</script>
+</body>
+</html>

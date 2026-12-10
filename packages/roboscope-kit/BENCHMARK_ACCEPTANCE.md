@@ -5,6 +5,26 @@ benchmark. A draft can be reviewed at any point; acceptance requires all of the 
 partial run, an implementation-only PR, or a similar overall score does not by itself pass acceptance.
 The order of work is in the [`benchmark-integration` skill](../../.agents/skills/benchmark-integration/SKILL.md).
 
+The built-in `toy` benchmark is outside this standard. It has no upstream and reports no results: it is the
+NumPy task of the quick start, which checks an installation and a Policy's interface.
+
+## 0. Open and publicly reproducible
+
+The Kit accepts a benchmark when anyone can reproduce every success metric it reports from public
+materials. Everything needed to run and score an evaluation is public: the benchmark and simulator
+source, the assets, the task definitions with their seeds, initial states or test episodes, the success
+checker and scoring code for every split the upstream benchmark reports results on (including any
+held-out test split), and the checkpoint behind the correctness baseline of every task and profile.
+Each item is free of charge and downloads without approval from its authors. Accepting a license or
+creating a free account is fine. When the terms limit who may use a component, such as a non-commercial
+license, the issue records the maintainer's approval.
+
+`build-runtime.sh` fetches the simulator, assets and task definitions, and the Policy example fetches the
+checkpoints, each from a public source and checked against its pinned digest. The protocol document
+links every download that needs a license accepted, together with its terms. The Kit scores every suite
+locally with the upstream checker, so a user's run is scored exactly as the reported results are and
+matches them within the protocol's stated tolerance.
+
 ## 1. Freeze the scope and protocol
 
 - Pin the upstream benchmark, simulator, assets, model and Kit commits or versions, and record the
@@ -24,7 +44,7 @@ The order of work is in the [`benchmark-integration` skill](../../.agents/skills
 ## 2. Reproduce the environment
 
 - Build in a fresh directory with the committed `benchmarks/<benchmark>/build-runtime.sh` and its pin
-  files. Run the Kit `--self-test` and a real-policy `--quick-test`; record the commands, hardware,
+  files. Run `roboscope check` and a real-policy `--quick-test`; record the commands, hardware,
   runtime versions and results. Do not repair the installed environment by hand.
 - Run the repository's required checks and obtain passing CI for the exact PR head. Pending,
   action-required or missing checks are not passing checks. Identify any skipped check and why.

@@ -1,6 +1,6 @@
 # RoboScope Kit Profiling
 
-Updated: 2026-11-05
+Updated: 2026-11-30
 
 This document explains how to use `--profile` to see where an evaluation's time goes, and records what
 profiling has found so far. After every profiling run, add its findings to the benchmark's own documentation and link them from
@@ -24,9 +24,9 @@ profiling has found so far. After every profiling run, add its findings to the b
 ## Running
 
 ```bash
-python -m roboscope_kit.runtime.benchmark --benchmark robodojo --suite arx_x5 \
-  --checkpoint-source <ckpt> --benchmark-manifest <install-dir>/benchmark-manifest.json \
-  --policy-config <policy.json> --output-dir <out> \
+roboscope eval robodojo arx_x5 \
+  --checkpoint <ckpt> --runtime <install-dir> \
+  --policy <policy.py> --output-dir <out> \
   --quick-test --profile
 ```
 
@@ -70,20 +70,28 @@ PY
 
 ## Coverage
 
-Capture starts when the Worker's `PolicyClient` opens the `episode` range, so only benchmarks that call the
-Policy through `PolicyClient` record anything. The Policy Server does not run under `nsys`: its own GPU time
+Capture starts when the Worker opens the `episode` range. Most workers do this through
+`PolicyClient`; RoboCasa365 keeps one range open around its complete native episode group. The Policy Server does not run under `nsys`: its own GPU time
 is not in the report, only the round-trip time of each request.
+RoboCasa365 opens that range after its group's environment resets and before
+Policy reset calls. Construction/reset timing uses separate worker wall timers;
+these timers do not establish verified Nsight hardware coverage.
 
 | Benchmark | Uses `PolicyClient` | Verified on hardware |
 |---|---|---|
 | RoboDojo | Yes | Yes (2026-11-05, K=1 and K=3) |
 | LIBERO, LIBERO-Plus | Yes | Not yet |
+| LIBERO-Pro | Yes | Yes (2026-11-16 to 2026-11-18, RTX 4090, StarVLA QwenOFT) |
 | MetaWorld | Yes | Not yet |
+| robomimic | Yes | Yes (2026-11-08, real BC-RNN, K=5/G=1 diagnostic) |
 | RLBench | Yes | Not yet |
-| robomimic | Yes | Not yet |
+| ManiSkill | Yes | Worker CPU ranges wired; Nsight GPU capture not yet verified |
+| SimplerEnv | Yes | Not yet |
 | RoboCasa GR-1 Tabletop | Yes | Not yet |
+| RoboCasa365 | Yes; first native group after environment resets | Nsight not verified; worker wall timers recorded separately |
 | CALVIN | Yes | Not yet |
-| RoboTwin | No, its launcher has its own client | Records nothing |
+| RoboTwin | No; its launcher writes the same ranges through Kit's helper, loaded from `ROBOSCOPE_PROFILING_MODULE` | Not yet |
+| RoboInF | Yes, during rollout; the live checker records every physics step | A100 process wall profiles for the previous replay-based worker; Nsight GPU capture not verified |
 
 ## How it works
 
@@ -101,6 +109,26 @@ is not in the report, only the round-trip time of each request.
 Each benchmark keeps its profiling findings in its own documentation, newest first, with the date, machine,
 configuration, and Kit version:
 
+- [LIBERO-Pro](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md#profiling):
+  Nsight Systems (`cuda-sw,nvtx,opengl`) on one dedicated RTX 4090 (2026-11-16 to 2026-11-18, StarVLA
+  `Qwen2.5-VL-OFT-LIBERO-4in1`, `OMP_NUM_THREADS=1`) showed unconsumed RGB sensor renders within 8-step
+  action chunks and Policy JSON/base64 framing overhead, motivating chunk camera gating and MessagePack
+  framing; zero-simulator 4-replica CUDA MPS replay (`2026-11-30`) serves `45.71 ± 0.14 act/s` (`16`
+  clients) and `46.36 ± 0.24 act/s` (`4` clients) on `libero_goal_object`. See the
+  [LIBERO-Pro throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).
+- [RoboInF](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/roboinf/THROUGHPUT.md):
+  on one A100, the same 16 cases took 3596.54 s with replay, 2006.58 s with live scoring
+  and 477.43 s with four resident simulators sharing one GR00T model (medians of three;
+  2026-11-30, measured candidates `9e8a60f`/`6b624c3`/`fd0d35e`). Batch size two did not
+  improve throughput beyond the observed spread.
+- [robomimic](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/README.md#profiling):
+  repeated model compilation and Policy waits motivate the compiled-model cache and fixed-K/G comparison (2026-11-08).
+  The [throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/THROUGHPUT.md) record matched repeats, per-step cache agreement and native throughput (2026-11-09).
+- [ManiSkill](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/maniskill/VALIDATION.md#throughput-by-worker-count):
+  eleven official PPO tasks on one RTX 4090 48G (Kit 0.8.0b36, now 0.8.0b67, 2026-11-12) keep the GPU 34% busy
+  with one Worker and 94% with twelve, which run 2.09x faster; Policy wait is under 5% of Worker
+  time. Spreading recycling Workers across tasks (0.8.0b71, 2026-11-19, three runs) reaches 2.33x with eight Workers.
+  Measured from Kit timing records and GPU sampling, not an Nsight capture.
 - [RoboDojo PyRUA-Lean, one table per Worker](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md#2026-11-10-pyrua-lean-with-one-table-per-worker):
   four single-table Workers reproduce native `cover_blocks` outcomes at 3.6×; several tables per process change
   camera images (2026-11-10).

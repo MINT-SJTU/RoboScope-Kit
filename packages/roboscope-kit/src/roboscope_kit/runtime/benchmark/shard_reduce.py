@@ -23,9 +23,15 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from statistics import mean
 from typing import Any
 
+from roboscope_kit.policy import DEFAULT_EVAL_MODE
 from roboscope_kit.runtime.benchmarks.calvin.adapter import merge_sequence_lengths
+from roboscope_kit.runtime.benchmarks.maniskill.metrics import (
+    merge_task_results as merge_maniskill_task_results,
+)
+from roboscope_kit.runtime.benchmarks.maniskill.metrics import validate_task_results
 from roboscope_kit.runtime.benchmarks.metaworld.adapter import merge_task_results
 
 from .shard_validation import (
@@ -44,8 +50,11 @@ _ADDITIVE_TABLES: dict[str, tuple[str, bool]] = {
     "libero_pro": ("task_id", True),
     "robotwin": ("task", False),
     "robocasa": ("task", False),
+    "robocasa365": ("task", False),
     "robodojo": ("task", False),
     "robomimic": ("task", False),
+    "simpler_env": ("task", False),
+    "toy": ("task", False),
 }
 _SHARD_RATE_KEYS = ("elapsed_s", "steps_per_s", "episodes_per_s", "total_steps")
 
@@ -67,10 +76,15 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
     for shard in ordered:
         _validate_partial_counts(identity["benchmark"], shard)
     _validate_official_counts(identity["benchmark"], official, standard)
+    if identity["benchmark"] == "maniskill":
+        _validate_maniskill_profiles(official, identity, require_complete=True)
+        official["formal"] = identity.get("complete_named_suite") is True
     return {
         "sdk_version": 1,
         "merged": True,
         "merge_method": "shard-result-reduce",
+        "eval_mode": ordered[0].get("eval_mode", DEFAULT_EVAL_MODE),
+        "active_fast_optimizations": list(ordered[0].get("active_fast_optimizations") or ()),
         "shard": {
             "count": shard_meta["count"],
             "indexes": [shard_metadata(shard)["index"] for shard in ordered],
@@ -78,6 +92,8 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
             "build": shard_meta["build"],
         },
         "benchmark": ordered[0]["benchmark"],
+        **({"selection": ordered[0]["selection"]} if "selection" in ordered[0] else {}),
+        **({"policy_io": ordered[0]["policy_io"]} if ordered[0].get("policy_io") is not None else {}),
         "result": standard,
         "official_result": official,
         "shards": [_shard_summary(shard) for shard in ordered],
@@ -97,27 +113,110 @@ def _merge_standard(shards: Sequence[Mapping[str, Any]], full_total: int) -> dic
             "the partition is not complete"
         )
     successes = sum(result["successes"] for result in results)
-    return {
+    maniskill = shards[0]["benchmark"].get("benchmark") == "maniskill"
+    explicit_scores = maniskill and any("return_evaluated_episodes" in result for result in results)
+    scored = (
+        sum(result.get("success_evaluated_episodes", result["episodes"]) for result in results)
+        if maniskill else episodes
+    )
+    standard = {
         "state": "complete",
         "episodes": episodes,
         "successes": successes,
-        "failures": episodes - successes,
+        "failures": scored - successes,
         "total_steps": sum(result["total_steps"] for result in results),
         "total_episodes": full_total,
-        "success_rate": successes / episodes,
+        "success_rate": successes / scored if scored else None,
         "completed_items": sum(result["completed_items"] for result in results),
     }
+    if explicit_scores:
+        standard.update(success_evaluated_episodes=scored, return_evaluated_episodes=episodes - scored)
+    return standard
 
 
 def _merge_official(benchmark: str, partials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    if benchmark == "maniskill":
+        return merge_maniskill_task_results(partials)
     if benchmark in _ADDITIVE_TABLES:
         key, has_runtime_metrics = _ADDITIVE_TABLES[benchmark]
-        return _sum_task_tables(partials, key, has_runtime_metrics)
+        official = _sum_task_tables(partials, key, has_runtime_metrics)
+        if benchmark == "robocasa365":
+            from roboscope_kit.runtime.benchmarks.robocasa365.adapter import split_results
+
+            expected = partials[0]["coverage"]["expected"]
+            if any(partial["coverage"]["expected"] != expected for partial in partials):
+                raise ValueError("RoboCasa365 shards disagree on the expected workload")
+            completed = sum(row["episodes"] for row in official["tasks"])
+            official.update({
+                "metric": "episode_success_any_step",
+                "full_suite": all(partial["full_suite"] for partial in partials),
+                "native_equivalence_verified": False,
+                "coverage": {"expected": expected, "completed": completed,
+                             "complete": completed == expected},
+                "splits": split_results(official["tasks"]),
+            })
+        return official
     if benchmark == "calvin":
         return merge_sequence_lengths(list(partials))
     if benchmark == "metaworld":
         return merge_task_results(list(partials))
+    if benchmark == "roboinf":
+        return _merge_roboinf_results(partials)
     raise ValueError(f"no shard reducer for benchmark {benchmark!r}")
+
+
+def _roboinf_partial_counts(partial: Mapping[str, Any]) -> tuple[int, dict[str, tuple[int, int, int]]]:
+    if partial.get("partial") is not True or partial.get("formal") is not False:
+        raise ValueError("RoboInF shard official_result is not a partial aggregate")
+    expected_cases = require_count(partial.get("expected_cases"), "RoboInF expected_cases", minimum=1)
+    tasks = partial.get("tasks")
+    if not isinstance(tasks, Mapping):
+        raise ValueError("RoboInF shard tasks must be an object")
+    parsed: dict[str, tuple[int, int, int]] = {}
+    for task_name, row in tasks.items():
+        if not isinstance(row, Mapping):
+            raise ValueError(f"RoboInF shard task {task_name} must be an object")
+        cases = require_count(row.get("cases"), f"RoboInF {task_name} cases")
+        tr = require_count(row.get("successes"), f"RoboInF {task_name} successes")
+        jr = require_count(row.get("joint_successes"), f"RoboInF {task_name} joint_successes")
+        if tr > cases or jr > tr:
+            raise ValueError(f"RoboInF {task_name} partial counts are inconsistent")
+        parsed[str(task_name)] = (cases, tr, jr)
+    return expected_cases, parsed
+
+
+def _merge_roboinf_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    expected_cases_set: set[int] = set()
+    totals: dict[str, list[int]] = {}
+    for partial in partials:
+        expected_cases, parsed = _roboinf_partial_counts(partial)
+        expected_cases_set.add(expected_cases)
+        for task_name, (cases, tr, jr) in parsed.items():
+            acc = totals.setdefault(task_name, [0, 0, 0])
+            acc[0] += cases
+            acc[1] += tr
+            acc[2] += jr
+    if len(expected_cases_set) != 1:
+        raise ValueError("RoboInF shards disagree on expected case counts")
+    expected_cases = expected_cases_set.pop()
+    total_cases = sum(acc[0] for acc in totals.values())
+    if total_cases != expected_cases or total_cases < 1:
+        raise ValueError("RoboInF shard coverage is incomplete")
+    tasks = {
+        task_name: {
+            "cases": acc[0],
+            "TR": acc[1] / acc[0],
+            "JR": acc[2] / acc[0],
+        }
+        for task_name, acc in sorted(totals.items())
+        if acc[0] > 0
+    }
+    return {
+        "tasks": tasks,
+        "formal": total_cases == 861,
+        "macro_TR": mean(row["TR"] for row in tasks.values()),
+        "macro_JR": mean(row["JR"] for row in tasks.values()),
+    }
 
 
 def _sum_task_tables(
@@ -177,9 +276,20 @@ def _sum_task_tables(
 
 def _validate_partial_counts(benchmark: str, shard: Mapping[str, Any]) -> None:
     partial = shard["official_result"]
+    if benchmark == "maniskill":
+        validate_task_results(partial)
+        _validate_maniskill_profiles(partial, shard["benchmark"], require_complete=False)
+        _validate_maniskill_counts(partial, shard["result"])
+        return
     if benchmark == "calvin":
         lengths = partial["sequence_success_lengths_by_index"].values()
         episodes, successes = len(lengths), sum(length == 5 for length in lengths)
+    elif benchmark == "roboinf":
+        expected_cases, parsed = _roboinf_partial_counts(partial)
+        if expected_cases != shard_metadata(shard)["full_total_records"]:
+            raise ValueError("RoboInF shard expected_cases disagrees with full_total_records")
+        episodes = sum(values[0] for values in parsed.values())
+        successes = sum(values[1] for values in parsed.values())
     else:
         rows = partial["tasks"].values() if benchmark == "metaworld" else partial["tasks"]
         episodes = sum(row["episodes"] for row in rows)
@@ -192,6 +302,19 @@ def _validate_partial_counts(benchmark: str, shard: Mapping[str, Any]) -> None:
 def _validate_official_counts(
     benchmark: str, official: Mapping[str, Any], standard: Mapping[str, Any]
 ) -> None:
+    if benchmark == "maniskill":
+        validate_task_results(official)
+        _validate_maniskill_counts(official, standard)
+        return
+    if benchmark == "roboinf":
+        rows = official["tasks"].values()
+        episodes = sum(row["cases"] for row in rows)
+        tr_total = sum(row["TR"] * row["cases"] for row in rows)
+        if episodes != standard["episodes"] or not math.isclose(
+            tr_total, standard["successes"], rel_tol=1e-12, abs_tol=1e-12
+        ):
+            raise ValueError("official result counts disagree with terminal record counts")
+        return
     if benchmark == "calvin":
         episodes = official["num_sequences"]
         successes = sum(length == 5 for length in official["sequence_success_lengths"])
@@ -201,6 +324,59 @@ def _validate_official_counts(
         successes = sum(row[success_key] for row in official["tasks"])
     if episodes != standard["episodes"] or successes != standard["successes"]:
         raise ValueError("official result counts disagree with terminal record counts")
+
+
+def _validate_maniskill_counts(official: Mapping[str, Any], standard: Mapping[str, Any]) -> None:
+    overall = official["overall"]
+    scored = overall["success_evaluated_episodes"]
+    returned = overall["return_evaluated_episodes"]
+    successes = overall["successes"] or 0
+    expected = {
+        "episodes": overall["episodes"], "total_episodes": overall["episodes"],
+        "successes": successes, "failures": scored - successes,
+        "total_steps": sum(row["actual_steps"] for row in official["tasks"]),
+    }
+    if returned or "return_evaluated_episodes" in standard:
+        expected.update(success_evaluated_episodes=scored, return_evaluated_episodes=returned)
+    rate, official_rate = standard.get("success_rate"), overall["success_rate"]
+    if any(standard.get(key) != value for key, value in expected.items()) or (
+        (rate is None) != (official_rate is None)
+        or (rate is not None and not math.isclose(rate, official_rate, rel_tol=1e-12, abs_tol=1e-12))
+    ):
+        raise ValueError("ManiSkill standard and official scoring counts disagree")
+
+
+def _validate_maniskill_profiles(
+    official: Mapping[str, Any], identity: Mapping[str, Any], *, require_complete: bool,
+) -> None:
+    """Result-only checks validate declared counts, not actual episode ownership."""
+    profiles = identity.get("profile_config")
+    if not isinstance(profiles, list) or not profiles:
+        raise ValueError("ManiSkill shards must retain their frozen profile configurations")
+    ids = [profile["profile_id"] for profile in profiles]
+    if len(ids) != len(set(ids)) or ids != identity.get("profiles"):
+        raise ValueError("ManiSkill shard profile identities are inconsistent")
+    if [row["profile_id"] for row in official["tasks"]] != ids:
+        raise ValueError("ManiSkill result does not cover its declared profile table")
+    counts = identity.get("episodes_by_profile", {})
+    seeds = identity.get("episode_seeds", {})
+    for row, profile in zip(official["tasks"], profiles, strict=True):
+        profile_id = profile["profile_id"]
+        expected = require_count(counts.get(profile_id), "ManiSkill profile episodes", minimum=1)
+        if (profile.get("seeds") != seeds.get(profile_id)
+                or not isinstance(seeds.get(profile_id), list)
+                or len(seeds[profile_id]) != expected
+                or row["task_id"] != profile["task_id"]
+                or row["success_metric"] != profile["success_metric"]):
+            raise ValueError("ManiSkill row identity differs from the frozen profile protocol")
+        if row["episodes"] > expected or (require_complete and row["episodes"] != expected):
+            raise ValueError("ManiSkill profile episode coverage is incomplete or excessive")
+        horizon = profile.get("diagnostic_step_limit", profile["max_episode_steps"])
+        require_count(horizon, "ManiSkill horizon", minimum=1)
+        if row["actual_steps"] != row["episodes"] * horizon:
+            raise ValueError("ManiSkill profile steps disagree with the frozen horizon")
+    if sum(counts.values()) != identity.get("expected_records"):
+        raise ValueError("ManiSkill full workload count disagrees with its profile counts")
 
 
 def _shard_summary(shard: Mapping[str, Any]) -> dict[str, Any]:

@@ -32,7 +32,8 @@
     "deferred_batch_planner": false,
     "compact_physx_buffers": false,
     "simulator_start_slots": 2,
-    "simulator_start_free_gpu_mib": 0
+    "simulator_start_free_gpu_mib": 0,
+    "negotiated_camera_sizes": true
   },
   "benchmark_protocols": {
     "robodojo": {

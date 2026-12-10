@@ -197,7 +197,7 @@ def _run_shard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, drops: list[int]
         action_representation="robodojo.x5-joint-v1", benchmark_python=Path(sys.executable),
         benchmark_root=root, output_dir=tmp_path / "out", async_video=False, unpaced_render=False,
         control_state_reuse=False, physics_threads=None, step_observation_updates=True,
-        observation_stride=1, observation_queue_size=0, envs_per_worker=envs,
+        observation_stride=1, observation_queue_size=0, camera_size=[], envs_per_worker=envs,
     )
     item = WorkItem(
         ordinal=0, item_id="arx_x5-align_blocks-layouts-0000-0003", group_id="g",

@@ -9,7 +9,7 @@ postprocessing.
 the simulator workers. Python 3.8–3.10 are unsupported. See the
 [Python support policy](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/README.md#python-support).
 
-Status: code candidate, build-verified on Linux x86_64 (clean build, `--self-test`, Quick Test, full
+Status: code candidate, build-verified on Linux x86_64 (clean build, `roboscope check`, Quick Test, full
 evaluation, and native comparison in section 9). Not merged or released until the version that contains it
 (`0.8.0b26` or later) is on PyPI.
 
@@ -36,7 +36,8 @@ the kit's
 the worker builds each environment from that table and never reads a model checkpoint.
 
 A formal `ph_low_dim` evaluation runs every task with 50 episodes, 250 in total. Quick Test runs Lift with
-seed 0 only. `--episodes N` (1 to 50) runs seeds `0..N-1` of every task and is reported as non-formal.
+seed 0 only. `--episodes N` (1 to 50) runs seeds `0..N-1` of every task, `--tasks`
+selects tasks, and either reduction is reported as non-formal.
 
 ### What is not supported, and why
 
@@ -56,7 +57,7 @@ robomimic study only for the same task setting and the same aggregation (section
 
 The robomimic simulator is not a dependency of `roboscope-kit`. Build it with
 [`benchmarks/robomimic/build-runtime.sh`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/build-runtime.sh) `<install-dir>`
-(Linux x86_64, uv 0.11.14, git, network access). The script installs a uv-managed CPython 3.11 under
+(Linux x86_64, uv, git, network access). The script installs a uv-managed CPython 3.11 under
 `<install-dir>/python` and a venv under `<install-dir>/env` with exactly
 [`runtime-requirements.txt`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/runtime-requirements.txt),
 all from PyPI and GitHub:
@@ -68,14 +69,21 @@ all from PyPI and GitHub:
 | MuJoCo | `mujoco==2.3.7` (DeepMind bindings) |
 | torch | `torch==2.4.1` (PyPI CUDA 12.1 wheels), `numpy==1.26.4`, `numba==0.68.1` |
 | Python | CPython 3.11 (MuJoCo 2.3.7 has no 3.12 wheel) |
+| Kit transport dependency | `msgpack==1.2.4` (required by the shared Policy client) |
 
 The script checks the installed versions and the commits uv recorded, checks that the upstream entry point
 `robomimic.scripts.run_trained_agent` is installed, regenerates the 50 seeded initial states of every task
 (section 5) and compares their digests with the task table, records `pip-freeze.txt`, and copies
 [`benchmark-manifest.json`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robomimic/benchmark-manifest.json)
 into `<install-dir>`. The manifest's `runtime.python` is `env/bin/python`, relative to the manifest file.
+The builder also applies `patches/robosuite-model-cache.patch` and records its hash and the original and
+patched source hashes in `runtime-patches.json`. The patch caches two compiled XML models and gives
+each simulation a copy of the pristine MuJoCo model. The cache key includes the working directory;
+assets are the immutable files of the pinned runtime. Before serialization it restores MuJoCo 2.3.7's
+global `mj_saveLastXML` context when necessary. The build replaces the patched file atomically to avoid changing other runtimes
+that share uv's hard-linked installation cache.
 Workers import the kit from its source tree through `PYTHONPATH`, so `roboscope-kit` is not installed into
-this environment. `--self-test` regenerates the Lift initial states through the worker's code and checks
+this environment. `roboscope check` regenerates the Lift initial states through the worker's code and checks
 their digest.
 
 **Why not the original stack.** The robomimic v0.1 model zoo was trained with robomimic v0.1 on the
@@ -101,11 +109,11 @@ environment and does not replay demonstrations.
 Run an evaluation with the kit installed in any supported Python:
 
 ```bash
-python -m roboscope_kit.runtime.benchmark \
-    --benchmark robomimic --suite ph_low_dim --checkpoint-source /models/robomimic-zoo \
-    --benchmark-manifest <install-dir>/benchmark-manifest.json \
-    --policy-config /path/to/roboscope-policy.json \
-    --output-dir /runs/robomimic-ph-low-dim
+roboscope eval robomimic ph_low_dim \
+    --checkpoint ./models/robomimic-zoo \
+    --runtime <install-dir> \
+    --policy my_policy.py \
+    --output-dir ./runs/robomimic-ph-low-dim
 ```
 
 Use a new or empty output directory for each evaluation or self-test. A directory containing only
@@ -114,7 +122,7 @@ Use a new or empty output directory for each evaluation or self-test. A director
 ## 3. User policy lifecycle
 
 The user entrypoint implements `Policy` and calls `run(policy)`. The runtime starts one process per Policy
-replica with the command from `--policy-config` and calls `load(SessionContext)` once per replica,
+replica with the command from `--policy` and calls `load(SessionContext)` once per replica,
 `reset(EpisodeContext)` before every episode, `act(Observation)` whenever the worker needs a new action
 chunk, `end_episode(episode_id)` when the episode ends or the worker stops, and `unload()` at the end. One
 replica serves many workers concurrently, so a Policy with recurrent or sampling state keys it by
@@ -199,14 +207,14 @@ standard `result` adds the total episodes, successes, executed steps, episodes/s
 
 A record is identified by `<task>-seed-<seed:04d>`. The aggregate rejects records outside the work
 manifest, duplicates, out-of-range steps, and early failures. A formal result requires all 250 records
-and verified initial-state digests (`initial_states_verified: true`); Quick Test and `--episodes` runs are
-not formal. Sharded runs sum the per-task rows.
+and verified initial-state digests (`initial_states_verified: true`); Quick Test and runs reduced by
+`--episodes` or `--tasks` are not formal. Sharded runs sum the per-task rows.
 
 ## 8. Validation sequence
 
 1. Build the runtime with `build-runtime.sh` in a fresh directory; it verifies versions and all initial-state
    digests.
-2. `--self-test --benchmark-manifest <install-dir>/benchmark-manifest.json`.
+2. `roboscope check <benchmark> <install-dir>`.
 3. `--quick-test` with the real Policy (Lift, seed 0).
 4. The full `ph_low_dim` evaluation.
 5. `examples/robomimic/compare_native.py` against upstream `run_trained_agent.py` with the same checkpoints,
@@ -223,7 +231,7 @@ Python. Workers do not use the GPU.
 ### Build, self-test, and Quick Test
 
 - `build-runtime.sh` into two fresh directories: both builds verified the versions, commits, and all five
-  initial-state digests, ran `--self-test`, and produced identical `pip-freeze.txt` files. The second build
+  initial-state digests, ran `roboscope check`, and produced identical `pip-freeze.txt` files. The second build
   (uv cache warm, so package downloads excluded) took 266 s: 32 s to install CPython, 3 s to install the
   73 locked packages, about 3 minutes to regenerate the 250 initial states.
 - `--quick-test`: Lift seed 0 succeeded in 59 steps; upstream `run_trained_agent.py --seed 0 --n_rollouts 1`
@@ -375,22 +383,32 @@ and, for the comparison, `comparison.json`, `native-episodes.jsonl`, and one ups
 commands, with `CUDA_VISIBLE_DEVICES=0`:
 
 ```bash
-benchmarks/robomimic/build-runtime.sh /sim/robomimic
-python examples/robomimic/download_model_zoo.py /models/robomimic-zoo
-python -m roboscope_kit.runtime.benchmark --benchmark robomimic --self-test \
-    --benchmark-manifest /sim/robomimic/benchmark-manifest.json --output-dir /runs/robomimic-self-test
-python -m roboscope_kit.runtime.benchmark --benchmark robomimic --suite ph_low_dim --quick-test \
-    --checkpoint-source /models/robomimic-zoo --benchmark-manifest /sim/robomimic/benchmark-manifest.json \
-    --policy-config roboscope-policy.json --output-dir /runs/robomimic-quick
-python -m roboscope_kit.runtime.benchmark --benchmark robomimic --suite ph_low_dim \
+roboscope build robomimic ./runtimes/robomimic
+python examples/robomimic/download_model_zoo.py ./models/robomimic-zoo
+roboscope check robomimic ./runtimes/robomimic/benchmark-manifest.json \
+    --output-dir ./runs/robomimic-self-test
+roboscope eval robomimic ph_low_dim --quick-test \
+    --checkpoint ./models/robomimic-zoo --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --output-dir ./runs/robomimic-quick
+roboscope eval robomimic ph_low_dim \
     --concurrency 16 --replicas 1 \
-    --checkpoint-source /models/robomimic-zoo --benchmark-manifest /sim/robomimic/benchmark-manifest.json \
-    --policy-config roboscope-policy.json --output-dir /runs/robomimic-full
-python examples/robomimic/compare_native.py --runtime /sim/robomimic --checkpoint-dir /models/robomimic-zoo \
-    --kit-run /runs/robomimic-full --output /runs/robomimic-native --jobs 6 --batch-rollouts 50
+    --checkpoint ./models/robomimic-zoo --runtime ./runtimes/robomimic \
+    --policy "./runtimes/robomimic/env/bin/python examples/robomimic/robomimic_policy.py" \
+    --output-dir ./runs/robomimic-full
+python examples/robomimic/compare_native.py --runtime ./runtimes/robomimic --checkpoint-dir ./models/robomimic-zoo \
+    --kit-run ./runs/robomimic-full --output ./runs/robomimic-native --jobs 6 --batch-rollouts 50
 ```
 
 Autotune was not measured: on this shared host its worker search would take most of the CPUs other jobs
-were using, so the baseline uses a fixed K/g. Throughput work (for example, avoiding the extra model
-compilations of `reset_to`, or batching `act` across workers) is left to a separate change, measured
-against this baseline.
+were using, so the baseline uses a fixed K/g.
+
+Throughput measurements on a separate 12-core RTX 4090 container are recorded in the
+[throughput notes](../../benchmarks/robomimic/THROUGHPUT.md). They use a newly reproduced baseline on that
+machine, not the historical timing above. The optimized worker prioritizes longer tasks and enables a
+two-entry compiled-model cache installed by the pinned builder. Each environment receives an independent
+model copy, and MuJoCo's last-compiled XML context is restored before serialization. Reset, forward,
+control, observations, actions, horizons, termination, and scoring remain the pinned upstream path.
+Set `ROBOSCOPE_ROBOMIMIC_MODEL_CACHE=0` for the cache-off comparison. Work-item metadata separates
+initialization, reset, Policy reset/end, observation preparation, simulation, and inference round-trip
+times; overlapping worker sums are not wall-clock phase totals.

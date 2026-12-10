@@ -130,6 +130,11 @@ class RoboDojoBenchmarkAdapter:
                 *(("--compact-physx-buffers",) if self.config.compact_physx_buffers else ()),
                 "--simulator-start-slots", str(self.config.simulator_start_slots),
                 "--simulator-start-free-gpu-mib", str(self.config.simulator_start_free_gpu_mib),
+                *(
+                    argument
+                    for feature, (height, width) in sorted(context.execution_contract.image_sizes.items())
+                    for argument in ("--camera-size", f"{feature}={height}x{width}")
+                ),
             ),
             cwd=self.config.benchmark_root,
             env={

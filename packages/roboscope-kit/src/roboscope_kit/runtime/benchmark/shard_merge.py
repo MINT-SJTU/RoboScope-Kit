@@ -1,7 +1,7 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""Merge sharded evaluation results from independent GPU instances.
+r"""Merge sharded evaluation results from independent GPU instances.
 
 Each shard instance runs the same benchmark command with ``--shard-index I``
 (``--shard-count N`` explicit or derived from the workload size) and produces
@@ -17,6 +17,7 @@ shard keeps its own values as provenance.
 Usage:
     python -m roboscope_kit.runtime.benchmark.shard_merge \
         --benchmark robotwin --suite demo_clean \
+        --benchmark-manifest /path/to/benchmark-manifest.json \
         --shard-dir /runs/shard-0 --shard-dir /runs/shard-1 \
         --output-dir /runs/merged
 """
@@ -31,6 +32,8 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
+from roboscope_kit.policy import DEFAULT_EVAL_MODE
+from roboscope_kit.runtime.benchmarks.metaworld.config import load_evaluation_config
 
 from .factories import BenchmarkRunRequest
 from .manifest import BenchmarkManifest, load_benchmark_manifest
@@ -39,17 +42,43 @@ from .output import reserve_output_directory
 from .queue import WorkQueue, atomic_json
 from .registry import benchmark_factory
 from .schema import WorkItem, WorkResult, validate_terminal_accounting
+from .selection import parse_tasks
 from .shard_validation import validate_shard_accounting, validate_shard_identity, validate_shard_set
 from .sharding import plan_shard, shard_build
+from .video import VIDEOS_DIR
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--benchmark", choices=tuple(item.value for item in BenchmarkName), required=True)
-    parser.add_argument("--suite", required=True)
-    parser.add_argument("--episodes", type=int)
-    parser.add_argument("--evaluation-config", type=Path, help="resolved MetaWorld run configuration")
-    parser.add_argument("--benchmark-manifest", type=Path, required=True)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--benchmark",
+        choices=tuple(item.value for item in BenchmarkName),
+        required=True,
+        help="benchmark evaluated by the shards",
+    )
+    parser.add_argument(
+        "--suite",
+        required=True,
+        help="benchmark suite evaluated by the shards",
+    )
+    parser.add_argument(
+        "--episodes",
+        type=int,
+        help="positive episode count overriding the manifest default; must match the shard runs",
+    )
+    parser.add_argument(
+        "--tasks",
+        metavar="TASK[,TASK...]",
+        help="the tasks the shard runs selected; must match the shard runs",
+    )
+    parser.add_argument(
+        "--benchmark-manifest",
+        type=Path,
+        required=True,
+        help="benchmark manifest (benchmark-manifest.json) used by the shard runs",
+    )
     parser.add_argument(
         "--shard-dir",
         action="append",
@@ -57,7 +86,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         required=True,
         help="output directory of one shard run; repeat for every shard",
     )
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        required=True,
+        help="new or empty output directory for the merged result.json",
+    )
     return parser.parse_args(argv)
 
 
@@ -73,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
                 episodes=args.episodes,
                 manifest_path=args.benchmark_manifest,
                 shard_dirs=args.shard_dir,
-                evaluation_config_path=args.evaluation_config,
+                tasks=parse_tasks(args.tasks),
             )
             atomic_json(args.output_dir / "result.json", merged)
     except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
@@ -104,7 +138,7 @@ def merge_shards(
     episodes: int | None,
     manifest_path: Path,
     shard_dirs: list[Path],
-    evaluation_config_path: Path | None = None,
+    tasks: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     if benchmark is BenchmarkName.RLBENCH:
         raise ValueError("RLBench shard merging is unavailable until policy identity can be verified")
@@ -120,8 +154,10 @@ def merge_shards(
         output_dir=Path("/unused/shard-merge-output"),
         episodes=episodes,
         quick_test=False,
-        evaluation_config_path=evaluation_config_path,
+        evaluation_config_path=_shard_evaluation_config(benchmark, shard_dirs),
+        tasks=tasks,
     )
+    selection = factory.selection(request, manifest).describe()
     adapter = factory.create(request, manifest)
     full_items = list(adapter.work_items())
     full_by_id = _index_full_items(full_items)
@@ -130,11 +166,20 @@ def merge_shards(
         (shard_dir, *_load_shard(shard_dir)) for shard_dir in shard_dirs
     ]
     _validate_shard_metadata(shards, adapter.metadata(), manifest)
+    for shard_dir, _, document in shards:
+        if document.get("selection") != selection and (selection["partial"] or "selection" in document):
+            raise ValueError(f"{shard_dir}: the shard ran other --tasks or --episodes than this merge")
     results_by_shard = _collect_results(shards, full_by_id)
     all_results = [result for shard_results in results_by_shard for result in shard_results]
     total_records = sum(item.expected_results for item in full_items)
     _validate_coverage(shards, full_by_id, total_records)
     validate_terminal_accounting(all_results, total_records)
+    _validate_video_paths(all_results)
+    if benchmark is BenchmarkName.MANISKILL:
+        for (directory, _, document), records in zip(shards, results_by_shard, strict=True):
+            partial = adapter.aggregate_partial(records)
+            if document["official_result"] != partial:
+                raise ValueError(f"{directory}: official result disagrees with completed ManiSkill records")
 
     ordered = sorted(
         all_results,
@@ -151,6 +196,8 @@ def merge_shards(
     return {
         "sdk_version": 1,
         "merged": True,
+        "eval_mode": shards[0][2].get("eval_mode", DEFAULT_EVAL_MODE),
+        "active_fast_optimizations": list(shards[0][2].get("active_fast_optimizations") or ()),
         "shard": {
             "count": shards[0][1]["shard"]["count"],
             "indexes": [shard_manifest["shard"]["index"] for _, shard_manifest, _ in shards],
@@ -158,6 +205,12 @@ def merge_shards(
             "build": shards[0][1]["shard"]["build"],
         },
         "benchmark": adapter.metadata(),
+        "selection": selection,
+        **(
+            {"policy_io": shards[0][2]["policy_io"]}
+            if shards[0][2].get("policy_io") is not None
+            else {}
+        ),
         "result": standard,
         "official_result": official,
         "shards": shard_summaries,
@@ -168,6 +221,22 @@ def merge_shards(
             "coverage": "complete",
         },
     }
+
+
+def _shard_evaluation_config(benchmark: BenchmarkName, shard_dirs: list[Path]) -> Path | None:
+    """Return the MetaWorld camera configuration that every shard run recorded."""
+
+    if benchmark is not BenchmarkName.METAWORLD:
+        return None
+    paths = [shard_dir / "evaluation-config.json" for shard_dir in shard_dirs]
+    configs = []
+    for path in paths:
+        if not path.is_file():
+            raise ValueError(f"{path.parent}: evaluation-config.json missing")
+        configs.append(load_evaluation_config(path))
+    if any(config != configs[0] for config in configs[1:]):
+        raise ValueError("MetaWorld shards were run with different camera configurations")
+    return paths[0]
 
 
 def _index_full_items(full_items: list[WorkItem]) -> dict[str, WorkItem]:
@@ -207,12 +276,28 @@ def _validate_shard_metadata(
     identity = validate_shard_identity(documents)
     if json.dumps(identity, sort_keys=True) != json.dumps(expected_identity, sort_keys=True):
         raise ValueError("shard benchmark identity disagrees with the merge workload")
-    if meta["build"] != shard_build(benchmark_manifest):
+    expected_build = shard_build(benchmark_manifest)
+    actual_build = meta["build"]
+    if identity["benchmark"] == "maniskill":
+        # Model/Policy digests are checked across shards by validate_shard_set.
+        # The merge does not load the checkpoint or replace it with its placeholder.
+        actual_build = {key: actual_build.get(key) for key in expected_build}
+    if actual_build != expected_build:
         raise ValueError("shard kit build disagrees with the merge's kit version and benchmark manifest")
     for shard_dir, manifest, result in shards:
         if manifest.get("benchmark") != result["benchmark"]:
             raise ValueError(f"{shard_dir}: manifest benchmark identity disagrees with result.json")
+        if json.dumps(manifest.get("policy_io"), sort_keys=True) != json.dumps(
+            result.get("policy_io"), sort_keys=True
+        ):
+            raise ValueError(f"{shard_dir}: manifest policy_io disagrees with result.json")
         validate_shard_accounting(result)
+
+
+def _item_content_key(item: WorkItem) -> tuple[str, str, dict[str, Any], int]:
+    """Everything defining a work item except its execution dispatch ordinal."""
+
+    return (item.item_id, item.group_id, item.payload, item.expected_results)
 
 
 def _validate_shard_items(
@@ -229,7 +314,18 @@ def _validate_shard_items(
     if meta != expected_meta:
         raise ValueError(f"{shard_dir}: shard metadata disagrees with the full workload")
     items = [WorkItem.from_dict(payload) for payload in manifest["items"]]
-    if [item.to_dict() for item in items] != [item.to_dict() for item in expected]:
+    expected_by_id = {item.item_id: _item_content_key(item) for item in expected}
+    items_by_id = {item.item_id: _item_content_key(item) for item in items}
+    ordinals = {item.ordinal for item in items}
+    # Longest-first scheduling from autotune or the run cache reorders shard items and renumbers
+    # their local dispatch ordinals; merge still checks the exact partitioned item set and restores
+    # canonical workload order from ``full_by_id``.
+    if (
+        len(items) != len(expected)
+        or len(items_by_id) != len(items)
+        or len(ordinals) != len(items)
+        or items_by_id != expected_by_id
+    ):
         raise ValueError(f"{shard_dir}: items disagree with the deterministic shard partition")
     if sum(item.expected_results for item in items) != manifest["total_records"]:
         raise ValueError(f"{shard_dir}: manifest item records do not sum to total_records")
@@ -262,6 +358,24 @@ def _collect_results(
             raise ValueError(f"{shard_dir}: result.json disagrees with the completed records")
         results_by_shard.append(results)
     return results_by_shard
+
+
+def _validate_video_paths(results: list[WorkResult]) -> None:
+    """Every record that kept a video names its own file under ``videos/``."""
+
+    seen: dict[str, str] = {}
+    for result in results:
+        for record in result.records:
+            video = record.metadata.get("video")
+            if video is None:
+                continue
+            parts = video.split("/") if isinstance(video, str) else []
+            if len(parts) != 2 or parts[0] != VIDEOS_DIR or parts[1] in ("", ".", ".."):
+                raise ValueError(f"{record.record_id}: video path {video!r} is not under {VIDEOS_DIR}/")
+            key = video.lower()  # Unique also on case-insensitive file systems.
+            if key in seen:
+                raise ValueError(f"records {seen[key]} and {record.record_id} name the same video {video}")
+            seen[key] = record.record_id
 
 
 def _validate_coverage(
@@ -308,4 +422,9 @@ def _shard_summary(
 
 
 if __name__ == "__main__":
+    print(
+        "python -m roboscope_kit.runtime.benchmark.shard_merge is deprecated and will be removed in a later "
+        "version; use `roboscope merge`",
+        file=sys.stderr,
+    )
     raise SystemExit(main())

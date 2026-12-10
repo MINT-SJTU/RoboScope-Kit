@@ -11,6 +11,7 @@ from typing import Any
 from roboscope_kit.runtime.benchmark.autotune import probe_items_per_worker
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import (
     CALVIN_OFFICIAL_SUITES,
@@ -32,7 +33,17 @@ class CalvinBenchmarkFactory:
         request: BenchmarkRunRequest,
         manifest: BenchmarkManifest,
     ) -> CalvinBenchmarkAdapter:
-        return self._create(request, manifest, self._episodes(request, manifest))
+        return self._create(request, manifest, self.selection(request, manifest).episodes)
+
+    def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
+        self.validate_suite(request.suite)
+        if request.tasks is not None:
+            raise ValueError("calvin does not take --tasks: every sequence chains five tasks")
+        return select(
+            request,
+            {request.suite: OFFICIAL_EVAL_SEQUENCE_COUNT},
+            default=manifest.defaults.get("episodes", OFFICIAL_EVAL_SEQUENCE_COUNT),
+        )
 
     def create_probe(
         self,
@@ -107,16 +118,6 @@ class CalvinBenchmarkFactory:
         return {
             suite: manifest.resolve(raw[suite], f"dataset_paths.{suite}") for suite in CALVIN_OFFICIAL_SUITES
         }
-
-    @staticmethod
-    def _episodes(request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> int:
-        if request.quick_test:
-            return 1
-        value = request.episodes or int(manifest.defaults.get("episodes", 1000))
-        if value < 1:
-            raise ValueError("CALVIN sequence count must be positive")
-        return value
-
 
 
 __all__ = ["CalvinBenchmarkFactory"]

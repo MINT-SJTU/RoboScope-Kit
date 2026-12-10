@@ -9,9 +9,9 @@ set -Eeuo pipefail
 #     env/                      venv with exactly runtime-requirements.txt
 #     pip-freeze.txt            what env/ actually contains
 #
-# Usage: build-runtime.sh <install-dir>
-# Then:  python -m roboscope_kit.runtime.benchmark --benchmark metaworld \
-#          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
+# Usage: build-runtime.sh <install-dir>, with KIT_PYTHON naming a Python that has roboscope-kit
+# (default: python3)
+# Then:  roboscope eval metaworld <suite> --runtime <install-dir> ...
 #
 # The build verifies the frozen MT50(seed=42) train-task digest against the
 # constant the kit's MetaWorld adapter asserts, so an environment whose task
@@ -19,7 +19,6 @@ set -Eeuo pipefail
 # script on an existing <install-dir> reuses the venv and re-applies the lock.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-KIT_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 [[ $# -eq 1 ]] || {
   echo "usage: $0 <install-dir>" >&2
   exit 2
@@ -29,21 +28,24 @@ INSTALL_DIR="$(cd -- "$1" && pwd -P)"
 
 MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 LOCK="${SCRIPT_DIR}/runtime-requirements.txt"
-INSTRUCTIONS="${KIT_ROOT}/packages/roboscope-kit/src/roboscope_kit/runtime/benchmarks/metaworld/instructions.py"
+KIT_PYTHON="${KIT_PYTHON:-python3}"
 PYTHON_INSTALL_DIR="${INSTALL_DIR}/python"
 VENV="${INSTALL_DIR}/env"
 PYTHON="${VENV}/bin/python"
 PYTHON_VERSION="3.12"
-FROZEN_PREFIX="FROZEN_MT50_TASKS_SHA256 = \""
 
 if [[ "$(uname -s):$(uname -m)" != "Linux:x86_64" ]]; then
   echo "MetaWorld runtime builds require Linux x86_64" >&2
   exit 3
 fi
-if [[ ! -f "${MANIFEST}" || ! -f "${LOCK}" || ! -f "${INSTRUCTIONS}" ]]; then
-  echo "MetaWorld manifest, runtime lock or instruction constants are missing" >&2
+if [[ ! -f "${MANIFEST}" || ! -f "${LOCK}" ]]; then
+  echo "MetaWorld manifest or runtime lock is missing" >&2
   exit 3
 fi
+"${KIT_PYTHON}" -c 'import roboscope_kit' 2>/dev/null || {
+  echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it or set KIT_PYTHON" >&2
+  exit 3
+}
 for pin in "metaworld==3.1.1" "mujoco==3.3.0" "gymnasium==" "numpy=="; do
   grep -q "^${pin}" "${LOCK}" || {
     echo "MetaWorld runtime lock must pin ${pin}" >&2
@@ -51,26 +53,26 @@ for pin in "metaworld==3.1.1" "mujoco==3.3.0" "gymnasium==" "numpy=="; do
   }
 done
 if ! command -v uv >/dev/null 2>&1; then
-  echo "uv 0.11.14 is required to build the MetaWorld runtime" >&2
+  echo "uv is required to build the MetaWorld runtime; install it with: python -m pip install uv" >&2
   exit 3
 fi
 UV_BIN="$(command -v uv)"
-if [[ "$("${UV_BIN}" --version)" != "uv 0.11.14 "* ]]; then
-  echo "uv 0.11.14 is required to build the MetaWorld runtime" >&2
-  exit 3
-fi
 FROZEN_DIGEST="$(
-  sed -n "s/^${FROZEN_PREFIX}\\([0-9a-f]\\{64\\}\\)\".*/\\1/p" "${INSTRUCTIONS}"
+  "${KIT_PYTHON}" -c 'from roboscope_kit.runtime.benchmarks.metaworld.instructions import FROZEN_MT50_TASKS_SHA256; print(FROZEN_MT50_TASKS_SHA256)'
 )"
 if [[ ! "${FROZEN_DIGEST}" =~ ^[0-9a-f]{64}$ ]]; then
-  echo "Unable to read the frozen MT50 train-task digest from ${INSTRUCTIONS}" >&2
+  echo "Unable to read the frozen MT50 train-task digest from roboscope_kit in ${KIT_PYTHON}" >&2
   exit 3
 fi
 
 # Keep the interpreter inside <install-dir> so the environment does not depend
 # on the user's uv cache.
 export UV_PYTHON_INSTALL_DIR="${PYTHON_INSTALL_DIR}"
-"${UV_BIN}" python install --no-bin --no-progress "${PYTHON_VERSION}"
+export UV_PYTHON_INSTALL_BIN=0
+"${UV_BIN}" python install --managed-python --no-progress "${PYTHON_VERSION}" || {
+  echo "uv could not install CPython ${PYTHON_VERSION} (found $("${UV_BIN}" --version)). If it does not know the option or the version above, update it with: uv self update (or: python -m pip install --upgrade uv)" >&2
+  exit 3
+}
 if [[ ! -x "${PYTHON}" ]]; then
   "${UV_BIN}" venv \
     --python "${PYTHON_VERSION}" \
@@ -134,18 +136,7 @@ install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 echo "Built MetaWorld MT50 in ${INSTALL_DIR}"
 echo "Frozen MT50 train-task digest: ${FROZEN_DIGEST}"
 
-# The kit runs its own import check against the installed manifest. It needs a
-# Python with roboscope-kit installed; the MetaWorld environment does not need it.
-if [[ -n "${KIT_PYTHON:-}" ]] || python3 -c 'import roboscope_kit' >/dev/null 2>&1; then
-  KIT_PYTHON="${KIT_PYTHON:-python3}"
-  "${KIT_PYTHON}" -c 'import roboscope_kit' || {
-    echo "KIT_PYTHON=${KIT_PYTHON} cannot import roboscope_kit; install roboscope-kit into it" >&2
-    exit 6
-  }
-  rm -rf -- "${INSTALL_DIR}/self-test"
-  "${KIT_PYTHON}" -m roboscope_kit.runtime.benchmark --benchmark metaworld --self-test \
-    --benchmark-manifest "${INSTALL_DIR}/benchmark-manifest.json" \
-    --output-dir "${INSTALL_DIR}/self-test"
-else
-  echo "Skipped the kit self-test: python3 cannot import roboscope_kit; set KIT_PYTHON to run it" >&2
-fi
+# The kit runs its own import check against the installed manifest.
+rm -rf -- "${INSTALL_DIR}/self-test"
+"${KIT_PYTHON}" -m roboscope_kit check metaworld "${INSTALL_DIR}" \
+  --output-dir "${INSTALL_DIR}/self-test"

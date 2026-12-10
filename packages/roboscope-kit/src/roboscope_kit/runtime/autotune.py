@@ -59,7 +59,6 @@ class ServerMetrics:
 
     replicas: int
     throughput: float
-    queue_wait_p95_ms: float
     gpu_utilization: float
     vram_bytes: int
     error_count: int = 0
@@ -82,6 +81,7 @@ class ClientMetrics:
     inference_wait_ratio: float
     throttle_period_ratio: float | None = None
     error_count: int = 0
+    host_memory_bytes: int | None = None
 
 
 @dataclass(frozen=True)

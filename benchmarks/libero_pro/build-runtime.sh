@@ -10,11 +10,10 @@ set -Eeuo pipefail
 #                               base LIBERO suites), plus the BDDL and initial-state files of the 16
 #                               released single-perturbation suites from the pinned Hugging Face dataset
 #     config/config.yaml        LIBERO path config written by the kit
-#     self-test/                output of the kit's --self-test
+#     self-test/                output of the `roboscope check`
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  python -m roboscope_kit.runtime.benchmark --benchmark libero_pro \
-#          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
+# Then:  roboscope eval libero_pro <suite> --runtime <install-dir> ...
 #
 # Requires Linux x86_64, conda or micromamba, git, curl, network access, about 2 GB of disk, and
 # KIT_PYTHON (default python3): a Python 3.11+ that imports roboscope_kit, used to write and check the
@@ -56,8 +55,10 @@ SOURCE_URL="${LIBERO_PRO_URL:-https://github.com/Zxy-MLlab/LIBERO-PRO}"
 SOURCE_REF="eafdb809426b13153aa1e4c42d6601844217dfec"
 FILES_REPO="zhouxueyang/LIBERO-Pro"
 FILES_REVISION="c86fc3b8293185a6f373677018ff3e37f8391602"
-FILES_URL="${LIBERO_PRO_FILES_URL:-https://huggingface.co/datasets/${FILES_REPO}/resolve/${FILES_REVISION}}"
-TORCH_INDEX_URL="https://download.pytorch.org/whl/cpu"
+HF_ENDPOINT_BASE="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT_BASE="${HF_ENDPOINT_BASE%/}"
+FILES_URL="${LIBERO_PRO_FILES_URL:-${HF_ENDPOINT_BASE}/datasets/${FILES_REPO}/resolve/${FILES_REVISION}}"
+TORCH_INDEX_URL="${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cpu"
 KIT_PYTHON="${KIT_PYTHON:-python3}"
 
 fail() {
@@ -235,7 +236,6 @@ PY
 
 install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 rm -rf -- "${INSTALL_DIR}/self-test"
-"${KIT_PYTHON}" -m roboscope_kit.runtime.benchmark --benchmark libero_pro --self-test \
-  --benchmark-manifest "${INSTALL_DIR}/benchmark-manifest.json" \
+"${KIT_PYTHON}" -m roboscope_kit check libero_pro "${INSTALL_DIR}" \
   --output-dir "${INSTALL_DIR}/self-test"
 echo "Built LIBERO-Pro ${SOURCE_REF} with task files ${FILES_REVISION} in ${INSTALL_DIR}"

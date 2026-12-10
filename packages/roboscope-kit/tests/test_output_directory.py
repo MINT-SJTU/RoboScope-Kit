@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -229,12 +230,22 @@ def test_metaworld_preflight_does_not_write_config(invocation, monkeypatch):
     assert (output / "evaluation-config.json").is_file()
 
 
-def test_preexisting_lock_is_never_removed(tmp_path):
+def test_a_lock_another_process_holds_is_never_removed(tmp_path):
     lock = tmp_path / ".run.lock"
     lock.write_text("another process")
-    with pytest.raises(FileExistsError), reserve_output_directory(tmp_path):
-        pytest.fail("existing lock accepted")
-    assert lock.read_text() == "another process"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl, sys, time; f = open(sys.argv[1]); "
+         "fcntl.flock(f, fcntl.LOCK_EX); print(flush=True); time.sleep(60)", str(lock)],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        holder.stdout.readline()
+        with pytest.raises(FileExistsError), reserve_output_directory(tmp_path):
+            pytest.fail("existing lock accepted")
+        assert lock.read_text() == "another process"
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 def test_empty_directory_is_reusable_after_exception(tmp_path):

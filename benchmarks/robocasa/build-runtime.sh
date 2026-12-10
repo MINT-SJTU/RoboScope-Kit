@@ -11,8 +11,7 @@ set -Eeuo pipefail
 #     starVLA/                  pinned StarVLA tree, runtime.benchmark_root
 #
 # Usage: build-runtime.sh <install-dir>
-# Then:  python -m roboscope_kit.runtime.benchmark --benchmark robocasa \
-#          --benchmark-manifest <install-dir>/benchmark-manifest.json ...
+# Then:  roboscope eval robocasa <suite> --runtime <install-dir> ...
 #
 # Environment:
 #   KIT_PYTHON                     Python with roboscope-kit installed (default python3); runs the
@@ -218,18 +217,35 @@ same = record.is_file() and json.loads(record.read_text()) == json.loads(Path(sy
 raise SystemExit(0 if same else 1)
 PY
 then
+  # Keep downloaded ZIPs in a persistent directory under ${INSTALL_DIR} so
+  # retries reuse verified archives and resume partial downloads, cleaning up
+  # only after extraction succeeds (never deleting a user-provided ROBOSCOPE_ROBOCASA_ASSETS_DIR).
+  ROBOCASA_DOWNLOAD_CACHE="${ROBOSCOPE_ROBOCASA_ASSETS_DIR:-${INSTALL_DIR}/downloads}"
   PYTHONNOUSERSITE=1 "${ENV_PYTHON}" -I \
     "${SCRIPT_DIR}/build-robocasa-assets.py" \
     "${ROBOCASA_ROOT}" \
-    "${ROBOSCOPE_ROBOCASA_ASSETS_DIR:-${STAGING}/assets}"
+    "${ROBOCASA_DOWNLOAD_CACHE}"
+  if [[ -z "${ROBOSCOPE_ROBOCASA_ASSETS_DIR:-}" ]]; then
+    rm -rf -- "${INSTALL_DIR}/downloads"
+  fi
 fi
 
 if [[ ! -d "${STARVLA_ROOT}" ]]; then
   # Fetch the source archive rather than cloning: starVLA does not serve an
   # arbitrary SHA over git fetch, and the runtime needs only the working tree.
-  curl --fail --location --silent --show-error \
-    --output "${STAGING}/starvla.tar.gz" \
-    "${STARVLA_URL}/archive/${STARVLA_COMMIT}.tar.gz"
+  STARVLA_ARCHIVE_URL="${STARVLA_URL}/archive/${STARVLA_COMMIT}.tar.gz"
+  if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" && -z "${ROBOSCOPE_STARVLA_URL:-}" ]]; then
+    curl --fail --location --silent --show-error \
+      --output "${STAGING}/starvla.tar.gz" \
+      "${ROBOSCOPE_GITHUB_MIRROR%/}/${STARVLA_ARCHIVE_URL}" || \
+    curl --fail --location --silent --show-error \
+      --output "${STAGING}/starvla.tar.gz" \
+      "${STARVLA_ARCHIVE_URL}"
+  else
+    curl --fail --location --silent --show-error \
+      --output "${STAGING}/starvla.tar.gz" \
+      "${STARVLA_ARCHIVE_URL}"
+  fi
   tar -xzf "${STAGING}/starvla.tar.gz" -C "${STAGING}"
   STARVLA_EXTRACT="$(find "${STAGING}" -maxdepth 1 -type d -name 'starVLA-*' | head -n 1)"
   [[ -n "${STARVLA_EXTRACT}" ]] || {
@@ -305,6 +321,5 @@ install -m 0644 "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 echo "Built RoboCasa runtime in ${INSTALL_DIR} from StarVLA ${STARVLA_COMMIT}"
 
 rm -rf -- "${INSTALL_DIR}/self-test"
-"${KIT_PYTHON}" -m roboscope_kit.runtime.benchmark --benchmark robocasa --self-test \
-  --benchmark-manifest "${INSTALL_DIR}/benchmark-manifest.json" \
+"${KIT_PYTHON}" -m roboscope_kit check robocasa "${INSTALL_DIR}" \
   --output-dir "${INSTALL_DIR}/self-test"

@@ -11,14 +11,22 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import imageio
 import numpy as np
 
 from roboscope_kit import EpisodeContext, Observation, PolicyClient
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
+from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, AsyncVideoWriter, FrameRecorder
+
+from ..mujoco_egl import select_mujoco_egl_device
+from .camera import ChunkCameraGate
+from .trace import LiberoEpisodeTracer
 
 LIBERO_DUMMY_ACTION = np.asarray([0.0] * 6 + [-1.0], dtype=np.float32)
+LIBERO_DELTA_ACTION = "libero.delta-eef-v1"
+LIBERO_ABSOLUTE_ACTION = "libero.absolute-eef-v1"
 LIBERO_ENV_RESOLUTION = 256
+# Observation feature -> robosuite camera; the order is the order robosuite renders them.
+LIBERO_CAMERAS = (("images.primary", "agentview"), ("images.wrist", "robot0_eye_in_hand"))
 MAX_STEPS = {
     "libero_spatial": 220,
     "libero_object": 280,
@@ -39,22 +47,28 @@ class TaskRuntime:
 class PolicyActionQueue:
     def __init__(self, socket_path: Path) -> None:
         self.socket_path = socket_path
+        self.encoding: str | None = None
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.inference_wait_s = 0.0
+        self.last_inferred = False
 
     def reset(self, context: EpisodeContext) -> None:
         self.episode_id = context.episode_id
         self.actions = np.empty((0, 7), dtype=np.float32)
+        self.last_inferred = False
         with PolicyClient(self.socket_path) as client:
             client.reset(context)
+            self.encoding = getattr(client, "encoding", None)
 
     def step(self, observation: dict, task_description: str, step: int) -> np.ndarray:
+        self.last_inferred = not self.actions.size
         if not self.actions.size:
             request = build_observation(self.episode_id, step, observation, task_description)
             started = time.perf_counter()
             with PolicyClient(self.socket_path) as client:
                 chunk = client.act(request).actions
+                self.encoding = getattr(client, "encoding", None)
             self.inference_wait_s += time.perf_counter() - started
             self.actions = chunk.reshape(1, -1) if chunk.ndim == 1 else chunk
         action = self.actions[0].copy()
@@ -67,8 +81,10 @@ class PolicyActionQueue:
         episode_id = self.episode_id
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
+        self.last_inferred = False
         with PolicyClient(self.socket_path) as client:
             client.end_episode(episode_id)
+            self.encoding = getattr(client, "encoding", None)
 
 
 def parse_args() -> argparse.Namespace:
@@ -87,12 +103,52 @@ def parse_args() -> argparse.Namespace:
         default="task",
         help="task: the benchmark's Task.language; bddl: the (:language ...) of the task's BDDL file",
     )
+    parser.add_argument(
+        "--action-representation",
+        choices=(LIBERO_DELTA_ACTION, LIBERO_ABSOLUTE_ACTION),
+        default=LIBERO_DELTA_ACTION,
+        help="negotiated action representation; absolute targets switch the OSC controller after settling",
+    )
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--settle-steps", type=int, default=10)
     parser.add_argument("--queue-dir", type=Path, required=True)
     parser.add_argument("--worker-state-dir", type=Path, required=True)
-    parser.add_argument("--video-dir", type=Path)
+    parser.add_argument(
+        "--video-mode",
+        choices=VIDEO_MODES,
+        help="episodes that keep a video in --video-dir (default: all with --video-dir, else none)",
+    )
+    parser.add_argument("--video-dir", type=Path, help="flat directory the episode videos go to")
+    parser.add_argument("--max-videos", type=int, help="most videos the run keeps across its Workers")
+    parser.add_argument(
+        "--trace-dir",
+        type=Path,
+        help="write one privileged-state trace per episode attempt for failure attribution",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="run every episode this many times in a row; attempts after the first measure outcome stability",
+    )
     parser.add_argument("--poll-interval", type=float, default=0.05)
+    parser.add_argument(
+        "--chunk-camera-rendering",
+        action="store_true",
+        help="skip unconsumed RGB renders inside settle and action chunks",
+    )
+    parser.add_argument(
+        "--primary-size",
+        type=_image_size,
+        default=(LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION),
+        help="agent-view render size as HEIGHTxWIDTH",
+    )
+    parser.add_argument(
+        "--wrist-size",
+        type=_image_size,
+        default=(LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION),
+        help="wrist render size as HEIGHTxWIDTH",
+    )
     args = parser.parse_args()
     if args.max_steps is None:
         if args.suite not in MAX_STEPS:
@@ -100,7 +156,43 @@ def parse_args() -> argparse.Namespace:
         args.max_steps = MAX_STEPS[args.suite]
     if args.max_steps < 1:
         parser.error("--max-steps must be positive")
+    if args.video_mode is None:
+        args.video_mode = "all" if args.video_dir is not None else "none"
+    if args.video_mode != "none" and args.video_dir is None:
+        parser.error("--video-mode needs --video-dir")
+    if args.max_videos is not None and args.max_videos < 1:
+        parser.error("--max-videos must be positive")
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
     return args
+
+
+def upright(frame: np.ndarray) -> np.ndarray:
+    """robosuite renders the image upside down and mirrored; the policy and videos see it upright."""
+
+    return frame[::-1, ::-1]
+
+
+def create_video_writer(args: argparse.Namespace) -> AsyncVideoWriter | None:
+    if args.video_mode == "none":
+        return None
+    return AsyncVideoWriter(
+        args.video_dir,
+        mode=args.video_mode,
+        worker_id=args.worker_id,
+        max_videos=args.max_videos,
+        transform=upright,
+    )
+
+
+def _image_size(value: str) -> tuple[int, int]:
+    try:
+        height, width = (int(part) for part in value.lower().split("x"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected HEIGHTxWIDTH, got {value!r}") from exc
+    if height < 1 or width < 1:
+        raise argparse.ArgumentTypeError(f"image size must be positive, got {value!r}")
+    return height, width
 
 
 def build_observation(
@@ -149,17 +241,30 @@ def create_task_runtime(
     task_id: int,
     seed: int,
     instruction_source: str = "task",
+    image_sizes: tuple[tuple[int, int], tuple[int, int]] = (
+        (LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION),
+        (LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION),
+    ),
 ) -> TaskRuntime:
     from libero.libero import get_libero_path
     from libero.libero.envs import OffScreenRenderEnv
 
     task = task_suite.get_task(task_id)
     task_bddl_file = Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file
-    env = OffScreenRenderEnv(
-        bddl_file_name=str(task_bddl_file),
-        camera_heights=LIBERO_ENV_RESOLUTION,
-        camera_widths=LIBERO_ENV_RESOLUTION,
-    )
+    canonical = (LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION)
+    if all(size == canonical for size in image_sizes):
+        env = OffScreenRenderEnv(
+            bddl_file_name=str(task_bddl_file),
+            camera_heights=LIBERO_ENV_RESOLUTION,
+            camera_widths=LIBERO_ENV_RESOLUTION,
+        )
+    else:
+        env = OffScreenRenderEnv(
+            bddl_file_name=str(task_bddl_file),
+            camera_names=[camera for _feature, camera in LIBERO_CAMERAS],
+            camera_heights=[height for height, _width in image_sizes],
+            camera_widths=[width for _height, width in image_sizes],
+        )
     env.seed(seed)
     # LIBERO-Pro keeps the original BDDL file names while its perturbed (:language ...) differs, so
     # its instruction is the one the environment parsed from the BDDL file, not Task.language.
@@ -172,6 +277,12 @@ def create_task_runtime(
     )
 
 
+def set_delta_control(env: object, use_delta: bool) -> None:
+    """Make every robot's OSC controller read actions as deltas (LIBERO's default) or absolute targets."""
+    for robot in env.env.robots:
+        robot.controller.use_delta = use_delta
+
+
 def run_episode(
     runtime: TaskRuntime,
     policy: PolicyActionQueue,
@@ -180,6 +291,10 @@ def run_episode(
     max_steps: int,
     settle_steps: int,
     save_frames: bool,
+    absolute_actions: bool = False,
+    chunk_camera_rendering: bool = False,
+    camera_counters: dict[str, int] | None = None,
+    tracer: LiberoEpisodeTracer | None = None,
 ) -> tuple[bool, int, float, list[np.ndarray]]:
     episode_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
     policy.reset(
@@ -192,42 +307,65 @@ def run_episode(
     try:
         runtime.env.reset()
         observation = runtime.env.set_init_state(runtime.initial_states[episode_index])
-        frames: list[np.ndarray] = []
+        if tracer is not None:
+            tracer.start(observation)
+        # Frames are kept by reference, as rendered; only a video that is kept is flipped and encoded.
+        recorder = FrameRecorder()
+        frames = recorder.frames
         started = time.perf_counter()
 
-        for _ in range(settle_steps):
-            observation, _reward, task_done, _info = runtime.env.step(LIBERO_DUMMY_ACTION)
-            if task_done or runtime.env.env.done:
-                return bool(task_done), 0, time.perf_counter() - started, frames
+        # The settle steps are zero deltas. robosuite rebuilds the controller on every reset, so delta
+        # control is already on here and setting it is a guard. Absolute-target policies then get absolute
+        # control, as the X-VLA recipe does.
+        if absolute_actions:
+            set_delta_control(runtime.env, True)
 
-        for action_step in range(max_steps):
-            if save_frames:
-                frames.append(
-                    np.ascontiguousarray(observation["agentview_image"][::-1, ::-1], dtype=np.uint8)
-                )
-            action = policy.step(observation, runtime.task_description, action_step)
-            observation, _reward, task_done, _info = runtime.env.step(action)
-            if task_done or runtime.env.env.done:
-                return bool(task_done), action_step + 1, time.perf_counter() - started, frames
+        # Videos keep the camera gate: with it, a video holds the frames rendered for policy requests.
+        gate_enabled = chunk_camera_rendering and tracer is None
+        cameras = ChunkCameraGate()
+        recorded_renders = -1
+        try:
+            with cameras.install(runtime.env, observation, enabled=gate_enabled):
+                for settle_idx in range(settle_steps):
+                    if gate_enabled:
+                        cameras.required = settle_idx == settle_steps - 1
+                    observation, _reward, task_done, _info = runtime.env.step(LIBERO_DUMMY_ACTION)
+                    if task_done or runtime.env.env.done:
+                        if tracer is not None:
+                            tracer.start(observation)
+                        return bool(task_done), 0, time.perf_counter() - started, frames
+                if absolute_actions:
+                    set_delta_control(runtime.env, False)
+
+                if tracer is not None:
+                    tracer.start(observation)
+                for action_step in range(max_steps):
+                    if save_frames and (not gate_enabled or cameras.renders != recorded_renders):
+                        recorder.append(observation["agentview_image"])
+                        recorded_renders = cameras.renders
+                    action = policy.step(observation, runtime.task_description, action_step)
+                    # step() popped one action. When that exhausts the returned chunk, the next
+                    # policy request needs this step's native camera samples.
+                    if gate_enabled:
+                        cameras.required = policy.actions.size == 0
+                    observation, _reward, task_done, _info = runtime.env.step(action)
+                    if tracer is not None:
+                        tracer.record(
+                            action_step,
+                            action,
+                            observation,
+                            getattr(policy, "last_inferred", False),
+                        )
+                    if task_done or runtime.env.env.done:
+                        return bool(task_done), action_step + 1, time.perf_counter() - started, frames
+        finally:
+            if camera_counters is not None:
+                camera_counters["camera_renders"] += cameras.renders
+                camera_counters["camera_renders_skipped"] += cameras.skipped
 
         return False, max_steps, time.perf_counter() - started, frames
     finally:
         policy.end_episode()
-
-
-def save_video(
-    video_dir: Path | None,
-    task_id: int,
-    episode_index: int,
-    success: bool,
-    frames: list[np.ndarray],
-) -> None:
-    if video_dir is None:
-        return
-    video_dir.mkdir(parents=True, exist_ok=True)
-    suffix = "success" if success else "failure"
-    path = video_dir / f"task-{task_id:02d}-episode-{episode_index:02d}-{suffix}.mp4"
-    imageio.mimwrite(path, frames, fps=10)
 
 
 def run_chunk(
@@ -235,31 +373,70 @@ def run_chunk(
     item: WorkItem,
     runtime: TaskRuntime,
     policy: PolicyActionQueue,
+    videos: AsyncVideoWriter | None = None,
 ) -> WorkResult:
     records: list[EvaluationRecord] = []
     started = time.perf_counter()
     inference_wait_before = policy.inference_wait_s
+    camera_counters = {"camera_renders": 0, "camera_renders_skipped": 0}
     start_episode = int(item.payload["start_episode"])
     num_trials = int(item.payload["num_trials"])
+    trace_dir = getattr(args, "trace_dir", None)
+    repeats = int(getattr(args, "repeats", 1))
+    tracer = LiberoEpisodeTracer(runtime.env) if trace_dir is not None else None
     for episode_index in range(start_episode, start_episode + num_trials):
-        success, steps, elapsed_s, frames = run_episode(
-            runtime,
-            policy,
-            episode_index,
-            max_steps=args.max_steps,
-            settle_steps=args.settle_steps,
-            save_frames=args.video_dir is not None,
-        )
-        save_video(args.video_dir, runtime.task_id, episode_index, success, frames)
-        records.append(
-            EvaluationRecord(
-                record_id=f"task-{runtime.task_id:04d}-episode-{episode_index:04d}",
-                success=success,
-                steps=steps,
-                elapsed_s=elapsed_s,
-                metadata={"task_id": runtime.task_id, "episode_index": episode_index},
+        for attempt in range(repeats):
+            success, steps, elapsed_s, frames = run_episode(
+                runtime,
+                policy,
+                episode_index,
+                max_steps=args.max_steps,
+                settle_steps=args.settle_steps,
+                save_frames=videos is not None and videos.records,
+                absolute_actions=args.action_representation == LIBERO_ABSOLUTE_ACTION,
+                chunk_camera_rendering=args.chunk_camera_rendering,
+                camera_counters=camera_counters,
+                tracer=tracer,
             )
-        )
+            record_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
+            if repeats > 1:
+                record_id += f"-attempt-{attempt:02d}"
+            if tracer is not None:
+                assert trace_dir is not None
+                tracer.write(
+                    trace_dir / f"{record_id}.json.gz",
+                    {
+                        "suite": args.suite,
+                        "task_id": runtime.task_id,
+                        "task_description": runtime.task_description,
+                        "episode_index": episode_index,
+                        "attempt": attempt,
+                        "worker_id": args.worker_id,
+                        "success": success,
+                        "steps_taken": steps,
+                        "max_steps": args.max_steps,
+                    },
+                )
+            record_metadata: dict[str, object] = {
+                "task_id": runtime.task_id,
+                "episode_index": episode_index,
+            }
+            if repeats > 1:
+                record_metadata["attempt"] = attempt
+            if videos is not None:
+                video = videos.submit(record_id, runtime.task_description, success, frames)
+                if video is not None:
+                    record_metadata["video"] = video
+            del frames  # An episode whose video is not kept drops its frames here, unencoded.
+            records.append(
+                EvaluationRecord(
+                    record_id=record_id,
+                    success=success,
+                    steps=steps,
+                    elapsed_s=elapsed_s,
+                    metadata=record_metadata,
+                )
+            )
     return WorkResult(
         item_id=item.item_id,
         group_id=item.group_id,
@@ -271,6 +448,9 @@ def run_chunk(
             "task_description": runtime.task_description,
             "elapsed_s": time.perf_counter() - started,
             "inference_wait_s": policy.inference_wait_s - inference_wait_before,
+            "policy_encoding": policy.encoding,
+            "chunk_camera_rendering": args.chunk_camera_rendering and trace_dir is None,
+            **camera_counters,
         },
     )
 
@@ -280,10 +460,12 @@ def main() -> None:
     if args.poll_interval <= 0:
         raise ValueError("poll-interval must be positive")
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
+    select_mujoco_egl_device()
     from libero.libero import benchmark
 
     task_suite = benchmark.get_benchmark_dict()[args.suite]()
     policy = PolicyActionQueue(args.policy_socket)
+    videos = create_video_writer(args)
     runtime: TaskRuntime | None = None
 
     def evaluate(item: WorkItem) -> WorkResult:
@@ -292,8 +474,14 @@ def main() -> None:
         if runtime is None or runtime.task_id != task_id:
             if runtime is not None:
                 runtime.env.close()
-            runtime = create_task_runtime(task_suite, task_id, args.seed, args.instruction_source)
-        return run_chunk(args, item, runtime, policy)
+            runtime = create_task_runtime(
+                task_suite,
+                task_id,
+                args.seed,
+                args.instruction_source,
+                image_sizes=(args.primary_size, args.wrist_size),
+            )
+        return run_chunk(args, item, runtime, policy, videos)
 
     try:
         WorkerLoop(
@@ -303,8 +491,12 @@ def main() -> None:
             poll_interval_s=args.poll_interval,
         ).run(evaluate)
     finally:
-        if runtime is not None:
-            runtime.env.close()
+        try:
+            if videos is not None:
+                videos.close()  # Waits for queued videos and raises an encoding error.
+        finally:
+            if runtime is not None:
+                runtime.env.close()
 
 
 if __name__ == "__main__":

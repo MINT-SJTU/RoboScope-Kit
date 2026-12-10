@@ -13,11 +13,17 @@ import math
 import os
 import signal
 import subprocess
+import sys
 import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
+from roboscope_kit.benchmark_specs import ROBODOJO_CAMERAS, BenchmarkName
+from roboscope_kit.licenses import accept_environment, how_to_accept, pending_licenses
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
+from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
 LAYOUT_PASSES = 3
 # Isaac reports a Vulkan allocation failure with this marker and then waits in an error dialog instead of
@@ -59,6 +65,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interactive-policy", action="store_true")
     parser.add_argument("--observation-stride", type=int, default=1)
     parser.add_argument("--observation-queue-size", type=int, choices=range(0, 11), default=0)
+    parser.add_argument(
+        "--camera-size", action="append", type=_camera_size, default=[],
+        help="render one camera at a negotiated size, as FEATURE=HEIGHTxWIDTH",
+    )
     args = parser.parse_args()
     if args.observation_queue_size and not args.step_observation_updates:
         parser.error("observation overlap requires step observation updates")
@@ -223,19 +233,30 @@ def _run_once(command: list[str], root: Path, env: dict, log, log_path: Path, ga
         first_observation.unlink(missing_ok=True)
 
 
-def _run_evaluator(command: list[str], root: Path, env: dict, log, log_path: Path, gate: StartGate) -> None:
+def _run_evaluator(
+    command: list[str], root: Path, env: dict, log, log_path: Path, gate: StartGate, gpu_id: str,
+) -> None:
     # RoboDojo's resume manifest is keyed by run_id; preserve it across bounded
     # restarts for the upstream PhysX fatal-restart exit codes.
     for attempt in range(4):
         returncode = _run_once(command, root, env, log, log_path, gate)
         if returncode == 0:
             return
+        log.flush()
+        with log_path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 8192))
+            tail = handle.read().decode("utf-8", errors="replace")
+        if "librtx.scenedb" in tail and (incompatible := _detect_blackwell_595_gpu(gpu_id)):
+            gpu_name, cap, driver = incompatible
+            raise RuntimeError(
+                f"RoboDojo crashed in Isaac Sim's RTX renderer (librtx.scenedb.plugin.so) on "
+                f"{gpu_name} (compute capability {cap}) with NVIDIA driver {driver}. "
+                "Isaac Sim 5.1 has a known ABI incompatibility with 595.x drivers on Blackwell "
+                "GPUs (NVIDIA issue #677); use NVIDIA driver 580.xx or a non-Blackwell RTX GPU. "
+                f"See {log_path}"
+            )
         if returncode not in (99, 134, 139, -6, -11) or attempt == 3:
-            log.flush()
-            with log_path.open("rb") as handle:
-                handle.seek(0, os.SEEK_END)
-                handle.seek(max(0, handle.tell() - 8192))
-                tail = handle.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"RoboDojo evaluator exited {returncode}; see {log_path}\n{tail}")
 
 
@@ -255,20 +276,142 @@ def _layout_rows(result_path: Path, layouts: list[int]) -> dict[int, dict]:
     return {int(row["layout_id"]): row for row in rows}
 
 
+_CAMERA_NAMES = dict(ROBODOJO_CAMERAS)
+
+
+def _camera_size(value: str) -> tuple[str, int, int]:
+    feature, separator, size = value.partition("=")
+    if not separator or feature not in _CAMERA_NAMES:
+        raise argparse.ArgumentTypeError(
+            f"expected one of {', '.join(_CAMERA_NAMES)}=HEIGHTxWIDTH, got {value!r}"
+        )
+    try:
+        height, width = (int(part) for part in size.lower().split("x"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected FEATURE=HEIGHTxWIDTH, got {value!r}") from exc
+    if height < 1 or width < 1:
+        raise argparse.ArgumentTypeError(f"image size must be positive, got {value!r}")
+    return feature, height, width
+
+
+def camera_resolutions(sizes: list[tuple[str, int, int]]) -> dict[str, list[int]]:
+    """RoboDojo camera name -> [width, height], the order of its camera templates."""
+
+    resolutions: dict[str, list[int]] = {}
+    for feature, height, width in sizes:
+        camera = _CAMERA_NAMES[feature]
+        if camera in resolutions:
+            raise ValueError(f"camera size for {feature} is given twice")
+        resolutions[camera] = [width, height]
+    return resolutions
+
+
+_PROXY_ENV_VARS = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+_OMNIVERSE_REGISTRY_PROBE_URL = "https://ovextensionsprod.blob.core.windows.net/"
+_OV_FIRST_LAUNCH_NOTIFIED = False
+
+
+def _url_reachable(url: str, *, proxies: dict[str, str], timeout_s: float = 3.0) -> bool:
+    """Return True when ``url`` answers any HTTP status (even 400/404) within ``timeout_s``."""
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    request = urllib.request.Request(url, method="HEAD")
+    try:
+        with opener.open(request, timeout=timeout_s):
+            return True
+    except urllib.error.HTTPError:
+        return True  # Reached the remote server over HTTPS.
+    except OSError:
+        return False
+
+
+def _omniverse_proxy_env(env: dict[str, str], probe=_url_reachable) -> dict[str, str]:
+    """Drop selective HTTP proxies that block NVIDIA's Omniverse CDN when direct HTTPS works."""
+
+    scheme_keys = (("http", ("http_proxy", "HTTP_PROXY")), ("https", ("https_proxy", "HTTPS_PROXY")))
+    proxies = {
+        scheme: value
+        for scheme, keys in scheme_keys
+        if (value := next((env.get(key) for key in keys if env.get(key)), None))
+    }
+    if not proxies and not any(env.get(name) for name in ("all_proxy", "ALL_PROXY")):
+        return env
+    if proxies and probe(_OMNIVERSE_REGISTRY_PROBE_URL, proxies=proxies):
+        return env
+    if not probe(_OMNIVERSE_REGISTRY_PROBE_URL, proxies={}):
+        return env
+    cleaned = {key: value for key, value in env.items() if key not in _PROXY_ENV_VARS}
+    print(
+        "RoboDojo: configured HTTP proxy cannot reach NVIDIA's Omniverse extension registry while direct "
+        "HTTPS works; bypassing proxy for the Isaac Sim subprocess.",
+        file=sys.stderr,
+        flush=True,
+    )
+    return cleaned
+
+
+def _detect_blackwell_595_gpu(gpu_id: str) -> tuple[str, str, str] | None:
+    """Return ``(gpu_name, compute_cap, driver_version)`` when ``gpu_id`` is Blackwell on driver 595+."""
+
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,compute_cap,driver_version", "--format=csv,noheader"],
+            env={**os.environ, "CUDA_VISIBLE_DEVICES": gpu_id},
+            capture_output=True, text=True, timeout=5.0, check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 3:
+            continue
+        name, cap, driver = parts[0], parts[1], parts[2]
+        try:
+            cap_major = int(cap.split(".", 1)[0])
+            driver_major = int(driver.split(".", 1)[0])
+        except ValueError:
+            continue
+        if cap_major >= 12 and driver_major >= 595:
+            return name, cap, driver
+    return None
+
+
+def _note_first_ov_launch() -> None:
+    """Tell users on a fresh account why the first Isaac Sim startup sits silent while fetching extensions."""
+
+    global _OV_FIRST_LAUNCH_NOTIFIED
+    if _OV_FIRST_LAUNCH_NOTIFIED:
+        return
+    exts = Path.home() / ".local" / "share" / "ov" / "data" / "exts" / "v2"
+    try:
+        cached = exts.is_dir() and any(exts.iterdir())
+    except OSError:
+        cached = True
+    if not cached:
+        print(
+            f"RoboDojo: first Isaac Sim launch on this account downloads Omniverse extensions into "
+            f"{Path.home() / '.local' / 'share' / 'ov'} and may take several minutes.",
+            file=sys.stderr,
+            flush=True,
+        )
+    _OV_FIRST_LAUNCH_NOTIFIED = True
+
+
 def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     task = str(item.payload["task"])
     seed = int(item.payload["seed"])
     start, count = int(item.payload["start"]), int(item.payload["count"])
     if start < 0 or count < 1 or count != item.expected_results:
         raise ValueError("invalid RoboDojo layout shard")
-    if os.environ.get("OMNI_KIT_ACCEPT_EULA", "").upper() not in {"Y", "YES"}:
+    root = args.benchmark_root.resolve()
+    if pending := pending_licenses(BenchmarkName.ROBODOJO, root.parent):
         raise RuntimeError(
-            "RoboDojo uses NVIDIA Isaac Sim. Read its license at "
-            "https://docs.isaacsim.omniverse.nvidia.com/latest/common/"
-            "NVIDIA_Omniverse_License_Agreement.html and set OMNI_KIT_ACCEPT_EULA=YES to accept it."
+            "RoboDojo requires accepting third-party license terms before evaluation.\n"
+            + how_to_accept(pending, "roboscope build robodojo", root.parent)
         )
 
-    root = args.benchmark_root.resolve()
     if args.envs_per_worker > 1:
         deploy = root / "XPolicyLab/policy/RoboScopeKit/deploy.yml"
         if "eval_batch: true" not in deploy.read_text(encoding="utf-8").splitlines():
@@ -280,7 +423,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     env = {
         **os.environ,
         "CUDA_VISIBLE_DEVICES": args.gpu_id,
-        "PYTHONPATH": os.pathsep.join((str(root), str(root / "XPolicyLab"))),
+        "PYTHONPATH": os.pathsep.join((str(root), str(root / "XPolicyLab"), str(kit_import_root()))),
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
         "ROBOSCOPE_INFERENCE_SOCKET": str(args.policy_socket.resolve()),
@@ -291,14 +434,22 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "ROBOSCOPE_ROBODOJO_INTERACTIVE": "1" if getattr(args, "interactive_policy", False) else "0",
         "ROBOSCOPE_ROBODOJO_OBSERVATION_QUEUE_SIZE": str(args.observation_queue_size),
         "ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE": str(args.observation_stride),
-        # The caller has explicitly accepted the same EULA above.
+        # The user accepted these terms, as checked above.
+        **accept_environment(BenchmarkName.ROBODOJO),
         "ACCEPT_EULA": "Y",
     }
+    # The build installs the tools the host lacks, such as ffmpeg, beside the simulator.
+    tools = root.parent / "tools" / "bin"
+    if tools.is_dir():
+        env["PATH"] = os.pathsep.join((str(tools), env.get("PATH", os.defpath)))
     for name in (
         "ROBODOJO_ASYNC_VIDEO", "ROBODOJO_UNPACED_RENDER", "ROBODOJO_CONTROL_STATE_REUSE",
-        "ROBODOJO_PHYSICS_THREADS", "ROBODOJO_DEFERRED_BATCH_PLANNER", "ROBODOJO_COMPACT_PHYSX_BUFFERS",
+        "ROBODOJO_PHYSICS_THREADS", "ROBODOJO_CAMERA_RESOLUTIONS",
+        "ROBODOJO_DEFERRED_BATCH_PLANNER", "ROBODOJO_COMPACT_PHYSX_BUFFERS",
     ):
         env.pop(name, None)
+    if args.camera_size:
+        env["ROBODOJO_CAMERA_RESOLUTIONS"] = json.dumps(camera_resolutions(args.camera_size), sort_keys=True)
     if args.async_video:
         env["ROBODOJO_ASYNC_VIDEO"] = "1"
     if args.unpaced_render:
@@ -315,6 +466,8 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         args.output_dir / "simulator-start-slots", getattr(args, "simulator_start_slots", 0),
         gpu_id=args.gpu_id, free_gpu_mib=getattr(args, "simulator_start_free_gpu_mib", 0),
     )
+    env = _omniverse_proxy_env(env)
+    _note_first_ov_launch()
     command = [
         str(args.benchmark_python), "-u", str(root / "src/eval_client/main.py"),
         "--task_name", task, "--env_cfg_type", "arx_x5", "--num_envs", "1",
@@ -354,7 +507,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
                 "EVAL_NUM": str(len(requested)),
             })
             command[command.index("--num_envs") + 1] = str(envs)
-            _run_evaluator(command, root, env, log, log_path, gate)
+            _run_evaluator(command, root, env, log, log_path, gate, args.gpu_id)
             if not result_path.is_file():
                 raise RuntimeError(f"RoboDojo did not write results; see {log_path}")
             result_paths.append(str(result_path))

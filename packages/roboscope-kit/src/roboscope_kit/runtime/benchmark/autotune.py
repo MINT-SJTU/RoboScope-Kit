@@ -35,6 +35,9 @@ from .resources import cpu_quota
 from .timing import PhaseTimingCallback, benchmark_phase
 
 RESERVED_VRAM_PER_GPU_BYTES = 2 * 1024**3
+# Share of the host memory limit a probe may reach. Probes are short, and a full run can
+# grow further (simulators that keep state across resets), so leave headroom.
+HOST_MEMORY_LIMIT_RATIO = 0.85
 
 DEFAULT_CANDIDATE_TIMEOUT_S = 15 * 60.0
 DEFAULT_TOTAL_BUDGET_S = 30 * 60.0
@@ -183,6 +186,10 @@ class AutotuneLimits:
     throughput_estimator: str | None = None
     worker_knee_gain: float = DEFAULT_WORKER_KNEE_GAIN
     replica_minimum_gain: float = DEFAULT_REPLICA_MINIMUM_GAIN
+    # Diagonal replica step: when K = r * g is predicted not to fit in GPU memory, try
+    # smaller K before stopping. Off by default so recorded searches still reproduce;
+    # a manifest turns it on with ``autotune_replica_memory_backoff``.
+    replica_memory_backoff: bool = False
 
     def __post_init__(self) -> None:
         resolve_strategy(self.strategy)
@@ -212,6 +219,7 @@ class AutotuneBounds:
     # Worker ceiling without the per-worker CPU estimate; the diagonal strategy
     # refines it from measured CPU use instead.
     max_workers_hard: int = ABSOLUTE_MAX_WORKERS
+    host_memory_bytes: int | None = None
 
 
 def resolve_bounds(
@@ -249,6 +257,7 @@ def resolve_bounds(
         min(int(manifest_defaults.get("maximum_replicas", ABSOLUTE_MAX_REPLICAS)), int(cpu_cores)),
     )
     vram_raw = manifest_defaults.get("vram_per_gpu_bytes")
+    host_raw = manifest_defaults.get("host_memory_bytes")
     return AutotuneBounds(
         gpu_count=gpu_count,
         cpu_cores=cpu_cores,
@@ -257,6 +266,7 @@ def resolve_bounds(
         worker_cpu_cores=worker_cpu_cores,
         vram_per_gpu_bytes=int(vram_raw) if vram_raw else None,
         max_workers_hard=max(gpu_count, hard),
+        host_memory_bytes=int(host_raw) if host_raw else None,
     )
 
 
@@ -288,6 +298,7 @@ def resolve_limits(manifest_defaults: dict[str, Any]) -> AutotuneLimits:
         replica_minimum_gain=float(
             manifest_defaults.get("autotune_replica_minimum_gain", DEFAULT_REPLICA_MINIMUM_GAIN)
         ),
+        replica_memory_backoff=bool(manifest_defaults.get("autotune_replica_memory_backoff", False)),
     )
 
 
@@ -443,8 +454,27 @@ class BenchmarkAutotuneController:
             available = max(self.bounds.cpu_cores - 1.0, 1.0)
             headroom = max(available - incumbent.clients.cpu_cores, 0.0)
             cap = incumbent.k + int(headroom / slope)
+        host_cap = self.host_memory_worker_cap(incumbent)
+        if host_cap is not None:
+            cap = min(cap, host_cap)
         cap = min(cap, self.bounds.max_workers_hard)
         return max(cap, incumbent.k, self.bounds.gpu_count)
+
+    def host_memory_worker_cap(self, incumbent: KTrial) -> int | None:
+        """Worker ceiling from the host memory left at the incumbent, or ``None`` if unknown.
+
+        As for CPU, the marginal memory of one worker is the slope between two probes at
+        one replica per GPU; until two exist, all of the incumbent's memory is charged to
+        its workers, which overestimates and only lowers the cap.
+        """
+
+        used = incumbent.clients.host_memory_bytes
+        if used is None or self.bounds.host_memory_bytes is None:
+            return None
+        slope = self.base_slope(lambda trial: trial.clients.host_memory_bytes or 0)
+        per_worker = slope if slope is not None and slope > 0 else used / max(incumbent.k, 1)
+        headroom = max(HOST_MEMORY_LIMIT_RATIO * self.bounds.host_memory_bytes - used, 0.0)
+        return incumbent.k + int(headroom // max(per_worker, 1.0))
 
     def predicted_memory_limit(self, incumbent: KTrial, k_next: int, g_next: int) -> str | None:
         """Skip a probe whose busiest GPU, extrapolated from the incumbent, would not fit.
@@ -477,6 +507,19 @@ class BenchmarkAutotuneController:
             f"on the busiest GPU above {capacity / 1024**3:.1f} GiB"
         )
 
+    def fitting_k_options(self, incumbent: KTrial, k_next: int, g_next: int) -> list[int]:
+        """K below ``k_next``, down to the incumbent's, whose probe is predicted to fit, largest first.
+
+        K steps down by the GPU count so every GPU keeps the same number of workers.
+        """
+
+        step = self.bounds.gpu_count
+        return [
+            k
+            for k in range(k_next - step, incumbent.k - 1, -step)
+            if self.predicted_memory_limit(incumbent, k, g_next) is None
+        ]
+
     def replica_cap(self) -> int | None:
         replica_vram = self.cache[self.baseline_key][1]
         if replica_vram is None or self.bounds.vram_per_gpu_bytes is None:
@@ -484,7 +527,14 @@ class BenchmarkAutotuneController:
         return g_candidate_plan(self.bounds, replica_vram)[-1]
 
     def resource_limit(self, trial: KTrial) -> str | None:
-        return resource_limit_reason(trial, cpu_quota=self.bounds.cpu_cores)
+        reason = resource_limit_reason(trial, cpu_quota=self.bounds.cpu_cores)
+        used, limit = trial.clients.host_memory_bytes, self.bounds.host_memory_bytes
+        if reason is None and None not in (used, limit) and used > HOST_MEMORY_LIMIT_RATIO * limit:
+            reason = (
+                f"host memory {used / 1024**3:.1f} GiB above "
+                f"{HOST_MEMORY_LIMIT_RATIO * limit / 1024**3:.1f} GiB"
+            )
+        return reason
 
     def reject(self, trial: KTrial, reason: str) -> None:
         """Mark a measured probe that the strategy did not keep as rejected in selection.json."""
@@ -507,6 +557,7 @@ class BenchmarkAutotuneController:
             "worker_cpu_cores": self.bounds.worker_cpu_cores,
             "vram_per_gpu_bytes": self.bounds.vram_per_gpu_bytes,
             "replica_vram_bytes": replica_vram,
+            "host_memory_bytes": self.bounds.host_memory_bytes,
         }
 
     def gain(self, trial: KTrial, incumbent: KTrial) -> float:
@@ -632,6 +683,9 @@ class BenchmarkAutotuneController:
         if baseline is None or (k, g) == baseline_key:
             return
         baseline_health = baseline[2]
+        if baseline_health["success_rate"] is None or health["success_rate"] is None:
+            health["success_check"] = "not_applicable_return_only"
+            return
         baseline_records = self.record_success.get(baseline_key, {})
         matched = sorted(baseline_records.keys() & record_success.keys())
         if matched:
@@ -641,7 +695,9 @@ class BenchmarkAutotuneController:
             success_rate = sum(record_success[record] for record in matched) / len(matched)
         else:
             baseline_successes = baseline_health["successes"]
-            baseline_episodes = baseline_health["completed_episodes"]
+            baseline_episodes = baseline_health.get(
+                "success_evaluated_episodes", baseline_health["completed_episodes"],
+            )
             baseline_rate = float(baseline_health["success_rate"])
             success_rate = float(health["success_rate"])
         minimum_rate = baseline_rate * (1.0 - self.limits.maximum_success_rate_drop)
@@ -797,6 +853,12 @@ def diagonal_strategy(controller: BenchmarkAutotuneController) -> dict[str, Any]
     workload was too small for K workers, which says nothing about resources. The
     replica phase then reaches the same K on the same workload, so its probes fall
     back to elapsed rates rather than stop for the same reason.
+
+    With ``replica_memory_backoff``, when the predicted memory of K = r * g does not
+    fit, the replica step tries the largest smaller K that fits, down to the
+    incumbent's K, before it stops: renderer
+    memory per worker can leave room for more replicas but not for r workers each.
+    A probe at such a K that runs out of GPU memory steps down to the next K that fits.
     """
 
     base = controller.bounds.gpu_count
@@ -843,13 +905,33 @@ def diagonal_strategy(controller: BenchmarkAutotuneController) -> dict[str, Any]
             break
         k_next = max(incumbent.k, min(round(workers_per_replica * g_next), controller.worker_cap(incumbent)))
         memory = controller.predicted_memory_limit(incumbent, k_next, g_next)
-        if memory is not None:
-            stop_reason += f"; {memory}"
-            break
-        try:
-            trial = controller.measure_trial(k_next, g_next, ramp="g", elapsed_fallback=True)
-        except (ProbeStopped, AutotuneBudgetExhausted) as exc:
-            stop_reason += f"; {_stop_reason(exc)}"
+        if memory is None:
+            k_options = [k_next]
+        else:
+            # The added replicas may still fit with fewer workers per replica.
+            k_options = (
+                controller.fitting_k_options(incumbent, k_next, g_next)
+                if controller.limits.replica_memory_backoff
+                else []
+            )
+            if not k_options:
+                stop_reason += f"; {memory}"
+                break
+            stop_reason += f"; {memory}, trying K={k_options[0]}"
+        trial = None
+        for index, k_next in enumerate(k_options):
+            try:
+                trial = controller.measure_trial(k_next, g_next, ramp="g", elapsed_fallback=True)
+                break
+            except (ProbeStopped, AutotuneBudgetExhausted) as exc:
+                stop_reason += f"; {_stop_reason(exc)}"
+                # A predicted fit that runs out of memory steps down to the next K that fits.
+                oom = isinstance(exc, ProbeStopped) and exc.stop_reason == "worker_oom"
+                if oom and index + 1 < len(k_options):
+                    stop_reason += f", trying K={k_options[index + 1]}"
+                    continue
+                break
+        if trial is None:
             break
         gain = controller.gain(trial, incumbent)
         path.append({"k": k_next, "g": g_next, "gain": gain})
@@ -983,7 +1065,10 @@ def _concurrency_health(k: int, output: dict[str, Any]) -> dict[str, Any]:
         "completed_episodes": int(result["episodes"]),
         "expected_episodes": int(result["total_episodes"]),
         "successes": int(result["successes"]),
-        "success_rate": float(result["success_rate"]),
+        "success_rate": float(result["success_rate"]) if result["success_rate"] is not None else None,
+        **({key: int(result[key]) for key in (
+            "success_evaluated_episodes", "return_evaluated_episodes",
+        )} if "return_evaluated_episodes" in result else {}),
     }
 
 
@@ -998,8 +1083,7 @@ def _as_trial(
     resources = output["resources"]
     cpu = resources["cpu"]
     gpu = resources["gpu"]
-    inference = output.get("inference_metrics", {})
-    queue_wait = inference.get("queue_wait_ms") or {}
+    host_memory = resources.get("host", {}).get("peak_memory_bytes")
     if (
         health["initial_workers"] != k
         or health["final_workers"] != k
@@ -1035,11 +1119,11 @@ def _as_trial(
             cpu_cores=float(cpu["cpu_cores"]),
             throttle_time_ratio=float(cpu["throttle_time_ratio"]),
             inference_wait_ratio=0.0,
+            host_memory_bytes=None if host_memory is None else int(host_memory),
         ),
         servers=ServerMetrics(
             replicas=g,
             throughput=throughput,
-            queue_wait_p95_ms=float(queue_wait.get("p95") or 0.0),
             gpu_utilization=float(gpu["mean_utilization"]),
             vram_bytes=int(gpu["peak_memory_bytes"]),
         ),
@@ -1071,7 +1155,7 @@ def _trial_dict(trial: KTrial) -> dict[str, Any]:
         "throttle_time_ratio": trial.clients.throttle_time_ratio,
         "gpu_utilization": trial.servers.gpu_utilization,
         "vram_bytes": trial.servers.vram_bytes,
-        "queue_wait_p95_ms": trial.servers.queue_wait_p95_ms,
+        "host_memory_bytes": trial.clients.host_memory_bytes,
     }
 
 
