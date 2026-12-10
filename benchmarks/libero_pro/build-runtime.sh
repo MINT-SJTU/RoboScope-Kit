@@ -55,8 +55,10 @@ SOURCE_URL="${LIBERO_PRO_URL:-https://github.com/Zxy-MLlab/LIBERO-PRO}"
 SOURCE_REF="eafdb809426b13153aa1e4c42d6601844217dfec"
 FILES_REPO="zhouxueyang/LIBERO-Pro"
 FILES_REVISION="c86fc3b8293185a6f373677018ff3e37f8391602"
-FILES_URL="${LIBERO_PRO_FILES_URL:-https://huggingface.co/datasets/${FILES_REPO}/resolve/${FILES_REVISION}}"
-TORCH_INDEX_URL="https://download.pytorch.org/whl/cpu"
+HF_ENDPOINT_BASE="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT_BASE="${HF_ENDPOINT_BASE%/}"
+FILES_URL="${LIBERO_PRO_FILES_URL:-${HF_ENDPOINT_BASE}/datasets/${FILES_REPO}/resolve/${FILES_REVISION}}"
+TORCH_INDEX_URL="${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cpu"
 KIT_PYTHON="${KIT_PYTHON:-python3}"
 
 fail() {

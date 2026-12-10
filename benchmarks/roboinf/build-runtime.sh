@@ -56,8 +56,16 @@ unset PYTHONPATH
 py="$root/sim-env/bin/python"
 [[ -x $py ]] || "$python" -m venv "$root/sim-env"
 constraints="$src/constraints-sim.txt"
+requirements_file="$src/requirements-sim.txt"
+if [[ -n "${PIP_INDEX_URL:-}" ]]; then
+  # When a PyPI mirror is configured, resolve the pinned toppra wheel through that mirror instead of
+  # fetching directly from files.pythonhosted.org; version pinning and post-install checks stay intact.
+  requirements_file="$root/.requirements-sim.mirror.txt"
+  sed 's|^toppra @ https://files\.pythonhosted\.org/.*|toppra==0.6.10|' \
+    "$src/requirements-sim.txt" > "$requirements_file"
+fi
 "$py" -m pip install -c "$constraints" pip setuptools
-"$py" -m pip install -c "$constraints" --build-constraint "$constraints" -r "$src/requirements-sim.txt"
+"$py" -m pip install -c "$constraints" --build-constraint "$constraints" -r "$requirements_file"
 
 fetch_commit() {
   local url=$1 commit=$2 dir=$3

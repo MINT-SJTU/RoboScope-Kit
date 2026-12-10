@@ -45,6 +45,7 @@ from roboscope_kit.licenses import (
     how_to_accept,
     pending_licenses,
 )
+from roboscope_kit.mirrors import configure_build_mirrors
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
 from roboscope_kit.runtime.benchmark.resume import has_run_state, is_complete
@@ -314,6 +315,10 @@ def python_imports_kit(python: str, assignments: Sequence[str] = ()) -> bool:
 
 def policy_configs_dir() -> Path:
     return roboscope_home() / "cache" / "policy-configs"
+
+
+def mirrors_cache_dir() -> Path:
+    return roboscope_home() / "cache" / "mirrors"
 
 
 def policy_config_text(
@@ -1341,6 +1346,12 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
         **registered_runtime_environment(), **os.environ, **accept_environment(benchmark),
         "KIT_PYTHON": os.environ.get("KIT_PYTHON") or str(_absolute(sys.executable)),
     }
+    if not getattr(args, "no_mirror", False):
+        selection = configure_build_mirrors(benchmark, env, cache_dir=mirrors_cache_dir())
+        if selection.env_updates:
+            env = {**env, **selection.env_updates}
+        if notice := selection.format_notice(benchmark):
+            print(notice, file=sys.stderr, flush=True)
     print(f"{PROG} build {benchmark.value}: running {script} {install_dir}", file=sys.stderr)
     try:
         result = run(["bash", str(script), *options, str(install_dir)], env=env, check=False)
@@ -1530,6 +1541,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     build.add_argument(
         "--json", action="store_true", help="with --hosts or --dry-run: print the result as one JSON line",
+    )
+    build.add_argument(
+        "--no-mirror", action="store_true",
+        help="use upstream download endpoints without probing or switching to mirrors",
     )
     build.set_defaults(handler=command_build)
 

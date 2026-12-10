@@ -87,20 +87,42 @@ def verify_source(destination: Path, spec: dict) -> None:
     print(f"Verified unchanged source snapshot: {destination}", flush=True)
 
 
+def candidate_source_urls(spec: dict) -> list[str]:
+    url = spec["url"]
+    mirror = os.environ.get("ROBOSCOPE_GITHUB_MIRROR", "").strip().rstrip("/")
+    if not mirror:
+        return [url]
+    prefix = "https://codeload.github.com/"
+    if url.startswith(prefix) and "/tar.gz/" in url:
+        repo_path, revision = url[len(prefix):].split("/tar.gz/", 1)
+        return [f"{mirror}/https://github.com/{repo_path}/archive/{revision}.tar.gz", url]
+    if url.startswith("https://github.com/"):
+        return [f"{mirror}/{url}", url]
+    return [url]
+
+
 def obtain_archive(spec: dict, cache: Path) -> Path:
     archive = cache / spec["archive"]
     if not archive.exists():
         partial = archive.with_suffix(archive.suffix + ".partial")
-        print(f"Downloading pinned source: {spec['url']}", flush=True)
-        try:
-            request = urllib.request.Request(spec["url"], headers={"User-Agent": "RoboScope-Kit"})
-            with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as output:
-                shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
-            if partial.stat().st_size != spec["bytes"] or sha256(partial) != spec["sha256"]:
-                raise RuntimeError(f"Downloaded source archive failed integrity verification: {partial}")
-            partial.replace(archive)
-        finally:
-            partial.unlink(missing_ok=True)
+        last_error: Exception | None = None
+        for url in candidate_source_urls(spec):
+            print(f"Downloading pinned source: {url}", flush=True)
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": "RoboScope-Kit"})
+                with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as output:
+                    shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
+                if partial.stat().st_size != spec["bytes"] or sha256(partial) != spec["sha256"]:
+                    raise RuntimeError(f"Downloaded source archive failed integrity verification: {partial}")
+                partial.replace(archive)
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+            finally:
+                partial.unlink(missing_ok=True)
+        if last_error is not None:
+            raise last_error
     if archive.stat().st_size != spec["bytes"] or sha256(archive) != spec["sha256"]:
         raise RuntimeError(f"Cached source archive failed integrity verification: {archive}")
     return archive

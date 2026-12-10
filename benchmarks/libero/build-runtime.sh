@@ -47,7 +47,7 @@ SOURCE_ROOT="${INSTALL_DIR}/LIBERO"
 CONFIG_PATH="${INSTALL_DIR}/config/config.yaml"
 SOURCE_URL="${LIBERO_URL:-https://github.com/Lifelong-Robot-Learning/LIBERO}"
 SOURCE_REF="8f1084e3132a39270c3a13ebe37270a43ece2a01"
-TORCH_INDEX_URL="https://download.pytorch.org/whl/cpu"
+TORCH_INDEX_URL="${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cpu"
 KIT_PYTHON="${KIT_PYTHON:-python3}"
 
 fail() {
@@ -99,7 +99,7 @@ while IFS= read -r line; do
   CONDA_PACKAGES+=("${BASH_REMATCH[1]}=${BASH_REMATCH[2]}=${BASH_REMATCH[3]}")
 done < "${CONDA_SPECS}"
 if [[ ! -x "${ENV_PYTHON}" ]]; then
-  "${CONDA_BIN}" create --yes --quiet -c conda-forge --prefix "${ENV_PREFIX}" "${CONDA_PACKAGES[@]}"
+  "${CONDA_BIN}" create --yes --quiet -c conda-forge --override-channels --prefix "${ENV_PREFIX}" "${CONDA_PACKAGES[@]}"
 fi
 # Install the source tree first: its setup.py declares libero 0.1.0, which PyPI
 # never published, so pip then treats that pin of the lock as satisfied.

@@ -145,6 +145,11 @@ for pin in "torch==" "numpy==" "msgpack==" "cffi==" "clip @ git+https://github.c
   }
 done
 
+CURL_RETRY_FLAGS=(--retry 2)
+if curl --help all 2>/dev/null | grep -q -- --retry-all-errors; then
+  CURL_RETRY_FLAGS+=(--retry-all-errors)
+fi
+
 fetch() {
   # fetch <url> <sha256> <target>: download with resume until the file has the pinned digest.
   local url="$1" sha256="$2" target="$3" attempt
@@ -157,7 +162,7 @@ fetch() {
       mv -- "${target}.part" "${target}"
       return 0
     fi
-    if curl -fLsS --retry 2 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+    if curl -fLsS "${CURL_RETRY_FLAGS[@]}" --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
       -C - --output "${target}.part" "${url}"; then
       if ! printf '%s  %s\n' "${sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
         # A complete transfer with the wrong digest cannot be resumed into the right one.
@@ -228,7 +233,12 @@ if [[ -z "${XVFB_BIN}" ]]; then
     downloaded_mamba=0
     if [[ -z "${mamba_bin}" ]]; then
       mamba_bin="${DOWNLOADS}/micromamba"
-      fetch "${MICROMAMBA_URL}" "${MICROMAMBA_SHA256}" "${mamba_bin}"
+      if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" ]]; then
+        fetch "${ROBOSCOPE_GITHUB_MIRROR%/}/${MICROMAMBA_URL}" "${MICROMAMBA_SHA256}" "${mamba_bin}" || \
+          fetch "${MICROMAMBA_URL}" "${MICROMAMBA_SHA256}" "${mamba_bin}"
+      else
+        fetch "${MICROMAMBA_URL}" "${MICROMAMBA_SHA256}" "${mamba_bin}"
+      fi
       chmod 0755 "${mamba_bin}"
       downloaded_mamba=1
     fi
@@ -300,7 +310,7 @@ fi
 "${UV_BIN}" pip install \
   --python "${PYTHON}" \
   --no-progress \
-  --index-url "${ROBOSCOPE_PYPI_INDEX_URL:-https://pypi.org/simple}" \
+  --index-url "${ROBOSCOPE_PYPI_INDEX_URL:-${UV_DEFAULT_INDEX:-${UV_INDEX_URL:-${PIP_INDEX_URL:-https://pypi.org/simple}}}}" \
   --requirements "${LOCK}"
 # PyRep compiles its CFFI bindings against this CoppeliaSim and adds allowOldEduRelease to its
 # system/usrset.txt. RLBench and YARR are installed in development mode, as PerAct's README
@@ -378,6 +388,8 @@ print("RLBench headless Xvfb/GLX render check passed")
 PY
 
 # PerAct test set: download or reuse each pinned zip, verify it, and extract it once.
+HF_PERACT_TEST_BASE="${HF_ENDPOINT:-https://huggingface.co}"
+HF_PERACT_TEST_BASE="${HF_PERACT_TEST_BASE%/}/datasets/hqfang/rlbench-18-tasks/resolve/ddb141a10147929b3353881f73057b11931d3466/data/test"
 mkdir -p "${TEST_SET}"
 zip_dir="${RLBENCH_PERACT_TEST_ZIPS:-${DOWNLOADS}/peract-test}"
 while read -r task drive_id size sha256; do
@@ -387,8 +399,13 @@ while read -r task drive_id size sha256; do
     continue
   fi
   archive="${zip_dir}/${task}.zip"
-  fetch "https://drive.usercontent.google.com/download?id=${drive_id}&export=download&confirm=t" \
-    "${sha256}" "${archive}"
+  drive_url="https://drive.usercontent.google.com/download?id=${drive_id}&export=download&confirm=t"
+  hf_url="${HF_PERACT_TEST_BASE}/${task}.zip"
+  if [[ -n "${HF_ENDPOINT:-}" ]]; then
+    fetch "${hf_url}" "${sha256}" "${archive}" || fetch "${drive_url}" "${sha256}" "${archive}"
+  else
+    fetch "${drive_url}" "${sha256}" "${archive}" || fetch "${hf_url}" "${sha256}" "${archive}"
+  fi
   [[ "$(stat -c %s -- "${archive}")" == "${size}" ]] || {
     echo "${archive} is not ${size} bytes" >&2
     exit 5

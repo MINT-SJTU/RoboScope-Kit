@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from roboscope_kit import cli, licenses
+from roboscope_kit import cli, licenses, mirrors
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark import cli as runtime_cli
 
@@ -35,6 +35,11 @@ def home(tmp_path, monkeypatch):
     which = cli.shutil.which
     monkeypatch.setattr(cli.shutil, "which",
                         lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else which(name))
+    monkeypatch.setattr(
+        cli,
+        "configure_build_mirrors",
+        lambda *args, **kwargs: mirrors.MirrorSelection({}, {}, ()),
+    )
     monkeypatch.delenv("ROBOSCOPE_HOME", raising=False)
     monkeypatch.delenv("ROBOSCOPE_RUN_CACHE_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "user"))

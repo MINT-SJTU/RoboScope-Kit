@@ -91,17 +91,53 @@ pin_submodule XPolicyLab c7479d6fb014b0a23dfc292ef214eb1990f27029
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL PYTHONPATH PYTHONHOME VIRTUAL_ENV || true
 installer="${INSTALL_ROOT}/miniforge-installer.sh"
 if [[ ! -x "${CONDA_ROOT}/bin/conda" ]]; then
+  miniforge_primary="${MINIFORGE_URL}"
+  if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" ]]; then
+    miniforge_primary="${ROBOSCOPE_GITHUB_MIRROR%/}/${MINIFORGE_URL}"
+  fi
   for ((attempt = 1; attempt <= 8; attempt++)); do
     if [[ -f "${installer}" ]] && printf '%s  %s\n' "${MINIFORGE_SHA256}" "${installer}" | sha256sum -c - >/dev/null 2>&1; then
       break
     fi
+    fetch_url="${miniforge_primary}"
+    if (( attempt % 2 == 0 )); then
+      fetch_url="${MINIFORGE_URL}"
+    fi
     curl -fLsS --retry 2 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-      -C - --output "${installer}" "${MINIFORGE_URL}" || true
+      -C - --output "${installer}" "${fetch_url}" || true
   done
   printf '%s  %s\n' "${MINIFORGE_SHA256}" "${installer}" | sha256sum -c -
   bash "${installer}" -b -p "${CONDA_ROOT}"
 fi
 mkdir -p "${CONDA_ROOT}/envs" "${INSTALL_ROOT}/conda-pkgs" "${INSTALL_ROOT}/cache" "${INSTALL_ROOT}/tmp"
+conda_mirror_lines=""
+if [[ -n "${CONDARC:-}" && -f "${CONDARC}" ]]; then
+  conda_mirror_lines="$("${KIT_PYTHON}" -I - "${CONDARC}" <<'PY'
+import sys
+from pathlib import Path
+
+lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+out = []
+in_custom = False
+for raw in lines:
+    stripped = raw.strip()
+    if not stripped or stripped.startswith("#"):
+        continue
+    indent = len(raw) - len(raw.lstrip(" "))
+    if indent == 0:
+        in_custom = False
+        if stripped.startswith("channel_alias:"):
+            out.append(raw)
+        elif stripped == "custom_channels:":
+            out.append(raw)
+            in_custom = True
+    elif in_custom:
+        out.append(raw)
+if out:
+    print("\n".join(out))
+PY
+)"
+fi
 cat > "${INSTALL_ROOT}/condarc.yaml" <<EOF
 channels:
   - conda-forge
@@ -112,6 +148,9 @@ pkgs_dirs:
   - ${INSTALL_ROOT}/conda-pkgs
 solver: classic
 EOF
+if [[ -n "${conda_mirror_lines}" ]]; then
+  printf '%s\n' "${conda_mirror_lines}" >> "${INSTALL_ROOT}/condarc.yaml"
+fi
 export PATH="${CONDA_ROOT}/bin:${PATH}"
 export CONDARC="${INSTALL_ROOT}/condarc.yaml"
 export CONDA_ENVS_PATH="${CONDA_ROOT}/envs" CONDA_PKGS_DIRS="${INSTALL_ROOT}/conda-pkgs"

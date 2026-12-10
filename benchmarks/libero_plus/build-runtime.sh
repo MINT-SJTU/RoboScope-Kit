@@ -55,8 +55,10 @@ SOURCE_REF="4976dc30028e805ff8094b55501d532c48fec182"
 ASSETS_REPO="Sylvest/LIBERO-plus"
 ASSETS_REVISION="dd2bd61b7d9a6fef1abc52d606e983b41886a149"
 ASSETS_SHA256="96764a4bfbdaea98d4411598caeab235458318fe0f549611b93d1a323027b3cf"
-ASSETS_URL="https://huggingface.co/datasets/${ASSETS_REPO}/resolve/${ASSETS_REVISION}/assets.zip"
-TORCH_INDEX_URL="https://download.pytorch.org/whl/cpu"
+HF_ENDPOINT_BASE="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT_BASE="${HF_ENDPOINT_BASE%/}"
+ASSETS_URL="${HF_ENDPOINT_BASE}/datasets/${ASSETS_REPO}/resolve/${ASSETS_REVISION}/assets.zip"
+TORCH_INDEX_URL="${ROBOSCOPE_PYTORCH_INDEX_BASE:-https://download.pytorch.org/whl}/cpu"
 KIT_PYTHON="${KIT_PYTHON:-python3}"
 
 fail() {
@@ -135,7 +137,7 @@ while IFS= read -r line; do
   CONDA_PACKAGES+=("${BASH_REMATCH[1]}=${BASH_REMATCH[2]}=${BASH_REMATCH[3]}")
 done < "${CONDA_SPECS}"
 if [[ ! -x "${ENV_PYTHON}" ]]; then
-  "${CONDA_BIN}" create --yes --quiet -c conda-forge --prefix "${ENV_PREFIX}" "${CONDA_PACKAGES[@]}"
+  "${CONDA_BIN}" create --yes --quiet -c conda-forge --override-channels --prefix "${ENV_PREFIX}" "${CONDA_PACKAGES[@]}"
 fi
 # Install the source tree first: it provides libero==0.1.0, which PyPI never
 # published, so pip then treats that pin of the lock as satisfied.

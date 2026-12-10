@@ -30,6 +30,49 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+_HF_ARCHIVE_FALLBACKS = {
+    "textures": (
+        "https://huggingface.co/datasets/robocasa/robocasa-assets/resolve/"
+        "1b92c3d02ca4354984fec961357db0bff7b32166/textures.zip"
+    ),
+    "generative_textures": (
+        "https://huggingface.co/datasets/robocasa/robocasa-assets/resolve/"
+        "1b92c3d02ca4354984fec961357db0bff7b32166/generative_textures.zip"
+    ),
+    "objaverse": (
+        "https://huggingface.co/datasets/robocasa/robocasa-assets/resolve/"
+        "1b92c3d02ca4354984fec961357db0bff7b32166/objaverse.zip"
+    ),
+    "aigen_objs": (
+        "https://huggingface.co/datasets/robocasa/robocasa-assets/resolve/"
+        "1b92c3d02ca4354984fec961357db0bff7b32166/aigen_objs.zip"
+    ),
+    "fixtures_lightwheel": (
+        "https://huggingface.co/datasets/IIFAN/robocasa365-lightwheel-fixtures/resolve/"
+        "0cf51d45ab07fce13c4733ee1fe20bb01399768c/fixtures_lightwheel.zip"
+    ),
+    "objects_lightwheel": (
+        "https://huggingface.co/datasets/IIFAN/robocasa365-lightwheel-objects/resolve/"
+        "3f7f7aee8ef4367dfdc85a86778467cf8527f8fb/objects_lightwheel.zip"
+    ),
+}
+
+
+def candidate_asset_urls(name: str, url: str) -> list[str]:
+    hf_endpoint = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+    fallback = _HF_ARCHIVE_FALLBACKS.get(name)
+    if fallback is None:
+        return [url]
+    hf_url = (
+        hf_endpoint + fallback[len("https://huggingface.co"):]
+        if hf_endpoint and fallback.startswith("https://huggingface.co/")
+        else fallback
+    )
+    if hf_endpoint:
+        return [hf_url, url]
+    return [url, hf_url]
+
+
 def obtain_archive(name: str, spec: dict, cache: Path) -> tuple[Path, str]:
     archive = cache / f"{name}.zip"
     expected_bytes = spec["bytes"]
@@ -38,17 +81,24 @@ def obtain_archive(name: str, spec: dict, cache: Path) -> tuple[Path, str]:
         raise RuntimeError(f"Cached archive has wrong size: {archive}; remove it and retry")
     if not archive.exists():
         partial = archive.with_suffix(".zip.partial")
-        print(f"Downloading {name} ({expected_bytes:,} bytes)", flush=True)
-        # Box rejects HEAD even when a GET works; do not preflight with HEAD.
-        request = urllib.request.Request(spec["url"], headers={"User-Agent": "RoboScope-Kit"})
-        try:
-            with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as output:
-                shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
-            if partial.stat().st_size != expected_bytes:
-                raise RuntimeError(f"Downloaded size mismatch for {name}: {partial.stat().st_size}")
-            partial.replace(archive)
-        finally:
-            partial.unlink(missing_ok=True)
+        last_error: Exception | None = None
+        for url in candidate_asset_urls(name, spec["url"]):
+            print(f"Downloading {name} ({expected_bytes:,} bytes) from {url}", flush=True)
+            # Box rejects HEAD even when a GET works; do not preflight with HEAD.
+            request = urllib.request.Request(url, headers={"User-Agent": "RoboScope-Kit"})
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as output:
+                    shutil.copyfileobj(response, output, length=8 * 1024 * 1024)
+                if partial.stat().st_size != expected_bytes:
+                    raise RuntimeError(f"Downloaded size mismatch for {name}: {partial.stat().st_size}")
+                partial.replace(archive)
+                last_error = None
+                break
+            except Exception as exc:
+                partial.unlink(missing_ok=True)
+                last_error = exc
+        if last_error is not None:
+            raise last_error
     digest = sha256(archive)
     if expected_digest is not None and digest != expected_digest:
         raise RuntimeError(f"SHA256 mismatch for {archive}: expected {expected_digest}, got {digest}")

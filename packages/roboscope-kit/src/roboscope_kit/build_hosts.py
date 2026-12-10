@@ -150,6 +150,7 @@ def make_builds(args: argparse.Namespace) -> list[dict[str, Any]]:
             "given_dir": install_dir,
             "env": per_host_env[entry["name"]],
             "accept_licenses": bool(getattr(args, "accept_licenses", False)),
+            "no_mirror": bool(getattr(args, "no_mirror", False)),
             "dir": f"{entry['dir']}/{BUILDS_DIR}/{benchmark.value}-{cli.kit_version()}-{digest}",
             "attempt": 0,
             "state": "new",
@@ -276,11 +277,13 @@ def _confirm_host_licenses(args: argparse.Namespace, builds: Sequence[dict[str, 
 
 def start(build: dict[str, Any]) -> dict[str, Any]:
     name = f"attempt-{build['attempt'] + 1}"
-    accept = [cli.ACCEPT_OPTION] if build.get("accept_licenses") else []
+    options = [cli.ACCEPT_OPTION] if build.get("accept_licenses") else []
+    if build.get("no_mirror"):
+        options.append("--no-mirror")
     command = [
         "env", *build["env"],
         # ``dry_run`` resolved the absolute install_dir, so the build does not depend on working directory.
-        "sh", "-c", SUPERVISOR, "roboscope-build", *build["command"], build["install_dir"], *accept,
+        "sh", "-c", SUPERVISOR, "roboscope-build", *build["command"], build["install_dir"], *options,
     ]
     try:
         hosts.Host(build["destination"]).check(hosts.launch_script(build["dir"], name, command))
