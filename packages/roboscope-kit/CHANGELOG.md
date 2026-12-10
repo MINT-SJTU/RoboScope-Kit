@@ -25,6 +25,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Fixed
 
+- RoboTwin, LIBERO-Plus, and RoboCasa GR-1 Tabletop `build-runtime.sh` keep multi-gigabyte asset downloads in a persistent `<install-dir>/downloads` directory with outer-loop `curl -C -` resume and HTTP 416 / range-error recovery instead of inside an ephemeral staging directory wiped on exit; RoboTwin also clones and verifies `cuRobo` before downloading its ~14.9 GB assets, tracks extraction with per-archive markers, and prints per-archive progress lines. Removed unreliable `gh-proxy.com` from the GitHub mirror candidates.
 - The Policy socket keeps 0-d NumPy arrays 0-d in both JSON and MessagePack frames, including the RoboTwin launcher's own encoder; they used to arrive with shape `(1,)`.
 - `roboscope merge` accepts shard manifests reordered longest-first by autotune or the run cache while validating the exact shard partition and restoring canonical workload order.
 - RoboInF shards write partial results and merge cleanly instead of failing with `Incomplete RoboInF workload`.
