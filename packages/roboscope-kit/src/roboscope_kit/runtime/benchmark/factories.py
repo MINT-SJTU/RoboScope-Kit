@@ -28,6 +28,9 @@ class BenchmarkRunRequest:
     quick_test: bool
     evaluation_config_path: Path | None = None
     tasks: tuple[str, ...] | None = None
+    # --videos as given (None: not given) and --max-videos; see runtime.benchmark.video.
+    videos: str | None = None
+    max_videos: int | None = None
 
 
 class BenchmarkFactory(Protocol):

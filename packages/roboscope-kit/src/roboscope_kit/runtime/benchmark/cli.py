@@ -59,6 +59,7 @@ from .run_cache import CACHE_MODES, RunCache, checkpoint_identity, gpu_models, t
 from .selection import Selection, parse_tasks
 from .sharding import DEFAULT_EPISODES_PER_SHARD, shard_build
 from .timing import BenchmarkTimingRecorder, PhaseTimingCallback, benchmark_phase
+from .video import VIDEO_MODES, check_video_request
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -99,6 +100,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--quick-test",
         action="store_true",
         help="run a short real evaluation with one Worker and one Server",
+    )
+    parser.add_argument(
+        "--videos",
+        choices=VIDEO_MODES,
+        help="episodes that keep a video in <output-dir>/videos/: none (default), all, failures or "
+        "successes; a quick test records only when given; LIBERO benchmarks only",
+    )
+    parser.add_argument(
+        "--max-videos",
+        type=int,
+        metavar="N",
+        help="keep at most N videos across the run's Workers; needs --videos",
     )
     parser.add_argument(
         "--self-test",
@@ -431,6 +444,7 @@ def _check_evaluation(
         raise ValueError("--policy-config is required for benchmark evaluation")
     if args.episodes is not None and args.episodes < 1:
         raise ValueError("--episodes must be positive")
+    check_video_request(benchmark, getattr(args, "videos", None), getattr(args, "max_videos", None))
     if args.quick_test and args.shard_index is not None:
         raise ValueError("--quick-test cannot be combined with sharding")
     if benchmark is BenchmarkName.RLBENCH and args.shard_index is not None:
@@ -490,6 +504,8 @@ def _run_request(
         quick_test=args.quick_test,
         evaluation_config_path=evaluation_config_path,
         tasks=parse_tasks(args.tasks),
+        videos=getattr(args, "videos", None),
+        max_videos=getattr(args, "max_videos", None),
     )
 
 
