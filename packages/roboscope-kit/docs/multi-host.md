@@ -12,8 +12,8 @@ shard of Work Items (`position % N == shard_index`) and merging the finished sha
 
 ## Requirements
 
-- **Controller machine:** Linux or macOS, Python 3.11+ with `roboscope-kit` installed, and an OpenSSH client
-  (`ssh`, `scp`). No GPU or simulator runtime is needed on the controller.
+- **Controller machine:** Linux or macOS, Python 3.11+ with `roboscope-kit` installed, and OpenSSH client
+  tools (`ssh`, `ssh-copy-id`, `ssh-keygen`). No GPU or simulator runtime is needed on the controller.
 - **Worker hosts:** Linux x86_64 with NVIDIA GPU(s) (except built-in `toy`), SSH access from the controller,
   the same `roboscope-kit` version, the same benchmark runtime and manifest, and identical checkpoint files at
   the paths passed to `roboscope eval`.
@@ -23,9 +23,10 @@ shard of Work Items (`position % N == shard_index`) and merging the finished sha
 ### 1. Register hosts (`roboscope hosts`)
 
 Register each worker host once. `hosts add` installs your SSH public key if the host still asks for a
-password, installs the matching `roboscope-kit` version into `~/.local/share/roboscope-kit/<version>` when it
-is not already on the host's `PATH`, probes the host's GPUs, CPU quota, runtimes, and free disk, and writes
-the entry to `~/.roboscope/hosts.json` (or `$ROBOSCOPE_HOME/hosts.json`):
+password, installs the matching `roboscope-kit` version into `~/.local/share/roboscope-kit/<version>` whenever
+the host does not already have that exact version on `PATH` (and always installs when `--wheel` is given),
+probes the host's GPUs, CPU quota, runtimes, and free disk, and writes the entry to `~/.roboscope/hosts.json`
+(or `$ROBOSCOPE_HOME/hosts.json`):
 
 ```bash
 # Using an ~/.ssh/config alias, user@host, or ssh://user@host:port
@@ -73,7 +74,7 @@ roboscope build metaworld /data/runtimes/metaworld --hosts gpu1,gpu2 \
     --env gpu2:UV_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple
 ```
 
-- `--accept-licenses` accepts non-commercial simulator licenses (`rlbench`, `robodojo`) non-interactively;
+- `--accept-licenses` accepts third-party simulator licenses (`rlbench`, `robodojo`) non-interactively;
   `--no-mirror` disables automatic download mirror detection.
 - `--detach` starts remote builds and exits immediately.
 - Builds run detached from SSH and log to `<dir>/builds/<benchmark>-<kit version>-<digest>` on each host.
@@ -110,8 +111,8 @@ Key rules and flags:
   failed shards are retried in `shard-<i>-retry<n>`, and the final merge runs once every shard succeeds.
   Ctrl-C stops every running shard; closing the terminal leaves them running.
 - **Automatic merge:** when all shards finish, the controller copies only the merge inputs (`manifest.json`,
-  `result.json`, `evaluation-config.json`, `queue/completed`) from hosts `1..N-1` to host `0`, runs
-  `roboscope merge` on host `0`, and downloads the merged `result.json` to local `--output-dir`.
+  `result.json`, `evaluation-config.json`, `queue/completed`) from hosts `1..N-1` through the controller to
+  host `0`, runs `roboscope merge` on host `0`, and downloads the merged `result.json` to local `--output-dir`.
 - **Concurrency and autotune:** standard flags (`--concurrency`, `--replicas`, `--cuda-mps`, `--tasks`,
   `--episodes`, `--eval-mode`, `--run-cache`) are forwarded to every shard. Without `--concurrency` /
   `--replicas`, each host autotunes on its own hardware.
@@ -145,13 +146,13 @@ automatically).
 
 ### Testbed
 
-- **Hardware (each host):** 1× RTX 4090 48 GiB (VBIOS `95.02.3C.00.02`), Intel Xeon Platinum 8470Q (20-core
-  cgroup `2000000 100000`), 96 GiB RAM, Linux `5.15.0-78-generic`.
+- **Hardware (each host):** 1× RTX 4090 48 GiB (AutoDL `west-D` 48 GiB variant, VBIOS `95.02.3C.00.02`),
+  Intel Xeon Platinum 8470Q (20-core cgroup `2000000 100000`), 96 GiB RAM, Linux `5.15.0-78-generic`.
 - **Host NVIDIA drivers:** `h1` `620.73.04`, `h2` `595.71.05`.
 - **Policy environment:** StarVLA commit `7e4a4736` on both hosts. Each Policy wrapper script sets
   `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1` (prevents OpenMP thread
-  oversubscription inside the 20-core cgroup) and launches `examples/starvla/starvla_policy.py` with the
-  matching benchmark config.
+  oversubscription inside the 20-core cgroup) and launches `examples/starvla/starvla_libero_policy.py` for
+  LIBERO and `examples/starvla/starvla_policy.py` for RoboTwin with the matching benchmark config.
 
 ### Test commands
 
@@ -187,9 +188,9 @@ roboscope eval libero libero_10 \
     --hosts h1,h2 --output-dir ./out-libero500-2h
 ```
 
-RoboTwin Easy (`demo_clean`, 50 tasks × 10 = 500 episodes, protocol `robotwin2-native-step-lim-v3` /
-`0fe7d15a`, [`StarVLA/Qwen3-VL-OFT-Robotwin2`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robotwin2),
-`K8/g1`):
+RoboTwin Easy (`demo_clean`, partial run: 50 tasks × `--episodes 10` = 500 of 5,000 full-suite episodes,
+protocol `robotwin2-native-step-lim-v3` / `0fe7d15a`,
+[`StarVLA/Qwen3-VL-OFT-Robotwin2`](https://huggingface.co/StarVLA/Qwen3-VL-OFT-Robotwin2), `K8/g1`):
 
 ```bash
 # 1 host
@@ -223,11 +224,11 @@ roboscope eval robotwin demo_clean \
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | LIBERO-Long (`libero_10`, 500 ep.) | `K16/g4 --cuda-mps` | 1 (`h1`) | 450/500 (90.0%) | 136,357 | 600.8 s (10.0 min) | 519.6 s (8.7 min) | 262.4 steps/s | 1.00× |
 | LIBERO-Long (`libero_10`, 500 ep.) | 250 + 250 (`merged: true`) | 2 (`h1,h2`) | 446/500 (89.2%) | 137,727 | 370.0 s (6.2 min) | 285.0 s (4.8 min) | 483.3 steps/s | **1.62×** / **1.82×** |
-| RoboTwin Easy (`demo_clean`, 500 ep.) | `K8/g1` | 1 (`h1`) | 236/500 (47.2%) | 210,414 | 2,062.0 s (34.4 min) | 2,009.1 s (33.5 min) | 104.7 steps/s | 1.00× |
-| RoboTwin Easy (`demo_clean`, 500 ep.) | 250 + 250 (`merged: true`) | 2 (`h1,h2`) | 235/500 (47.0%) | 211,613 | 1,132.9 s (18.9 min) | 1,075.7 s (17.9 min) | 196.7 steps/s | **1.82×** / **1.87×** |
+| RoboTwin Easy (`demo_clean`, partial 500/5,000 ep.) | `K8/g1` | 1 (`h1`) | 236/500 (47.2%) | 210,414 | 2,062.0 s (34.4 min) | 2,009.1 s (33.5 min) | 104.7 steps/s | 1.00× |
+| RoboTwin Easy (`demo_clean`, partial 500/5,000 ep.) | 250 + 250 (`merged: true`) | 2 (`h1,h2`) | 235/500 (47.0%) | 211,613 | 1,132.9 s (18.9 min) | 1,075.7 s (17.9 min) | 196.7 steps/s | **1.82×** / **1.87×** |
 
-Wall-clock time (`wall_s` in `hosts.json`) is the end-to-end `roboscope eval --hosts` job including SSH
-preflight, model loading (57–79 s for LIBERO, 14–15 s for RoboTwin), remote shard copy, and `roboscope merge`
+Wall-clock time (`wall_s` in `hosts.json`) is the end-to-end `roboscope eval --hosts` job after preflight,
+including model loading (57–79 s for LIBERO, 14–15 s for RoboTwin), remote shard copy, and `roboscope merge`
 (7–9 s combined). Eval time is `max(shard evaluation_s)` across shards, and aggregate throughput is
 `total_steps / eval_time` (merged `result.json` `max(shard elapsed_s)` gives `527.5 s → 292.6 s`, `1.80×` on
 LIBERO and `2,011.1 s → 1,077.9 s`, `1.87×` on RoboTwin).
@@ -255,25 +256,26 @@ LIBERO and `2,011.1 s → 1,077.9 s`, `1.87×` on RoboTwin).
   *p* = `0.597`), within LIBERO's known `K > 1` worker-history global NumPy RNG variance.
 - **Detached resume:** during the 1-host RoboTwin run, the controller restarted at 446/500 episodes; remote
   `shard-0` continued uninterrupted, and re-running the identical `roboscope eval --hosts` command re-attached
-  and completed all 500/500 episodes with 0 errors.
+  before `shard-0` finished and completed all 500/500 episodes with 0 errors (without stalling `wall_s`).
 
 ### Multi-host runtime builds (`roboscope build --hosts`)
 
-Verified from a macOS controller (`MacBook`) against two 24 GiB RTX 4090 Linux hosts (`nodec` and `noded`,
-30 CPUs each; `nodec` behind a local proxy, `noded` direct China network with automatic mirror detection):
+Verified on a separate two-host lab testbed: a macOS controller (`MacBook`) against two 24 GiB RTX 4090 Linux
+hosts (`nodec` and `noded`, 30 CPUs each; `nodec` behind a local proxy with a standalone `micromamba` binary
+outside default non-interactive `PATH`, `noded` direct China network with automatic mirror detection):
 
 ```bash
 # Register both hosts from a local wheel
-roboscope hosts add nodec 4090-c --wheel ./roboscope_kit-0.13.0.dev0-py3-none-any.whl \
+roboscope hosts add nodec <host-c> --wheel ./roboscope_kit-0.13.0.dev0-py3-none-any.whl \
     --index-url https://mirrors.cloud.tencent.com/pypi/simple --dir roboscope-build-test \
     --env http_proxy= --env https_proxy= --env HTTP_PROXY= --env HTTPS_PROXY=
-roboscope hosts add noded 4090-d --wheel ./roboscope_kit-0.13.0.dev0-py3-none-any.whl \
+roboscope hosts add noded <host-d> --wheel ./roboscope_kit-0.13.0.dev0-py3-none-any.whl \
     --index-url https://mirrors.cloud.tencent.com/pypi/simple --dir roboscope-build-test \
     --env http_proxy= --env https_proxy= --env HTTP_PROXY= --env HTTPS_PROXY=
 
 # Parallel LIBERO runtime build (commit c70060e2, automatic mirrors)
 roboscope build libero roboscope-build-test/libero-rt --hosts nodec,noded \
-    --env nodec:PATH=/home/zhaobo/robodojo-benchmark/miniforge3:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    --env nodec:PATH=<path-to-micromamba-dir>:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     --env noded:http_proxy= --env noded:https_proxy= \
     --env noded:HTTP_PROXY= --env noded:HTTPS_PROXY= \
     --env noded:GIT_CONFIG_GLOBAL=/dev/null
@@ -303,6 +305,7 @@ roboscope build metaworld roboscope-pr294-test/mw-rt --hosts nodec,noded \
 - **Bit-exact cross-host rendering:** benchmarks using GPU ray-tracing (such as RoboTwin/SAPIEN Vulkan)
   require matching NVIDIA driver versions across hosts for episode-by-episode bit-exactness; mismatched
   drivers preserve aggregate scores.
-- **Pre-staged checkpoints and Policy scripts:** `--hosts` transfers only `roboscope-kit` wheels (with
-  `hosts add --wheel`) and merge records (`queue/completed`, `result.json`, `manifest.json`). Model
-  checkpoints and Policy code must exist on every host before running `roboscope eval --hosts`.
+- **Pre-staged checkpoints and Policy scripts:** `hosts add --wheel` transfers `roboscope-kit` wheels, and
+  `eval --hosts` transfers only merge inputs (`manifest.json`, `result.json`, `evaluation-config.json`,
+  `queue/completed`). Model checkpoints and Policy code must exist on every host before running
+  `roboscope eval --hosts`.
