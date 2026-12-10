@@ -597,6 +597,14 @@ The GPU must be in Default or Exclusive-Process compute mode, and the host must 
 `nvidia-cuda-mps-control`. Replicas pick their GPU by ordinal within the daemon's devices, so a Policy must
 not change `CUDA_VISIBLE_DEVICES`.
 
+## RoboTwin Policy transport
+
+RoboTwin's standalone client offers MessagePack in an initial JSON health request and uses it only if
+the Policy server advertises support and the simulator environment has msgpack. NumPy arrays then travel
+as raw binary with their dtype and shape; older servers or environments without msgpack use JSON/base64.
+Set `ROBOSCOPE_POLICY_ENCODING=json` to force JSON. Refresh an existing launcher with
+`roboscope build robotwin <install-dir>`; the pinned runtime already includes msgpack.
+
 ## RoboTwin central rendering (opt-in)
 
 With `"render_mode": "central"` in the RoboTwin manifest's `defaults`, RoboTwin evaluators simulate on the CPU

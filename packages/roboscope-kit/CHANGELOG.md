@@ -20,6 +20,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - A killed `roboscope eval` no longer leaves its Workers, Policy Servers or CUDA MPS daemon running: a watcher process stops them and keeps the directory locked until they exit. The run lock is an `flock`, so the lock file of a killed run no longer blocks the directory.
 - `roboscope eval` takes `--videos none|all|failures|successes` (default `none`) and `--max-videos N` for LIBERO, LIBERO+ and LIBERO-Pro: the chosen episodes are saved as `<output-dir>/videos/<record_id>--<task_slug>--<success|failure>.mp4`, the episode's record names its video under `metadata.video`, and `--max-videos` holds across all Workers. Videos are encoded on a background thread from the frames the simulator already rendered, so dropped episodes cost no copy, flip or encode, and LIBERO-Pro keeps `chunk_camera_rendering` while recording. Other benchmarks refuse `--videos` before the Policy loads; autotune probes never record; a quick test records only when `--videos` is given.
 
+### Performance
+
+- RoboTwin's standalone Policy client negotiates MessagePack by default, sending NumPy arrays as raw binary instead of JSON/base64. Older servers and environments without msgpack retain JSON; set `ROBOSCOPE_POLICY_ENCODING=json` to force it.
+
 ### Changed
 
 - LIBERO-family videos moved from `<output-dir>/video/task-<TT>-episode-<EE>-<outcome>.mp4` to the flat `<output-dir>/videos/` with the names above; a manifest's `save_videos: true` means `--videos all`.
