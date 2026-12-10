@@ -11,6 +11,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - Wired concurrent resumable downloads and live build progress into the asset-heavy benchmark build scripts (`robotwin`, `libero_plus`, `libero_pro`, `rlbench`, `robocasa`, `robocasa365`, `roboinf`, `maniskill`, and `robodojo`), upgrading `libero_pro` (320 task files), `rlbench` (18 PerAct task archives), `robocasa365` (6 archives), `robotwin` (3 archives), and `roboinf` (3 archives) from serial downloads to concurrent resumable batches.
 - `roboscope eval` renders a live zero-dependency ANSI/Unicode progress dashboard on interactive TTYs showing the benchmark/suite header, K/g configuration, stage checklist (Policy load, autotune candidate probing, Worker startup, episode evaluation), episode progress bar with ETA and resume indicator, live success rate, total steps, and throughput (`steps/s`). `roboscope eval ... --hosts` renders a live multi-host dashboard with an aggregate bar and per-shard progress bars. Non-TTY streams, CI, `--json`, `NO_COLOR`, and `TERM=dumb` keep plain text output unchanged.
 
+### Performance
+
+- RoboTwin loads each robot visual mesh once per Worker process and gives later scenes a clone of it, so an episode no longer reloads the robot after the render cache is cleared (about 6 s per episode for aloha-agilex on an L4). Images, results and steps are unchanged, and the render cache is still cleared on the same schedule. Rebuild existing runtimes to enable the updated launcher.
+
 ## 0.13.0 - 2026-12-10
 
 ### Added

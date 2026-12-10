@@ -907,6 +907,47 @@ def install_shared_engine():
     Base_Task.setup_scene = setup_scene_on_shared_engine
 
 
+def install_robot_mesh_reuse(robotwin_root):
+    """Load each robot visual mesh once per process and give every later scene a clone of it.
+
+    SAPIEN loads a visual mesh at a scene's first render and keeps it in its render cache, which the
+    evaluator empties every ``clear_cache_freq`` episodes and the eval session after every work item,
+    which is one episode under Kit's manifests. The next episode then reloads the robot's meshes: about
+    6 s on an L4 for aloha-agilex, whose ``box2_Link.dae`` alone is 215 MB. A clone is a new shape of
+    the new scene that shares the loaded mesh, as a cache hit does, so every image is unchanged; the
+    cache is still cleared on the same schedule. Only embodiment meshes without a material override are
+    kept: the robot is in every scene, so keeping its meshes costs each Worker about 64 MiB of GPU memory
+    on an L4 that does not grow across episodes, while object meshes differ from scene to scene.
+    """
+
+    from sapien.wrapper import actor_builder
+
+    render = actor_builder.sapien.render
+    embodiments = os.path.join(os.path.realpath(robotwin_root / "assets" / "embodiments"), "")
+    create_mesh = render.RenderShapeTriangleMesh
+    loaded = {}
+
+    def robot_mesh(filename, scale, material=None):
+        path = os.path.realpath(filename)
+        if material is not None or not path.startswith(embodiments):
+            return create_mesh(filename, scale, material)
+        key = (path, tuple(float(value) for value in scale))
+        if key not in loaded:
+            loaded[key] = create_mesh(filename, scale, material)
+        return loaded[key].clone()
+
+    build_render_component = actor_builder.ActorBuilder.build_render_component
+
+    def build_render_component_reusing_robot_meshes(self):
+        render.RenderShapeTriangleMesh = robot_mesh
+        try:
+            return build_render_component(self)
+        finally:
+            render.RenderShapeTriangleMesh = create_mesh
+
+    actor_builder.ActorBuilder.build_render_component = build_render_component_reusing_robot_meshes
+
+
 class _UnusedCamera:
     """Stand-in for a RoboTwin camera that this evaluation never reads (observer and world cameras)."""
 
@@ -1498,6 +1539,7 @@ def main():
         # ROBOTWIN_SHARED_ENGINE=0 disables it for A/B timing.
         if os.environ.get("ROBOTWIN_SHARED_ENGINE", "1") == "1":
             install_shared_engine()
+        install_robot_mesh_reuse(robotwin_root)
         # Unused cameras cost driver calls per scene: 6.3 -> 5.3 s for the first observation of a new scene at
         # 48 concurrent evaluators on 4x RTX PRO 5000; the three used cameras' images are unchanged.
         if os.environ.get("ROBOTWIN_SKIP_UNUSED_CAMERAS", "1") == "1":
