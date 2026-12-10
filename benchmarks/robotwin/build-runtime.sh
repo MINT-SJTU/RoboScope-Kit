@@ -364,42 +364,7 @@ if [[ ! -f "${INSTALL_DIR}/.robotwin-asset-background_texture.done" \
   && -d "${ROBOTWIN_ROOT}/assets/embodiments" \
   && -d "${ROBOTWIN_ROOT}/assets/objects" \
   && ! -d "${DOWNLOADS_DIR}" ]]; then
-  # Download all missing RoboTwin archives concurrently with Range resume before extraction.
-if [[ -n "${KIT_PYTHON:-}" ]]; then
-  ROBOTWIN_BATCH="${STAGING}/robotwin-assets.json"
-  "${KIT_PYTHON}" - "${INSTALL_DIR}" "${ROBOTWIN_ROOT}" "${DOWNLOADS_DIR}" "${ASSETS_URL_BASE}" "${ASSETS_CACHE}" "${ROBOTWIN_BATCH}" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-install_dir, rt_root, dl_dir, url_base, cache_dir, out_path = sys.argv[1:7]
-specs = [
-    ("background_texture", "54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070"),
-    ("embodiments", "85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789"),
-    ("objects", "6aa56b3cf1e1064f7c809308144da36b00815f8b137fef2d7e4de856f8becf27"),
-]
-jobs = []
-for archive, digest in specs:
-    marker = Path(install_dir) / f".robotwin-asset-{archive}.done"
-    if marker.is_file() and (Path(rt_root) / "assets" / archive).is_dir():
-        continue
-    if cache_dir and (Path(cache_dir) / f"{archive}.zip").is_file():
-        continue
-    jobs.append({
-        "url": f"{url_base}/{archive}.zip",
-        "sha256": digest,
-        "output": str(Path(dl_dir) / f"{archive}.zip"),
-        "label": f"{archive}.zip",
-    })
-Path(out_path).write_text(json.dumps(jobs), encoding="utf-8")
-PY
-  if [[ -s "${ROBOTWIN_BATCH}" ]] && grep -q '"url"' "${ROBOTWIN_BATCH}"; then
-    "${KIT_PYTHON}" -m roboscope_kit.build_fetch stage assets running "Download & verify RoboTwin assets"
-    "${KIT_PYTHON}" -m roboscope_kit.build_fetch batch --manifest "${ROBOTWIN_BATCH}" --jobs 2 || exit 5
-  fi
-fi
-
-for archive in background_texture embodiments objects; do
+  for archive in background_texture embodiments objects; do
     : > "${INSTALL_DIR}/.robotwin-asset-${archive}.done"
   done
 fi
