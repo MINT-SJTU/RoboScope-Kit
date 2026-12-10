@@ -177,13 +177,6 @@ MIRROR_CANDIDATES: dict[str, tuple[MirrorEndpoint, ...]] = {
             probe_url=f"https://gh-proxy.org/{_GITHUB_MIRROR_PROBE_PATH}",
             no_proxy_hosts=("gh-proxy.org",),
         ),
-        MirrorEndpoint(
-            name="gh-proxy-com",
-            label="gh-proxy.com",
-            url="https://gh-proxy.com",
-            probe_url=f"https://gh-proxy.com/{_GITHUB_MIRROR_PROBE_PATH}",
-            no_proxy_hosts=("gh-proxy.com",),
-        ),
     ),
     "huggingface": (
         MirrorEndpoint(

@@ -50,8 +50,8 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
   observations unchanged.
 - ⚙️ **Measured concurrency:** simulator Workers and Policy replicas run as separate pools. Autotune sizes both
   from real probe episodes, or you fix them with `--concurrency` and `--replicas`.
-- 🌐 **Scale-out (Beta):** an evaluation can be sharded deterministically across GPU machines and merged
-  afterwards.
+- 🌐 **Scale-out (Beta):** an evaluation can be sharded deterministically across GPU machines over SSH and
+  merged afterwards. See the [multi-host guide](packages/roboscope-kit/docs/multi-host.md).
 - 📦 **Reproducible environments:** each benchmark's simulator is built from pinned sources by one script.
 - ♻️ **Recoverable runs:** Work Items are claimed from a durable queue. A failed Worker's item returns to the
   queue, and a finished item is scored exactly once.
