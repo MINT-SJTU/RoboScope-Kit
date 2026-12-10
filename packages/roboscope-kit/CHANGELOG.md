@@ -26,6 +26,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Changed
 
+- RoboTwin's launcher now loads `roboscope_kit/protocol.py` directly via `ROBOSCOPE_PROTOCOL_MODULE` (matching `ROBOSCOPE_PROFILING_MODULE`) instead of maintaining a separate codec copy; `protocol.py` remains Python 3.8 compatible and keeps JSON fallback when `msgpack` is unavailable.
 - LIBERO-family videos moved from `<output-dir>/video/task-<TT>-episode-<EE>-<outcome>.mp4` to the flat `<output-dir>/videos/` with the names above; a manifest's `save_videos: true` means `--videos all`.
 - The XPolicyLab example's `compare_native.py` describes every option in `--help`.
 

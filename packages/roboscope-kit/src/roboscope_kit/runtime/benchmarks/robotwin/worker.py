@@ -14,7 +14,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from roboscope_kit import profiling
+from roboscope_kit import profiling, protocol
 from roboscope_kit.runtime.benchmark import (
     EvaluationRecord,
     WorkerLoop,
@@ -211,6 +211,8 @@ class _EvalSession:
             ),
             # --profile: the launcher loads Kit's NVTX helper from this file.
             "ROBOSCOPE_PROFILING_MODULE": profiling.__file__,
+            # Load Kit's standalone protocol codec directly in RoboTwin's Python 3.8 interpreter.
+            "ROBOSCOPE_PROTOCOL_MODULE": protocol.__file__,
         }
         command = (
             str(self.args.robotwin_python),
@@ -445,6 +447,7 @@ def _run_task_single_process(args: argparse.Namespace, item: WorkItem) -> WorkRe
         "ROBOSCOPE_INFERENCE_SOCKET": str(args.policy_socket),
         "ROBOTWIN_SEED_CACHE_ENABLED": "1" if args.seed_cache_dir is not None else "0",
         "ROBOSCOPE_PROFILING_MODULE": profiling.__file__,
+        "ROBOSCOPE_PROTOCOL_MODULE": protocol.__file__,
         **task_env,
     }
     command = (

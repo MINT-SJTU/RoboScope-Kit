@@ -1,10 +1,11 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exercise the standalone RoboTwin client against the real wire protocol."""
+"""Exercise RoboTwin's launcher client against Kit's shared protocol.py."""
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import socket
@@ -12,6 +13,7 @@ import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 
 import msgpack
 import numpy as np
@@ -25,6 +27,7 @@ from roboscope_kit import (
     SessionContext,
     get_benchmark_spec,
 )
+from roboscope_kit import protocol as kit_protocol
 from roboscope_kit.protocol import receive_frame, send_message
 from roboscope_kit.server import PolicyState
 
@@ -173,7 +176,7 @@ def test_negotiation_and_lossless_round_trip(launcher, tmp_path, monkeypatch, mo
     if mode == "json":
         monkeypatch.setenv("ROBOSCOPE_POLICY_ENCODING", "json")
     if mode == "no-msgpack":
-        monkeypatch.setattr(launcher, "msgpack", None)
+        monkeypatch.setattr(launcher.PROTOCOL, "msgpack", None)
     frames = []
 
     def serve(connection):
@@ -221,13 +224,15 @@ def test_negotiation_and_lossless_round_trip(launcher, tmp_path, monkeypatch, mo
 
 
 def test_msgpack_arrays_use_bin_bytes(launcher):
-    packed = msgpack.packb({"arrays": _arrays()}, default=launcher._msgpack_default, use_bin_type=True)
+    packed = msgpack.packb(
+        {"arrays": _arrays()}, default=launcher.PROTOCOL._msgpack_default, use_bin_type=True,
+    )
     raw = msgpack.unpackb(packed, raw=False)
     for name, source in _arrays().items():
         assert raw["arrays"][name]["data"] == source.tobytes()
         assert isinstance(raw["arrays"][name]["data"], bytes)
     with pytest.raises(TypeError, match="object arrays"):
-        msgpack.packb({"bad": np.array([object()])}, default=launcher._msgpack_default)
+        msgpack.packb({"bad": np.array([object()])}, default=launcher.PROTOCOL._msgpack_default)
 
 
 @pytest.mark.parametrize("bad", ["oversize", "version", "request_id", "error", "root"])
@@ -238,7 +243,7 @@ def test_bad_responses_fail(launcher, tmp_path, monkeypatch, bad):
         request, _ = receive_frame(connection)
         response = _response(request, {})
         if bad == "oversize":
-            connection.sendall(struct.pack(">I", launcher.MAX_MESSAGE_BYTES + 1))
+            connection.sendall(struct.pack(">I", launcher.PROTOCOL.MAX_MESSAGE_BYTES + 1))
             return
         if bad == "version":
             response["version"] = 2
@@ -302,7 +307,7 @@ def test_invalid_arrays_fail_before_numpy_reads_them(
     with _peer(tmp_path, serve) as path:
         client = launcher.PolicySocketClient(path)
         try:
-            with pytest.raises(ValueError, match="ndarray"):
+            with pytest.raises(launcher.PROTOCOL.ProtocolError):
                 client.request("act", {})
         finally:
             client.close()
@@ -311,7 +316,7 @@ def test_invalid_arrays_fail_before_numpy_reads_them(
 @pytest.mark.parametrize("encoding", ["json", "msgpack"])
 def test_oversize_requests_are_not_sent(launcher, tmp_path, monkeypatch, encoding):
     monkeypatch.setenv("ROBOSCOPE_POLICY_ENCODING", "json")
-    monkeypatch.setattr(launcher, "MAX_MESSAGE_BYTES", 128)
+    monkeypatch.setattr(launcher.PROTOCOL, "MAX_MESSAGE_BYTES", 128)
 
     def serve(connection):
         assert receive_frame(connection) is None
@@ -319,15 +324,132 @@ def test_oversize_requests_are_not_sent(launcher, tmp_path, monkeypatch, encodin
     with _peer(tmp_path, serve) as path:
         client = launcher.PolicySocketClient(path)
         try:
-            with pytest.raises(ValueError, match="maximum"):
+            with pytest.raises(launcher.PROTOCOL.ProtocolError, match="maximum"):
                 client._exchange("act", {"array": np.zeros(1024, dtype=np.uint8)}, encoding)
         finally:
             client.close()
 
 
-def test_launcher_imports_without_msgpack(launcher, monkeypatch):
+def test_launcher_loads_shared_protocol_without_msgpack(launcher, monkeypatch):
     monkeypatch.setitem(sys.modules, "msgpack", None)
+    monkeypatch.setenv("ROBOSCOPE_PROTOCOL_MODULE", kit_protocol.__file__)
     spec = importlib.util.spec_from_file_location("standalone_without_msgpack", launcher.__file__)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.msgpack is None
+    assert Path(module.PROTOCOL.__file__).resolve() == Path(kit_protocol.__file__).resolve()
+    assert module.PROTOCOL.msgpack is None
+
+
+def test_protocol_module_stays_python38_standalone() -> None:
+    """Guard Kit's protocol.py so RoboTwin's Python 3.8 launcher can always load it directly."""
+
+    source = Path(kit_protocol.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=kit_protocol.__file__, feature_version=(3, 8))
+
+    # No intra-package imports: launcher loads protocol.py without importing roboscope_kit.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("roboscope_kit")
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0
+            assert not (node.module or "").startswith("roboscope_kit")
+
+    # Collect annotation AST nodes (lazy under `from __future__ import annotations`).
+    ann_nodes: set[int] = set()
+
+    def mark(n: ast.AST) -> None:
+        for child in ast.walk(n):
+            ann_nodes.add(id(child))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.returns:
+                mark(node.returns)
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                if arg.annotation:
+                    mark(arg.annotation)
+            if node.args.vararg and node.args.vararg.annotation:
+                mark(node.args.vararg.annotation)
+            if node.args.kwarg and node.args.kwarg.annotation:
+                mark(node.args.kwarg.annotation)
+        elif isinstance(node, ast.AnnAssign) and node.annotation:
+            mark(node.annotation)
+
+    builtin_generics = {"list", "dict", "tuple", "set", "frozenset", "type"}
+    for node in ast.walk(tree):
+        if id(node) in ann_nodes:
+            continue
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            assert node.value.id not in builtin_generics, f"Py3.9+ runtime generic at line {node.lineno}"
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            raise AssertionError(f"Py3.10+ runtime | operator at line {node.lineno}")
+        if isinstance(node, ast.Attribute):
+            assert node.attr not in {"removeprefix", "removesuffix"}
+
+
+def test_robotwin_worker_passes_protocol_module_path(tmp_path: Path, monkeypatch) -> None:
+    import argparse
+
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmarks.robotwin import worker
+
+    captured_envs: list[dict[str, str]] = []
+
+    class FakePopen:
+        def __init__(self, command, cwd, env, **kwargs):
+            captured_envs.append(dict(env))
+            self.stdin = None
+            self.stdout = iter(())
+            self.returncode = 0
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(worker.subprocess, "Popen", FakePopen)
+    deploy = tmp_path / "deploy_policy.yml"
+    deploy.write_text("policy_name: test\n", encoding="utf-8")
+    args = argparse.Namespace(
+        worker_id=0,
+        gpu_id="0",
+        policy_socket=tmp_path / "policy.sock",
+        robotwin_dir=tmp_path,
+        robotwin_python=Path(sys.executable),
+        checkpoint_path=tmp_path / "ckpt",
+        deploy_policy=deploy,
+        launcher=tmp_path / "launcher.py",
+        queue_dir=tmp_path / "queue",
+        worker_state_dir=tmp_path / "state",
+        output_dir=tmp_path / "out",
+        disable_video=True,
+        seed_cache_dir=None,
+        eval_session=True,
+        render_service=None,
+        head_camera=None,
+        left_camera=None,
+        right_camera=None,
+    )
+    session = worker._EvalSession(args)
+    session._spawn()
+    assert captured_envs[-1]["ROBOSCOPE_PROTOCOL_MODULE"] == kit_protocol.__file__
+
+    item = WorkItem(
+        item_id="i1",
+        group_id="g1",
+        ordinal=0,
+        payload={
+            "task": "t",
+            "suite": "demo_clean",
+            "seed": 0,
+            "episode_start": 0,
+            "episodes": 1,
+            "total_episodes": 1,
+        },
+        expected_results=1,
+    )
+    with pytest.raises(RuntimeError):
+        worker._run_task_single_process(args, item)
+    assert captured_envs[-1]["ROBOSCOPE_PROTOCOL_MODULE"] == kit_protocol.__file__
