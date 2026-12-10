@@ -14,6 +14,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - `roboscope eval ... --output-dir RUN --resume` continues an interrupted evaluation in its directory: it keeps the completed work items, requeues the ones that were running, and refuses before the Policy loads a directory without a run, a running run, a complete run, or a command that differs from the run's `manifest.json` (naming the differing fields). MetaWorld and RoboCasa365 also keep the finished episodes of an interrupted task and replay their resets to continue with the next one. With several suites, complete suites are skipped. `result.json` records every resume under `resume`.
 - A killed `roboscope eval` no longer leaves its Workers, Policy Servers or CUDA MPS daemon running: a watcher process stops them and keeps the directory locked until they exit. The run lock is an `flock`, so the lock file of a killed run no longer blocks the directory.
 
+### Performance
+
+- RoboTwin's standalone Policy client negotiates MessagePack by default, sending NumPy arrays as raw binary instead of JSON/base64. Older servers and environments without msgpack retain JSON; set `ROBOSCOPE_POLICY_ENCODING=json` to force it.
+
 ### Changed
 
 - The XPolicyLab example's `compare_native.py` describes every option in `--help`.

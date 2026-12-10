@@ -18,8 +18,15 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+try:
+    import msgpack
+except ImportError:
+    msgpack = None
+
 PROTOCOL_VERSION = 1
 HEADER = struct.Struct(">I")
+MSGPACK_MAGIC = b"RSKM"
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 TYPE_KEY = "__roboscope_type__"
 ACTIVE_MODELS = set()
 # RoboTwin official qpos ordering applied by the reference model2robotwin_interface.
@@ -72,6 +79,8 @@ def decode_ee_action(action):
 
 def encode(value):
     if isinstance(value, np.ndarray):
+        if value.dtype.hasobject:
+            raise TypeError("object arrays cannot cross the Policy socket")
         contiguous = np.asarray(value, order="C")
         return {
             TYPE_KEY: "ndarray",
@@ -81,6 +90,8 @@ def encode(value):
         }
     if isinstance(value, np.generic):
         return value.item()
+    if isinstance(value, bytes):
+        return {TYPE_KEY: "bytes", "data": base64.b64encode(value).decode("ascii")}
     if isinstance(value, dict):
         return {key: encode(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -94,9 +105,48 @@ def decode(value):
     if not isinstance(value, dict):
         return value
     if value.get(TYPE_KEY) == "ndarray":
-        data = base64.b64decode(value["data"], validate=True)
-        return np.frombuffer(data, dtype=np.dtype(value["dtype"])).reshape(value["shape"]).copy()
+        return _decode_array(value, base64.b64decode(value["data"], validate=True))
+    if value.get(TYPE_KEY) == "bytes":
+        return base64.b64decode(value["data"], validate=True)
     return {key: decode(item) for key, item in value.items()}
+
+
+def _decode_array(value, data):
+    if not isinstance(data, bytes):
+        raise TypeError("ndarray data must be bytes")
+    dtype = np.dtype(value["dtype"])
+    shape = tuple(int(dim) for dim in value["shape"])
+    if dtype.hasobject or any(dim < 0 for dim in shape):
+        raise ValueError("invalid ndarray dtype or shape")
+    expected_size = dtype.itemsize
+    for dim in shape:
+        expected_size *= dim
+    if expected_size != len(data):
+        raise ValueError("ndarray byte length does not match dtype and shape")
+    return np.frombuffer(data, dtype=dtype).reshape(shape).copy()
+
+
+def _msgpack_default(value):
+    # Keep this codec standalone: RoboTwin's interpreter does not import the Kit.
+    if isinstance(value, np.ndarray):
+        if value.dtype.hasobject:
+            raise TypeError("object arrays cannot cross the Policy socket")
+        contiguous = np.asarray(value, order="C")
+        return {
+            TYPE_KEY: "ndarray",
+            "dtype": contiguous.dtype.str,
+            "shape": list(contiguous.shape),
+            "data": memoryview(contiguous.reshape(-1).view(np.uint8)),
+        }
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f"cannot encode {type(value).__name__} in a Policy message")
+
+
+def _msgpack_object(value):
+    if value.get(TYPE_KEY) == "ndarray":
+        return _decode_array(value, value["data"])
+    return value
 
 
 def _load_profiling():
@@ -123,6 +173,10 @@ PROFILING = _load_profiling()
 
 class PolicySocketClient:
     def __init__(self, socket_path):
+        preferred = os.environ.get("ROBOSCOPE_POLICY_ENCODING", "msgpack").lower()
+        if preferred not in {"json", "msgpack"}:
+            raise ValueError("ROBOSCOPE_POLICY_ENCODING must be json or msgpack")
+        self._encoding = None if preferred == "msgpack" and msgpack is not None else "json"
         self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.connection.settimeout(900)
         self._connect_with_retry(socket_path)
@@ -148,19 +202,56 @@ class PolicySocketClient:
         return self._request(operation, payload)
 
     def _request(self, operation, payload):
+        if self._encoding is None:
+            result = self._exchange("health", {"encodings": ["msgpack"]}, "json")
+            accepted = result.get("encodings") if isinstance(result, dict) else None
+            self._encoding = (
+                "msgpack" if isinstance(accepted, list) and "msgpack" in accepted else "json"
+            )
+        return self._exchange(operation, payload, self._encoding)
+
+    def _exchange(self, operation, payload, encoding):
         request_id = str(uuid.uuid4())
-        message = encode(
-            {
-                "version": PROTOCOL_VERSION,
-                "request_id": request_id,
-                "operation": operation,
-                "payload": payload,
-            }
-        )
-        body = json.dumps(message, separators=(",", ":")).encode("utf-8")
-        self.connection.sendall(HEADER.pack(len(body)) + body)
-        size = HEADER.unpack(self._receive(HEADER.size))[0]
-        response = decode(json.loads(self._receive(size).decode("utf-8")))
+        message = {
+            "version": PROTOCOL_VERSION,
+            "request_id": request_id,
+            "operation": operation,
+            "payload": payload,
+        }
+        if encoding == "msgpack":
+            body = msgpack.packb(message, default=_msgpack_default, use_bin_type=True)
+            prefix = MSGPACK_MAGIC
+        else:
+            body = json.dumps(encode(message), separators=(",", ":")).encode("utf-8")
+            prefix = b""
+        if len(body) > MAX_MESSAGE_BYTES:
+            raise ValueError(f"Policy message exceeds maximum of {MAX_MESSAGE_BYTES} bytes")
+        self.connection.sendall(prefix + HEADER.pack(len(body)) + body)
+        header = self._receive(HEADER.size)
+        is_msgpack = header == MSGPACK_MAGIC
+        if is_msgpack:
+            header = self._receive(HEADER.size)
+        size = HEADER.unpack(header)[0]
+        if size > MAX_MESSAGE_BYTES:
+            raise ValueError(f"Policy message exceeds maximum of {MAX_MESSAGE_BYTES} bytes")
+        body = self._receive(size)
+        if is_msgpack:
+            if msgpack is None:
+                raise RuntimeError("MessagePack response requires msgpack")
+            response = msgpack.unpackb(
+                body,
+                object_hook=_msgpack_object,
+                raw=False,
+                strict_map_key=True,
+                max_bin_len=MAX_MESSAGE_BYTES,
+                max_str_len=MAX_MESSAGE_BYTES,
+            )
+        else:
+            response = decode(json.loads(body.decode("utf-8")))
+        if not isinstance(response, dict):
+            raise ValueError("Policy response must be an object")
+        if response.get("version") != PROTOCOL_VERSION:
+            raise RuntimeError("Policy response protocol version mismatch")
         if response.get("request_id") != request_id:
             raise RuntimeError("Policy response request_id mismatch")
         if not response.get("ok"):
