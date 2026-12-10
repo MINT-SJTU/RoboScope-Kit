@@ -286,18 +286,17 @@ Every file is written under `--output-dir`:
 | `autotune/policy-pool/` | Policy replica logs of an autotuned run; the same replicas serve the probes and the scored pass |
 | `autotune/candidate-k<K>-g<G>/` | Each probe's own manifest, result, events, worker logs, and queue |
 | `videos/` | One MP4 per episode that `--videos` keeps, `<record_id>--<task_slug>--<success\|failure>.mp4`; the episode's record in `queue/completed/` names it under `metadata.video` |
-| `trace/` | One gzipped JSON trace per episode attempt, `task-<TTTT>-episode-<EEEE>[-attempt-<AA>].json.gz`, when the manifest sets `trace: true`; never written by a quick test or autotune probe; see [7.1](#71-failure-attribution) |
+| `trace/` | One gzipped JSON trace per episode attempt, `task-<TTTT>-episode-<EEEE>[-attempt-<AA>].json.gz`, when `--trace` or manifest `trace: true` is set; never written by autotune probes; see [7.1](#71-failure-attribution) |
 | `self-test.json` | The runtime paths `roboscope check` checked |
 
 ### 7.1 Failure attribution
 
-Two experimental manifest defaults turn a LIBERO run into a diagnostic run. Neither changes what the Policy
-receives, and both are disabled during `--quick-test` and autotune probes.
+Two **experimental** options turn a LIBERO run into a diagnostic run (pass them on `roboscope eval` or set them in manifest defaults; benchmarks without trace support refuse them before loading the Policy). Neither changes what the Policy receives, and autotune probes always keep both off; `--quick-test` turns them on only when given explicitly on the command line.
 
-| Default | Effect |
+| CLI flag / manifest default | Effect |
 | --- | --- |
-| `trace: true` | After every policy step the Worker records the action, the end-effector pose, the truth value of every BDDL goal predicate, the objects the gripper touches and grasps, the positions of the movable objects and goal destinations, and digests of the full Policy observation and action (preserving float32/float64 dtype). The tracer only reads simulator state and disables chunk camera gating so every step hashes a rendered frame. |
-| `repeats: N` | The Worker runs every episode N times in a row from the same saved state, passing the same `episode_id` to the Policy on each attempt so per-episode Policy seeding stays identical. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt; because `env.reset()` advances LIBERO's global NumPy RNG on each repeat, subsequent episodes see a different RNG history than an official run, so `repeats` above 1 is strictly diagnostic and not an official score. |
+| `--trace` / `trace: true` | After every policy step the Worker records the action, the end-effector pose, the truth value of every BDDL goal predicate, the objects the gripper touches and grasps, the positions of the movable objects and goal destinations, and digests of the full Policy observation and action (preserving float32/float64 dtype). The tracer only reads simulator state and disables chunk camera gating so every step hashes a rendered frame. |
+| `--repeats N` / `repeats: N` | The Worker runs every episode N times in a row from the same saved state, passing the same `episode_id` to the Policy on each attempt so per-episode Policy seeding stays identical. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt; because `env.reset()` advances LIBERO's global NumPy RNG on each repeat, subsequent episodes see a different RNG history than an official run, so `repeats` above 1 is strictly diagnostic and not an official score. |
 
 `python -m roboscope_kit.runtime.benchmarks.libero.attribution <output-dir>/trace --output attribution.json`
 prints the failure causes, the stability verdicts and the divergence origins as Markdown tables and writes the

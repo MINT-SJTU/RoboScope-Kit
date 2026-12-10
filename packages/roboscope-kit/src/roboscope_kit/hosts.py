@@ -87,8 +87,13 @@ FORWARDED_VALUES: tuple[tuple[str, str], ...] = (
     ("--run-cache", "run_cache"),
     ("--videos", "videos"),
     ("--max-videos", "max_videos"),
+    ("--repeats", "repeats"),
 )
-FORWARDED_FLAGS: tuple[tuple[str, str], ...] = (("--cuda-mps", "cuda_mps"), ("--profile", "profile"))
+FORWARDED_FLAGS: tuple[tuple[str, str], ...] = (
+    ("--cuda-mps", "cuda_mps"),
+    ("--profile", "profile"),
+    ("--trace", "trace"),
+)
 # eval options this command sets per host or keeps for itself.
 CONTROLLER_OPTIONS = frozenset({
     "benchmark", "suites", "output_dir", "json", "hosts", "detach", "dry_run",

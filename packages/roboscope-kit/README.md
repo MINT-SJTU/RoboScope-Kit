@@ -186,6 +186,10 @@ For LIBERO, LIBERO+ and LIBERO-Pro, `--videos all|failures|successes` saves the 
 in `<output-dir>/videos/` and `--max-videos N` caps how many; videos are off by default, also in a quick test,
 and other benchmarks refuse `--videos`. See the
 [LIBERO protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#episode-videos).
+For LIBERO, the experimental `--trace` and `--repeats N` flags record per-step privileged simulator state in
+`<output-dir>/trace/` and rerun each episode `N` times for failure attribution; other benchmarks refuse them
+before loading the Policy, and autotune probes always keep them off. See
+[7.1 Failure attribution](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#71-failure-attribution).
 `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
 under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`; `./roboscope-runs` gets

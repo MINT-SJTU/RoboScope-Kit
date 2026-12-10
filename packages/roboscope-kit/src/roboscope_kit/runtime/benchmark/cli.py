@@ -41,7 +41,7 @@ from .autotune import (
     run_autotune,
 )
 from .cuda_mps import CudaMpsSession
-from .factories import BenchmarkFactory, BenchmarkRunRequest
+from .factories import BenchmarkFactory, BenchmarkRunRequest, check_trace_request
 from .manifest import (
     BenchmarkManifest,
     load_benchmark_manifest,
@@ -112,6 +112,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         metavar="N",
         help="keep at most N videos across the run's Workers; needs --videos",
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="[experimental] record per-step privileged simulator state in <output-dir>/trace/ for failure "
+        "attribution; LIBERO only",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        metavar="N",
+        help="[experimental] run each episode N times from the same initial state to measure stability "
+        "(diagnostic, not an official score); LIBERO only",
     )
     parser.add_argument(
         "--self-test",
@@ -406,7 +419,7 @@ def _run_identity(
 
     tasks = parse_tasks(args.tasks)
     build = shard_build(manifest)
-    return {
+    record: dict[str, Any] = {
         "benchmark": benchmark.value,
         "suite": args.suite,
         "tasks": list(tasks) if tasks is not None else None,
@@ -428,6 +441,11 @@ def _run_identity(
         "kit_version": build["kit_version"],
         "benchmark_manifest_sha256": build["manifest_sha256"],
     }
+    if getattr(args, "trace", False):
+        record["trace"] = True
+    if getattr(args, "repeats", None) is not None:
+        record["repeats"] = args.repeats
+    return record
 
 
 def _check_evaluation(
@@ -445,6 +463,7 @@ def _check_evaluation(
     if args.episodes is not None and args.episodes < 1:
         raise ValueError("--episodes must be positive")
     check_video_request(benchmark, getattr(args, "videos", None), getattr(args, "max_videos", None))
+    check_trace_request(benchmark, bool(getattr(args, "trace", False)), getattr(args, "repeats", None))
     if args.quick_test and args.shard_index is not None:
         raise ValueError("--quick-test cannot be combined with sharding")
     if benchmark is BenchmarkName.RLBENCH and args.shard_index is not None:
@@ -506,6 +525,8 @@ def _run_request(
         tasks=parse_tasks(args.tasks),
         videos=getattr(args, "videos", None),
         max_videos=getattr(args, "max_videos", None),
+        trace=bool(getattr(args, "trace", False)),
+        repeats=getattr(args, "repeats", None),
     )
 
 
