@@ -748,6 +748,9 @@ With `--output-dir` omitted, results go under `./roboscope-runs/<benchmark>-...`
 gets a `*` `.gitignore` if none exists). Ctrl-C stops every running shard; closing the terminal leaves them
 running. `--detach` starts the shards and returns.
 
+See the [multi-host evaluation guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/docs/multi-host.md)
+for the end-to-end workflow, exact test commands, and 2-host LIBERO-Long and RoboTwin results.
+
 ## Python support
 
 Supported versions follow the [CPython release lifecycle](https://devguide.python.org/versions/): every
