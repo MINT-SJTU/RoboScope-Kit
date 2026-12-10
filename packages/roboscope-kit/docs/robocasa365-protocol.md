@@ -193,9 +193,10 @@ requires every expected record, without gaps or duplicates.
 
 Optional video uses the already generated right-agent image at 10 fps, encoding
 physical steps 1, 3, 5 and so on, matching the native recorder's reset counter
-and the checkpoint's render camera. Kit's `save_videos` records every rollout;
-native comparisons must disable video on both sides or match the recorded
-rollout selection. Files have unique worker/task/rollout paths. Keep output
+and the checkpoint's render camera. `--videos all|failures|successes` keeps the
+chosen rollouts as `<output-dir>/videos/<record_id>--<success|failure>.mp4`
+(a manifest's `save_videos: true` means `--videos all`); native comparisons must
+disable video on both sides or match the recorded rollout selection. Keep output
 settings identical between compared runs. A run also saves each task's first
 real Policy input batch and returned actions under `evidence/worker-*/` for
 native preprocessing/action parity checks. These artifacts stay outside Git.

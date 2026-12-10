@@ -13,6 +13,7 @@ from typing import Any
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.video import VIDEOS_DIR, validate_video_options
 
 ROBOCASA_TABLETOP_SUITE = "tabletop"
 ROBOCASA_TABLETOP_TASKS = (
@@ -106,7 +107,9 @@ class RoboCasaRuntimeConfig:
     episodes_per_task: int
     action_steps: int = 12
     max_episode_steps: int = 720
-    save_videos: bool = False
+    # --videos mode and --max-videos (runtime.benchmark.video).
+    video_mode: str = "none"
+    max_videos: int | None = None
     cpu_threads: int = 1
     render_backend: str = "egl"
 
@@ -119,6 +122,7 @@ class RoboCasaRuntimeConfig:
             raise ValueError("RoboCasa action steps, episode steps, and CPU threads must be positive")
         if self.render_backend != "egl":
             raise ValueError("RoboCasa SDK evaluation currently requires EGL rendering")
+        validate_video_options(self.video_mode, self.max_videos)
         names = [name for name, _ in self.tasks]
         if len(names) != len(set(names)):
             raise ValueError("RoboCasa task names must be unique")
@@ -166,7 +170,15 @@ class RoboCasaBenchmarkAdapter:
             str(self.config.action_steps),
             "--max-episode-steps",
             str(self.config.max_episode_steps),
-            *(("--disable-video",) if not self.config.save_videos else ()),
+            *(
+                ("--disable-video",)
+                if self.config.video_mode == "none"
+                else (
+                    "--video-mode", self.config.video_mode,
+                    "--video-dir", str(context.output_dir / VIDEOS_DIR),
+                )
+            ),
+            *(("--max-videos", str(self.config.max_videos)) if self.config.max_videos is not None else ()),
         )
         return ProcessSpec(
             command=command,
@@ -216,7 +228,7 @@ class RoboCasaBenchmarkAdapter:
             "episodes_per_task": self.config.episodes_per_task,
             "action_steps": self.config.action_steps,
             "max_episode_steps": self.config.max_episode_steps,
-            "video_logging": self.config.save_videos,
+            "video_logging": self.config.video_mode != "none",
         }
 
 

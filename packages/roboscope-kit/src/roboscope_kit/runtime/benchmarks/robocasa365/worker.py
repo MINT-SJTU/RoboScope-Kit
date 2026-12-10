@@ -25,6 +25,7 @@ import numpy as np
 
 from roboscope_kit import EpisodeContext, Observation, PolicyClient, profiling
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkQueue, WorkResult
+from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, AsyncVideoWriter, FrameRecorder
 
 from ..mujoco_egl import select_mujoco_egl_device
 from .protocol import (
@@ -53,14 +54,30 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--queue-dir", type=Path, required=True)
     parser.add_argument("--worker-state-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--save-videos", action="store_true")
+    parser.add_argument(
+        "--video-mode", choices=VIDEO_MODES, default="none",
+        help="episodes that keep a video in --video-dir",
+    )
+    parser.add_argument("--video-dir", type=Path, help="flat directory the episode videos go to")
+    parser.add_argument("--max-videos", type=int, help="most videos the run keeps across its Workers")
     parser.add_argument("--slot-threads", action="store_true")
     parser.add_argument("--poll-interval", type=float, default=0.05)
     parser.add_argument(
         "--image-size", type=_image_size, default=IMAGE_SIZE,
         help="render size of all three cameras as HEIGHTxWIDTH",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.video_mode != "none" and args.video_dir is None:
+        parser.error("--video-mode needs --video-dir")
+    return args
+
+
+def create_video_writer(args: argparse.Namespace) -> AsyncVideoWriter | None:
+    if getattr(args, "video_mode", "none") == "none":
+        return None
+    return AsyncVideoWriter(
+        args.video_dir, mode=args.video_mode, worker_id=args.worker_id, max_videos=args.max_videos,
+    )
 
 
 def _image_size(value: str) -> tuple[int, int]:
@@ -187,7 +204,7 @@ def termination(group_success: bool, steps: int, horizon: int) -> str:
 
 def run_group(
     args: argparse.Namespace, task: Task, slots: LocalSlots | ThreadedSlots, count: int,
-    stream_episode: int, client: PolicyClient,
+    stream_episode: int, client: PolicyClient, videos: AsyncVideoWriter | None = None,
 ) -> tuple[list[EvaluationRecord], dict[str, float]]:
     indices = [stream_episode * count + slot for slot in range(count)]
     identifiers = [episode_id(task.name, index) for index in indices]
@@ -201,21 +218,11 @@ def run_group(
     stepping_s = 0.0
     video_s = 0.0
     group_success = False
+    # Each slot keeps references to the frames its simulator rendered; only a video the mode keeps is encoded.
+    writers = [
+        FrameRecorder() if videos is not None and videos.records else None for _ in identifiers
+    ]
     with ExitStack() as stack:
-        writers = []
-        for identifier in identifiers:
-            if args.save_videos:
-                import imageio.v2 as imageio
-
-                path = args.output_dir / "videos" / f"worker-{args.worker_id:03d}" / f"{identifier}.mp4"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                writer = imageio.get_writer(
-                    path, fps=10, codec="libx264", quality=None, ffmpeg_params=["-crf", "22"]
-                )
-                stack.callback(writer.close)
-                writers.append(writer)
-            else:
-                writers.append(None)
         reset_ids: list[str] = []
         stack.enter_context(client.episode_group())
         try:
@@ -253,6 +260,13 @@ def run_group(
             for identifier in reset_ids:
                 client.end_episode(identifier)
     elapsed_s = time.perf_counter() - started
+    kept: list[dict[str, str]] = []
+    for identifier, state, writer in zip(identifiers, states, writers, strict=True):
+        video = None
+        if videos is not None and writer is not None:
+            video = videos.submit(identifier, "", state.success, writer.frames)
+        kept.append({"video": video} if video is not None else {})
+    del writers  # A dropped episode's frames go here, unencoded.
     records = [
         EvaluationRecord(
             identifiers[slot], state.success, state.steps, elapsed_s,
@@ -265,6 +279,7 @@ def run_group(
                 "termination": termination(group_success, state.steps, task.horizon),
                 "group_elapsed_s": elapsed_s, "group_reset_s": reset_s,
                 **state.initial,
+                **kept[slot],
             },
         )
         for slot, state in enumerate(states)
@@ -326,7 +341,7 @@ def replay_group(
     )
 
 
-def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
+def run_task(args: argparse.Namespace, item: WorkItem, videos: AsyncVideoWriter | None = None) -> WorkResult:
     task = TASKS_BY_NAME[str(item.payload["task"])]
     episodes = int(item.payload["episodes"])
     count = int(item.payload["native_envs"])
@@ -341,7 +356,7 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     }
     started = time.perf_counter()
     failed = True
-    threaded = args.slot_threads and not args.save_videos and not profiling.ENABLED
+    threaded = args.slot_threads and args.video_mode == "none" and not profiling.ENABLED
     if args.slot_threads and not threaded:
         print("RoboCasa365: video or --profile runs the five slots serially", file=sys.stderr, flush=True)
     slot_execution = "threads" if threaded else "serial"
@@ -365,7 +380,7 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             timings["resume_replay_s"] = time.perf_counter() - replay_started
         with PolicyClient(args.policy_socket, timeout_s=300) as client:
             for group in range(resumed_episodes // count, episodes // count):
-                group_records, group_timing = run_group(args, task, slots, count, group, client)
+                group_records, group_timing = run_group(args, task, slots, count, group, client, videos)
                 records.extend(group_records)
                 for key, value in group_timing.items():
                     timings[key] += value
@@ -397,10 +412,15 @@ def main() -> None:
     args = parse_args()
     select_mujoco_egl_device()
     validate_upstream()
-    WorkerLoop(
-        worker_id=args.worker_id, queue_dir=args.queue_dir,
-        state_dir=args.worker_state_dir, poll_interval_s=args.poll_interval,
-    ).run(lambda item: run_task(args, item))
+    videos = create_video_writer(args)
+    try:
+        WorkerLoop(
+            worker_id=args.worker_id, queue_dir=args.queue_dir,
+            state_dir=args.worker_state_dir, poll_interval_s=args.poll_interval,
+        ).run(lambda item: run_task(args, item, videos))
+    finally:
+        if videos is not None:
+            videos.close()  # Waits for queued videos and raises an encoding error.
 
 
 if __name__ == "__main__":

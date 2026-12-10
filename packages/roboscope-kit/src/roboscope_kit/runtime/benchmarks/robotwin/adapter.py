@@ -13,6 +13,7 @@ from typing import Any
 
 from roboscope_kit.benchmark_specs import ROBOTWIN_CANONICAL_IMAGE_SIZE
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
+from roboscope_kit.runtime.benchmark.video import validate_video_options
 
 from .render_service import RoboTwinRenderServices
 
@@ -56,7 +57,9 @@ class RoboTwinRuntimeConfig:
     seed_generation_digest: str | None = None
     instruction_seed_limit: int | None = None
     seed: int = 0
-    save_videos: bool = False
+    # --videos mode and --max-videos (runtime.benchmark.video).
+    video_mode: str = "none"
+    max_videos: int | None = None
     cpu_threads: int = 1
     # "native": every evaluator renders on its GPU. "central": evaluators simulate on the CPU and a few
     # render services per GPU render for them (render_service_path, render_services_per_gpu).
@@ -79,6 +82,7 @@ class RoboTwinRuntimeConfig:
             )
         if self.suite not in {"demo_clean", "demo_randomized"}:
             raise ValueError(f"unsupported RoboTwin suite: {self.suite}")
+        validate_video_options(self.video_mode, self.max_videos)
         if self.instruction_seed_limit is not None and self.instruction_seed_limit < 1:
             raise ValueError("RoboTwin instruction_seed_limit must be positive")
         if (self.protocol_id is None) != (self.seed_generation_digest is None):
@@ -91,7 +95,7 @@ class RoboTwinRuntimeConfig:
                     "RoboTwin central rendering needs runtime.render_service_path and a positive "
                     "render_services_per_gpu"
                 )
-            if self.suite != "demo_clean" or self.seed_cache_dir is None or self.save_videos:
+            if self.suite != "demo_clean" or self.seed_cache_dir is None or self.video_mode != "none":
                 # demo_randomized changes light colors during episodes, which the services do not replay;
                 # without a seed cache the expert path needs cuRobo on the GPU; videos read every camera.
                 raise ValueError(
@@ -193,7 +197,16 @@ class RoboTwinBenchmarkAdapter:
                 "--queue-dir", str(context.queue_dir),
                 "--worker-state-dir", str(context.state_dir),
                 "--output-dir", str(context.output_dir),
-                *(("--disable-video",) if not self.config.save_videos else ()),
+                *(
+                    ("--disable-video",)
+                    if self.config.video_mode == "none"
+                    else ("--video-mode", self.config.video_mode)
+                ),
+                *(
+                    ("--max-videos", str(self.config.max_videos))
+                    if self.config.max_videos is not None
+                    else ()
+                ),
                 *(
                     ("--seed-cache-dir", str(self.config.seed_cache_dir))
                     if self.config.seed_cache_dir is not None
@@ -260,7 +273,7 @@ class RoboTwinBenchmarkAdapter:
             "episodes_per_task": self.config.episodes_per_task,
             "episode_shard_size": self.config.episode_shard_size,
             "seed": self.config.seed,
-            "video_logging": self.config.save_videos,
+            "video_logging": self.config.video_mode != "none",
             "render_mode": self.config.render_mode,
         }
         if self.config.render_mode == "central":

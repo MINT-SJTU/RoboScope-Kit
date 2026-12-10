@@ -13,6 +13,7 @@ from typing import Any
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+from roboscope_kit.runtime.benchmark.video import VIDEOS_DIR, validate_video_options
 
 from .protocol import (
     ACTION_REPRESENTATION,
@@ -43,7 +44,9 @@ class RoboCasa365RuntimeConfig:
     episodes_per_task: int
     native_envs: int = NATIVE_ENVS
     cpu_threads: int = 1
-    save_videos: bool = False
+    # --videos mode and --max-videos (runtime.benchmark.video).
+    video_mode: str = "none"
+    max_videos: int | None = None
     slot_threads: bool = True
 
     def __post_init__(self) -> None:
@@ -63,6 +66,7 @@ class RoboCasa365RuntimeConfig:
             raise ValueError("RoboCasa365 cpu_threads must be positive")
         if not isinstance(self.slot_threads, bool):
             raise ValueError("RoboCasa365 slot_threads must be a boolean")
+        validate_video_options(self.video_mode, self.max_videos)
 
     @property
     def full_suite(self) -> bool:
@@ -106,7 +110,17 @@ class RoboCasa365BenchmarkAdapter:
                 "--queue-dir", str(context.queue_dir),
                 "--worker-state-dir", str(context.state_dir),
                 "--output-dir", str(context.output_dir),
-                *(("--save-videos",) if self.config.save_videos else ()),
+                *(
+                    (
+                        "--video-mode", self.config.video_mode,
+                        "--video-dir", str(context.output_dir / VIDEOS_DIR),
+                    )
+                    if self.config.video_mode != "none" else ()
+                ),
+                *(
+                    ("--max-videos", str(self.config.max_videos))
+                    if self.config.max_videos is not None else ()
+                ),
                 *(("--slot-threads",) if self.config.slot_threads else ()),
                 *(("--image-size", f"{image_size[0]}x{image_size[1]}") if image_size else ()),
             ),
@@ -196,7 +210,7 @@ class RoboCasa365BenchmarkAdapter:
             "episodes_per_task": self.config.episodes_per_task,
             "action_steps": ACTION_STEPS, "observation_steps": OBSERVATION_STEPS,
             "action_representation": ACTION_REPRESENTATION, "control_freq_hz": CONTROL_FREQ_HZ,
-            "video_logging": self.config.save_videos,
+            "video_logging": self.config.video_mode != "none",
             "scenario_plan": scenario_plan(
                 self.config.tasks, self.config.episodes_per_task, self.config.native_envs
             ),
