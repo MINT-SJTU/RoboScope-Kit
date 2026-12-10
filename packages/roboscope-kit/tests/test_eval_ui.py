@@ -90,13 +90,14 @@ def test_multi_host_eval_dashboard_alignment() -> None:
     ]
     mh = eval_ui.MultiHostEvalDashboard("libero", "libero_10", shards, rich=True, width=86)
     mh.started_at = time.monotonic() - 95.0
-    mh.update_shard(0, 17, 25, "17/25 items")
-    mh.update_shard(1, 25, 25, "succeeded")
-    mh.update_shard(2, 5, 25, "unreachable")
+    mh.update_shard(0, 170, 250, "170/250 ep (90.0%)", successes=153, failures=17, total_steps=46000)
+    mh.update_shard(1, 250, 250, "succeeded", successes=225, failures=25, total_steps=68000)
+    mh.update_shard(2, 50, 250, "unreachable", successes=44, failures=6, total_steps=13500)
     lines = mh.render_lines()
     plain = "\n".join(eval_ui._strip_ansi(line) for line in lines)
     assert "libero / libero_10 (3 hosts)" in plain
-    assert "47/75 items" in plain
+    assert "470/750 ep" in plain
+    assert "Success 422/470 (89.8%)" in plain
     assert "shard 0" in plain
     assert "shard 1" in plain
     for line in lines:

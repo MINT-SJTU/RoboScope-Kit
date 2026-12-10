@@ -127,7 +127,18 @@ def alive(base):
 
 report = {}
 for name in names:
-    state = {"exit": None, "alive": False, "done": None, "total": None}
+    state = {
+        "exit": None,
+        "alive": False,
+        "done": None,
+        "total": None,
+        "episodes": None,
+        "total_episodes": None,
+        "successes": None,
+        "failures": None,
+        "total_steps": None,
+        "success_rate": None,
+    }
     base = os.path.join(root, name)
     state["exit"] = read_int(base + ".exit")
     if state["exit"] is None:
@@ -138,7 +149,10 @@ for name in names:
             state["exit"] = read_int(base + ".exit")
     try:
         with open(os.path.join(base, "manifest.json")) as handle:
-            state["total"] = len(json.load(handle)["items"])
+            manifest = json.load(handle)
+            state["total"] = len(manifest["items"])
+            if isinstance(manifest.get("total_records"), int):
+                state["total_episodes"] = manifest["total_records"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
     try:
@@ -147,6 +161,15 @@ for name in names:
             if entry.startswith("item-") and entry.endswith(".json")
         )
     except OSError:
+        pass
+    try:
+        with open(os.path.join(base, "progress.json")) as handle:
+            progress = json.load(handle)
+        if isinstance(progress, dict):
+            for key in ("episodes", "total_episodes", "successes", "failures", "total_steps", "success_rate"):
+                if progress.get(key) is not None:
+                    state[key] = progress[key]
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     report[name] = state
 print(json.dumps(report))
@@ -895,6 +918,11 @@ def apply_status(shard: dict[str, Any], status: dict[str, Any] | None) -> str:
         return shard.get("error") or "unreachable"
     if status is None:
         return "unreachable"
+    if status.get("total_episodes") is not None:
+        episodes = status.get("episodes") or 0
+        rate = status.get("success_rate")
+        rate_note = f" ({rate:.1%})" if isinstance(rate, (int, float)) and episodes > 0 else ""
+        return f"{episodes}/{status['total_episodes']} ep{rate_note}"
     if status["total"] is None:
         return "starting"
     return f"{status['done'] or 0}/{status['total']} items"
@@ -1198,9 +1226,26 @@ def wait_for_shards(
                     label = apply_status(shard, status)
                     parts.append(f"shard {index} {shard['host']}: {label}")
                 if dashboard is not None:
-                    done_val = int(status["done"] or 0) if (status and status.get("done") is not None) else 0
-                    total_val = int(status["total"]) if (status and status.get("total") is not None) else None
-                    dashboard.update_shard(index, done_val, total_val, label)
+                    st = status or {}
+                    ep_total = st.get("total_episodes")
+                    if ep_total is not None:
+                        done_val = int(st.get("episodes") or 0)
+                        total_val: int | None = int(ep_total)
+                        unit = "ep"
+                    else:
+                        done_val = int(st.get("done") or 0)
+                        total_val = int(st["total"]) if st.get("total") is not None else None
+                        unit = "items"
+                    dashboard.update_shard(
+                        index,
+                        done_val,
+                        total_val,
+                        label,
+                        unit=unit,
+                        successes=int(st["successes"]) if st.get("successes") is not None else None,
+                        failures=int(st["failures"]) if st.get("failures") is not None else None,
+                        total_steps=int(st["total_steps"]) if st.get("total_steps") is not None else None,
+                    )
             write_state(output_dir, save_state)
             if dashboard is not None:
                 dashboard.draw()

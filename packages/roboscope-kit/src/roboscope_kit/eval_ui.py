@@ -644,6 +644,17 @@ class EvalProgressWatcher:
             self._stop.wait(0.12)
 
 
+@dataclass
+class _ShardProgress:
+    done: int = 0
+    total: int | None = None
+    label: str = ""
+    unit: str = "ep"
+    successes: int | None = None
+    failures: int | None = None
+    total_steps: int | None = None
+
+
 class MultiHostEvalDashboard:
     """Live updating TTY panel for ``roboscope eval ... --hosts a,b``."""
 
@@ -667,7 +678,7 @@ class MultiHostEvalDashboard:
         self._frame = 0
         self._last_lines = 0
         self._cursor_hidden = False
-        self._shard_progress: dict[int, tuple[int, int | None, str]] = {}
+        self._shard_progress: dict[int, _ShardProgress] = {}
 
     def _box_width(self) -> int:
         if self._fixed_width is not None:
@@ -675,8 +686,27 @@ class MultiHostEvalDashboard:
         cols = shutil.get_terminal_size((88, 24)).columns
         return max(_MIN_BOX_WIDTH, min(_MAX_BOX_WIDTH, cols - 2))
 
-    def update_shard(self, index: int, done: int, total: int | None, label: str) -> None:
-        self._shard_progress[index] = (done, total, label)
+    def update_shard(
+        self,
+        index: int,
+        done: int,
+        total: int | None,
+        label: str,
+        *,
+        unit: str = "ep",
+        successes: int | None = None,
+        failures: int | None = None,
+        total_steps: int | None = None,
+    ) -> None:
+        self._shard_progress[index] = _ShardProgress(
+            done=done,
+            total=total,
+            label=label,
+            unit=unit,
+            successes=successes,
+            failures=failures,
+            total_steps=total_steps,
+        )
 
     def render_lines(self) -> list[str]:
         self._frame += 1
@@ -709,44 +739,67 @@ class MultiHostEvalDashboard:
         def row(content: str) -> str:
             return f"{_BORDER}│{_RESET} {_pad_visible(content, inner)} {_BORDER}│{_RESET}"
 
-        # Aggregate bar when every shard has reported its total items
-        totals = [self._shard_progress.get(s["index"], (0, None, "")) for s in self.shards]
-        known_totals = [t for _, t, _ in totals if t is not None and t > 0]
+        # Aggregate bar (episodes when every shard reports total_episodes, else items)
+        entries = [self._shard_progress.get(s["index"], _ShardProgress()) for s in self.shards]
+        known_totals = [e.total for e in entries if e.total is not None and e.total > 0]
         if known_totals and len(known_totals) == len(self.shards):
-            agg_done = sum(d for d, _, _ in totals)
+            agg_unit = "ep" if all(e.unit == "ep" for e in entries) else "items"
+            agg_done = sum(
+                (e.total or 0) if s["state"] == "succeeded" and e.done < (e.total or 0) else e.done
+                for s, e in zip(self.shards, entries, strict=True)
+            )
             agg_total = sum(known_totals)
             frac = agg_done / agg_total if agg_total > 0 else 0.0
             eta_txt = ""
             if agg_done > 0 and agg_done < agg_total and elapsed_s > 1.0:
                 rem_s = (agg_total - agg_done) / (agg_done / elapsed_s)
                 eta_txt = f"  {_GRAY}ETA {format_short_duration(rem_s)}{_RESET}"
-            right = f"{_BOLD}{frac * 100:5.1f}%{_RESET}  {agg_done}/{agg_total} items{eta_txt}"
+            right = f"{_BOLD}{frac * 100:5.1f}%{_RESET}  {agg_done}/{agg_total} {agg_unit}{eta_txt}"
             bar_w = max(12, inner - _display_width(right) - 2)
             lines.append(row(f"{_render_bar(frac, bar_w, frame)}  {right}"))
+
+            # Aggregate success rate & steps across shards when episode stats are available
+            agg_succ = sum(e.successes for e in entries if e.successes is not None)
+            agg_fail = sum(e.failures for e in entries if e.failures is not None)
+            agg_steps = sum(e.total_steps for e in entries if e.total_steps is not None)
+            scored = agg_succ + agg_fail
+            stat_parts: list[str] = []
+            if scored > 0:
+                rate = agg_succ / scored
+                rate_color = _GREEN if rate >= 0.5 else _YELLOW
+                stat_parts.append(
+                    f"{_GRAY}Success{_RESET} {rate_color}{_BOLD}{agg_succ}/{scored} ({rate:.1%}){_RESET}"
+                )
+            if agg_steps > 0:
+                stat_parts.append(f"{_GRAY}Steps{_RESET} {agg_steps:,}")
+                if elapsed_s > 1.0:
+                    stat_parts.append(f"{_CYAN}{agg_steps / elapsed_s:.1f} steps/s{_RESET}")
+            if stat_parts:
+                lines.append(row(f"  {_GRAY}·{_RESET}  ".join(stat_parts)))
             lines.append(f"{_BORDER}├{'─' * (box_w - 2)}┤{_RESET}")
 
         host_w = max(8, min(16, max((len(str(s["host"])) for s in self.shards), default=8)))
         for shard in self.shards:
             idx = shard["index"]
             state = shard["state"]
-            done, total, label = self._shard_progress.get(idx, (0, None, state))
+            entry = self._shard_progress.get(idx, _ShardProgress(label=state))
             if state == "succeeded":
                 icon = f"{_GREEN}✓{_RESET}"
                 status_txt = f"{_GREEN}succeeded{_RESET}"
             elif state == "running":
                 icon = f"{_CYAN}{SPINNER_FRAMES[frame % len(SPINNER_FRAMES)]}{_RESET}"
-                status_txt = f"{_CYAN}{label}{_RESET}"
+                status_txt = f"{_CYAN}{entry.label}{_RESET}"
             elif state == "unreachable":
                 icon = f"{_YELLOW}!{_RESET}"
-                status_txt = f"{_YELLOW}{label}{_RESET}"
+                status_txt = f"{_YELLOW}{entry.label}{_RESET}"
             else:
                 icon = f"{_RED}✗{_RESET}"
-                status_txt = f"{_RED}{label}{_RESET}"
+                status_txt = f"{_RED}{entry.label}{_RESET}"
 
             host_txt = _pad_visible(_truncate_plain(str(shard["host"]), host_w), host_w)
             prefix = f"{icon} shard {idx}  {_BOLD}{host_txt}{_RESET}"
-            if total is not None and total > 0:
-                frac = 1.0 if state == "succeeded" else (done / total)
+            if entry.total is not None and entry.total > 0:
+                frac = 1.0 if state == "succeeded" else (entry.done / entry.total)
                 mini_w = max(10, min(22, inner - _display_width(prefix) - _display_width(status_txt) - 6))
                 mini_bar = _render_bar(frac, mini_w, frame)
                 lines.append(row(f"{prefix}  {mini_bar}  {status_txt}"))
