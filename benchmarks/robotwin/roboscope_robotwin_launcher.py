@@ -4,11 +4,10 @@
 from __future__ import annotations
 
 import argparse
-import base64
+import importlib.util
 import json
 import os
 import socket
-import struct
 import sys
 import time
 import types
@@ -18,16 +17,6 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-try:
-    import msgpack
-except ImportError:
-    msgpack = None
-
-PROTOCOL_VERSION = 1
-HEADER = struct.Struct(">I")
-MSGPACK_MAGIC = b"RSKM"
-MAX_MESSAGE_BYTES = 64 * 1024 * 1024
-TYPE_KEY = "__roboscope_type__"
 ACTIVE_MODELS = set()
 # RoboTwin official qpos ordering applied by the reference model2robotwin_interface.
 ACTION_REMAP = [0, 1, 2, 3, 4, 5, 12, 6, 7, 8, 9, 10, 11, 13]
@@ -77,76 +66,59 @@ def decode_ee_action(action):
     return decoded
 
 
+_PROTOCOL = None
+
+
+def _load_protocol():
+    """Load Kit's standalone ``protocol.py`` directly without importing ``roboscope_kit``.
+
+    RoboTwin runs in CPython 3.8 while ``roboscope_kit`` targets Python 3.11+, so importing the
+    package would fail on ``roboscope_kit/__init__.py``. ``protocol.py`` itself has no intra-package
+    imports and stays Python 3.8 compatible; ``robotwin/worker.py`` passes its path via
+    ``ROBOSCOPE_PROTOCOL_MODULE`` (matching ``ROBOSCOPE_PROFILING_MODULE``).
+
+    Loaded lazily so callers that only import scene/action helpers from this file (such as
+    RoboInF's ``robotwin_runtime.py`` copy) do not need ``ROBOSCOPE_PROTOCOL_MODULE``.
+    """
+
+    global _PROTOCOL
+    if _PROTOCOL is not None:
+        return _PROTOCOL
+    path = os.environ.get("ROBOSCOPE_PROTOCOL_MODULE")
+    if not path:
+        parents = Path(__file__).resolve().parents
+        if len(parents) > 2:
+            candidate = (
+                parents[2]
+                / "packages"
+                / "roboscope-kit"
+                / "src"
+                / "roboscope_kit"
+                / "protocol.py"
+            )
+            if candidate.is_file():
+                path = str(candidate)
+    if not path:
+        raise RuntimeError(
+            "ROBOSCOPE_PROTOCOL_MODULE is required to load roboscope_kit.protocol; "
+            "run through a current roboscope-kit worker or rebuild the runtime with "
+            "`roboscope build robotwin <install-dir>`"
+        )
+    spec = importlib.util.spec_from_file_location("_roboscope_protocol", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load protocol module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _PROTOCOL = module
+    return module
+
+
 def encode(value):
-    if isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            raise TypeError("object arrays cannot cross the Policy socket")
-        contiguous = np.asarray(value, order="C")
-        return {
-            TYPE_KEY: "ndarray",
-            "dtype": contiguous.dtype.str,
-            "shape": list(contiguous.shape),
-            "data": base64.b64encode(contiguous.tobytes()).decode("ascii"),
-        }
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, bytes):
-        return {TYPE_KEY: "bytes", "data": base64.b64encode(value).decode("ascii")}
-    if isinstance(value, dict):
-        return {key: encode(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [encode(item) for item in value]
-    return value
+    return _load_protocol()._encode(value)
 
 
 def decode(value):
-    if isinstance(value, list):
-        return [decode(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    if value.get(TYPE_KEY) == "ndarray":
-        return _decode_array(value, base64.b64decode(value["data"], validate=True))
-    if value.get(TYPE_KEY) == "bytes":
-        return base64.b64decode(value["data"], validate=True)
-    return {key: decode(item) for key, item in value.items()}
-
-
-def _decode_array(value, data):
-    if not isinstance(data, bytes):
-        raise TypeError("ndarray data must be bytes")
-    dtype = np.dtype(value["dtype"])
-    shape = tuple(int(dim) for dim in value["shape"])
-    if dtype.hasobject or any(dim < 0 for dim in shape):
-        raise ValueError("invalid ndarray dtype or shape")
-    expected_size = dtype.itemsize
-    for dim in shape:
-        expected_size *= dim
-    if expected_size != len(data):
-        raise ValueError("ndarray byte length does not match dtype and shape")
-    return np.frombuffer(data, dtype=dtype).reshape(shape).copy()
-
-
-def _msgpack_default(value):
-    # Keep this codec standalone: RoboTwin's interpreter does not import the Kit.
-    if isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            raise TypeError("object arrays cannot cross the Policy socket")
-        contiguous = np.asarray(value, order="C")
-        return {
-            TYPE_KEY: "ndarray",
-            "dtype": contiguous.dtype.str,
-            "shape": list(contiguous.shape),
-            "data": memoryview(contiguous.reshape(-1).view(np.uint8)),
-        }
-    if isinstance(value, np.generic):
-        return value.item()
-    raise TypeError(f"cannot encode {type(value).__name__} in a Policy message")
-
-
-def _msgpack_object(value):
-    if value.get(TYPE_KEY) == "ndarray":
-        return _decode_array(value, value["data"])
-    return value
+    return _load_protocol()._decode(value)
 
 
 def _load_profiling():
@@ -160,7 +132,6 @@ def _load_profiling():
     path = os.environ.get("ROBOSCOPE_PROFILING_MODULE")
     if not path or not os.environ.get("ROBOSCOPE_PROFILE"):
         return None
-    import importlib.util
 
     spec = importlib.util.spec_from_file_location("_roboscope_profiling", path)
     module = importlib.util.module_from_spec(spec)
@@ -173,10 +144,12 @@ PROFILING = _load_profiling()
 
 class PolicySocketClient:
     def __init__(self, socket_path):
-        preferred = os.environ.get("ROBOSCOPE_POLICY_ENCODING", "msgpack").lower()
-        if preferred not in {"json", "msgpack"}:
+        protocol = _load_protocol()
+        preferred = (os.environ.get("ROBOSCOPE_POLICY_ENCODING") or "msgpack").lower()
+        if preferred not in protocol.ENCODINGS:
             raise ValueError("ROBOSCOPE_POLICY_ENCODING must be json or msgpack")
-        self._encoding = None if preferred == "msgpack" and msgpack is not None else "json"
+        self._protocol = protocol
+        self._encoding = None if preferred == "msgpack" and protocol.msgpack is not None else "json"
         self.connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.connection.settimeout(900)
         self._connect_with_retry(socket_path)
@@ -211,62 +184,25 @@ class PolicySocketClient:
         return self._exchange(operation, payload, self._encoding)
 
     def _exchange(self, operation, payload, encoding):
+        protocol = self._protocol
         request_id = str(uuid.uuid4())
         message = {
-            "version": PROTOCOL_VERSION,
+            "version": protocol.PROTOCOL_VERSION,
             "request_id": request_id,
             "operation": operation,
             "payload": payload,
         }
-        if encoding == "msgpack":
-            body = msgpack.packb(message, default=_msgpack_default, use_bin_type=True)
-            prefix = MSGPACK_MAGIC
-        else:
-            body = json.dumps(encode(message), separators=(",", ":")).encode("utf-8")
-            prefix = b""
-        if len(body) > MAX_MESSAGE_BYTES:
-            raise ValueError(f"Policy message exceeds maximum of {MAX_MESSAGE_BYTES} bytes")
-        self.connection.sendall(prefix + HEADER.pack(len(body)) + body)
-        header = self._receive(HEADER.size)
-        is_msgpack = header == MSGPACK_MAGIC
-        if is_msgpack:
-            header = self._receive(HEADER.size)
-        size = HEADER.unpack(header)[0]
-        if size > MAX_MESSAGE_BYTES:
-            raise ValueError(f"Policy message exceeds maximum of {MAX_MESSAGE_BYTES} bytes")
-        body = self._receive(size)
-        if is_msgpack:
-            if msgpack is None:
-                raise RuntimeError("MessagePack response requires msgpack")
-            response = msgpack.unpackb(
-                body,
-                object_hook=_msgpack_object,
-                raw=False,
-                strict_map_key=True,
-                max_bin_len=MAX_MESSAGE_BYTES,
-                max_str_len=MAX_MESSAGE_BYTES,
-            )
-        else:
-            response = decode(json.loads(body.decode("utf-8")))
-        if not isinstance(response, dict):
-            raise ValueError("Policy response must be an object")
-        if response.get("version") != PROTOCOL_VERSION:
-            raise RuntimeError("Policy response protocol version mismatch")
+        protocol.send_message(self.connection, message, encoding)
+        received = protocol.receive_frame(self.connection)
+        if received is None:
+            raise RuntimeError("Policy socket closed unexpectedly")
+        response, _ = received
+        protocol.validate_version(response)
         if response.get("request_id") != request_id:
             raise RuntimeError("Policy response request_id mismatch")
         if not response.get("ok"):
             raise RuntimeError(f"Policy request failed: {response.get('error')}")
         return response.get("result")
-
-    def _receive(self, size):
-        chunks = []
-        while size:
-            chunk = self.connection.recv(size)
-            if not chunk:
-                raise RuntimeError("Policy socket closed unexpectedly")
-            chunks.append(chunk)
-            size -= len(chunk)
-        return b"".join(chunks)
 
     def close(self):
         self.connection.close()

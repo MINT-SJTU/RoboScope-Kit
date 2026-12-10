@@ -10,6 +10,10 @@ MessagePack map: byte strings are MessagePack ``bin`` values and an array is the
 below :data:`MAX_MESSAGE_BYTES`, so its first byte is never ``R``; a receiver tells the two apart from the
 first four bytes and answers in the encoding it received. A client uses MessagePack only after the server's
 ``health`` reply lists it, so peers without MessagePack keep working over JSON.
+
+RoboTwin's Python 3.8 launcher loads this single file directly via ``ROBOSCOPE_PROTOCOL_MODULE`` without
+importing ``roboscope_kit``, so keep this module self-contained (zero intra-package imports) and free of
+Python 3.9+ runtime constructs.
 """
 
 from __future__ import annotations
@@ -20,7 +24,10 @@ import socket
 import struct
 from typing import Any, Literal
 
-import msgpack
+try:
+    import msgpack
+except ImportError:
+    msgpack = None  # type: ignore[assignment]
 import numpy as np
 
 PROTOCOL_VERSION = 1
@@ -38,6 +45,8 @@ class ProtocolError(RuntimeError):
 
 def send_message(connection: socket.socket, message: dict[str, Any], encoding: Encoding = "json") -> None:
     if encoding == "msgpack":
+        if msgpack is None:
+            raise ProtocolError("MessagePack framing requires msgpack")
         payload = msgpack.packb(message, default=_msgpack_default, use_bin_type=True)
         prefix = _MSGPACK_MAGIC
     elif encoding == "json":
@@ -74,6 +83,8 @@ def receive_frame(connection: socket.socket) -> tuple[dict[str, Any], Encoding] 
     if payload is None or len(payload) != size:
         raise ProtocolError("connection closed before message body")
     if encoding == "msgpack":
+        if msgpack is None:
+            raise ProtocolError("MessagePack framing requires msgpack")
         try:
             decoded = msgpack.unpackb(
                 payload, object_hook=_msgpack_object, raw=False, strict_map_key=True,
@@ -151,6 +162,8 @@ def _array(data: bytes, value: dict[str, Any]) -> np.ndarray:
 
 def _encode(value: Any) -> Any:
     if isinstance(value, np.ndarray):
+        if value.dtype.hasobject:
+            raise TypeError("object arrays are not supported")
         contiguous = np.asarray(value, order="C")
         return {
             _TYPE_KEY: "ndarray",

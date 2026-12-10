@@ -599,11 +599,12 @@ not change `CUDA_VISIBLE_DEVICES`.
 
 ## RoboTwin Policy transport
 
-RoboTwin's standalone client offers MessagePack in an initial JSON health request and uses it only if
-the Policy server advertises support and the simulator environment has msgpack. NumPy arrays then travel
-as raw binary with their dtype and shape; older servers or environments without msgpack use JSON/base64.
+RoboTwin's Python 3.8 launcher loads Kit's `protocol.py` directly (via `ROBOSCOPE_PROTOCOL_MODULE`, matching
+`ROBOSCOPE_PROFILING_MODULE`), offers MessagePack in an initial JSON health request, and uses it when the
+Policy server advertises support and the simulator environment has `msgpack`. NumPy arrays then travel as
+raw binary with their dtype and shape; older servers or environments without `msgpack` use JSON/base64.
 Set `ROBOSCOPE_POLICY_ENCODING=json` to force JSON. Refresh an existing launcher with
-`roboscope build robotwin <install-dir>`; the pinned runtime already includes msgpack.
+`roboscope build robotwin <install-dir>`; the pinned runtime already includes `msgpack`.
 
 ## RoboTwin central rendering (opt-in)
 
