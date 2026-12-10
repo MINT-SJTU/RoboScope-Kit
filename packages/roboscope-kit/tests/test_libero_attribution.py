@@ -825,3 +825,134 @@ def test_adapter_and_factory_disable_diagnostics_for_probes_and_quick_test(tmp_p
             num_trials=1,
             repeats=True,  # type: ignore[arg-type]
         )
+
+
+def test_experimental_trace_and_repeats_cli_flags(tmp_path: Path) -> None:
+    from roboscope_kit import cli as top_cli
+    from roboscope_kit import hosts
+    from roboscope_kit.runtime.benchmark import cli as runtime_cli
+    from roboscope_kit.runtime.benchmark.factories import check_trace_request
+
+    parser = top_cli.build_parser()
+    help_text = parser.format_help()
+    assert help_text
+    eval_args = parser.parse_args(
+        [
+            "eval", "libero", "libero_goal",
+            "--checkpoint", str(tmp_path / "ckpt"),
+            "--policy", "echo ok",
+            "--trace", "--repeats", "2",
+        ]
+    )
+    assert eval_args.trace is True
+    assert eval_args.repeats == 2
+
+    # Help explicitly marks both options experimental.
+    eval_subparser = next(
+        action.choices["eval"]
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    eval_help = eval_subparser.format_help()
+    assert "--trace" in eval_help and "[experimental]" in eval_help
+    assert "--repeats" in eval_help
+
+    # Runtime parser parses and forwards both flags cleanly; default omits both.
+    argv = top_cli.eval_runtime_argv(
+        eval_args,
+        BenchmarkName.LIBERO,
+        "libero_goal",
+        tmp_path / "manifest.json",
+        tmp_path / "policy.json",
+        tmp_path / "out",
+    )
+    assert "--trace" in argv
+    assert argv[argv.index("--repeats") + 1] == "2"
+
+    default_args = parser.parse_args(
+        ["eval", "libero", "libero_goal", "--checkpoint", str(tmp_path / "ckpt"), "--policy", "echo ok"]
+    )
+    default_argv = top_cli.eval_runtime_argv(
+        default_args,
+        BenchmarkName.LIBERO,
+        "libero_goal",
+        tmp_path / "manifest.json",
+        tmp_path / "policy.json",
+        tmp_path / "out",
+    )
+    assert "--trace" not in default_argv
+    assert "--repeats" not in default_argv
+
+    # Multi-host forwarding accounts for both flags.
+    assert ("--trace", "trace") in hosts.FORWARDED_FLAGS
+    assert ("--repeats", "repeats") in hosts.FORWARDED_VALUES
+
+    # Runtime parser accepts both options.
+    rt_args = runtime_cli.parse_args(
+        [
+            "--benchmark", "libero",
+            "--suite", "libero_goal",
+            "--benchmark-manifest", str(tmp_path / "manifest.json"),
+            "--output-dir", str(tmp_path / "out"),
+            "--trace",
+            "--repeats", "3",
+        ]
+    )
+    assert rt_args.trace is True
+    assert rt_args.repeats == 3
+
+    # Non-LIBERO benchmarks refuse --trace / --repeats before Policy load.
+    check_trace_request(BenchmarkName.LIBERO, True, 2)
+    check_trace_request(BenchmarkName.TOY, False, None)
+    unsupported_benchmarks = (
+        BenchmarkName.TOY,
+        BenchmarkName.METAWORLD,
+        BenchmarkName.ROBOTWIN,
+        BenchmarkName.LIBERO_PRO,
+    )
+    for unsupported in unsupported_benchmarks:
+        with pytest.raises(ValueError, match="experimental and not supported"):
+            check_trace_request(unsupported, True, None)
+        with pytest.raises(ValueError, match="experimental and not supported"):
+            check_trace_request(unsupported, False, 2)
+    with pytest.raises(ValueError, match="positive integer"):
+        check_trace_request(BenchmarkName.LIBERO, False, 0)
+
+    # plan_evals refuses unsupported benchmark before touching policy/runtime.
+    bad_args = parser.parse_args(
+        ["eval", "toy", "reach", "--policy", "nonexistent-policy-cmd", "--trace"]
+    )
+    with pytest.raises(top_cli.UsageError, match="experimental and not supported"):
+        top_cli.plan_evals(bad_args)
+
+    # Explicit CLI --trace / --repeats work even on --quick-test, while autotune probes always stay off.
+    manifest = BenchmarkManifest(
+        path=tmp_path / "benchmark-manifest.json",
+        supported_benchmarks=(BenchmarkName.LIBERO,),
+        protocol_versions={BenchmarkName.LIBERO: "libero-v1"},
+        supported_suites={BenchmarkName.LIBERO: ("libero_goal",)},
+        runtime={
+            "python": str(tmp_path / "python"),
+            "benchmark_root": str(tmp_path / "libero"),
+            "config_path": str(tmp_path / "config.yaml"),
+        },
+        defaults={"episodes": 4, "chunk_size": 2},
+        benchmark_protocols={},
+    )
+    factory = LiberoBenchmarkFactory()
+    explicit_quick = BenchmarkRunRequest(
+        benchmark=BenchmarkName.LIBERO,
+        suite="libero_goal",
+        checkpoint_path=tmp_path / "ckpt",
+        output_dir=tmp_path / "quick",
+        episodes=None,
+        quick_test=True,
+        trace=True,
+        repeats=2,
+    )
+    quick_adapter = factory.create(explicit_quick, manifest)
+    assert quick_adapter.config.trace is True
+    assert quick_adapter.config.repeats == 2
+    probe_adapter = factory.create_probe(explicit_quick, manifest, concurrency=2)
+    assert probe_adapter.config.trace is False
+    assert probe_adapter.config.repeats == 1

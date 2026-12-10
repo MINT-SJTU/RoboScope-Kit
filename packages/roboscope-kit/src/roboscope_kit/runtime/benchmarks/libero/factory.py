@@ -50,15 +50,20 @@ class LiberoBenchmarkFactory:
         task_ids = None
         if request.quick_test or request.tasks is not None:
             task_ids = tuple(int(task) for task in selection.tasks)
-        trace = manifest.defaults.get("trace", False)
-        if type(trace) is not bool:
+        manifest_trace = manifest.defaults.get("trace", False)
+        if type(manifest_trace) is not bool:
             raise ValueError("LIBERO trace must be a boolean")
-        repeats = manifest.defaults.get("repeats", 1)
-        if type(repeats) is not int or repeats < 1:
+        manifest_repeats = manifest.defaults.get("repeats", 1)
+        if type(manifest_repeats) is not int or manifest_repeats < 1:
             raise ValueError("LIBERO repeats must be a positive integer")
-        if request.quick_test:
-            trace = False
-            repeats = 1
+        if request.repeats is not None and (type(request.repeats) is not int or request.repeats < 1):
+            raise ValueError("LIBERO repeats must be a positive integer")
+        trace = True if request.trace else (False if request.quick_test else manifest_trace)
+        repeats = (
+            request.repeats
+            if request.repeats is not None
+            else (1 if request.quick_test else manifest_repeats)
+        )
         return self._create(
             request,
             manifest,

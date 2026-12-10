@@ -48,6 +48,7 @@ from roboscope_kit.licenses import (
 from roboscope_kit.mirrors import configure_build_mirrors
 from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
+from roboscope_kit.runtime.benchmark.factories import check_trace_request
 from roboscope_kit.runtime.benchmark.resume import has_run_state, is_complete
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
 from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, check_video_request
@@ -523,11 +524,15 @@ def eval_runtime_argv(
         ("--replicas", args.replicas),
         ("--videos", getattr(args, "videos", None)),
         ("--max-videos", getattr(args, "max_videos", None)),
+        ("--repeats", getattr(args, "repeats", None)),
     ):
         if value is not None:
             argv += [flag, str(value)]
     for flag, enabled in (
-        ("--quick-test", args.quick_test), ("--cuda-mps", args.cuda_mps), ("--profile", args.profile),
+        ("--quick-test", args.quick_test),
+        ("--cuda-mps", args.cuda_mps),
+        ("--profile", args.profile),
+        ("--trace", getattr(args, "trace", False)),
     ):
         if enabled:
             argv.append(flag)
@@ -601,6 +606,7 @@ def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPla
     validate_suites(benchmark, args.suites)
     try:
         check_video_request(benchmark, getattr(args, "videos", None), getattr(args, "max_videos", None))
+        check_trace_request(benchmark, bool(getattr(args, "trace", False)), getattr(args, "repeats", None))
     except ValueError as exc:
         raise UsageError(str(exc)) from exc
     if args.checkpoint is None and benchmark not in BUILTIN_BENCHMARKS:
@@ -1451,6 +1457,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--max-videos", type=int, metavar="N", help="keep at most N videos across the run; needs --videos",
+    )
+    evaluate.add_argument(
+        "--trace",
+        action="store_true",
+        help="[experimental] record per-step privileged simulator state in <output-dir>/trace/ for failure "
+        "attribution; LIBERO only",
+    )
+    evaluate.add_argument(
+        "--repeats",
+        type=int,
+        metavar="N",
+        help="[experimental] run each episode N times from the same initial state to measure stability "
+        "(diagnostic, not an official score); LIBERO only",
     )
     evaluate.add_argument(
         "--eval-mode", choices=EVAL_MODES,
