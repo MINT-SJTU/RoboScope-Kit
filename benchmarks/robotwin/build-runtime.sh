@@ -209,12 +209,49 @@ SEED_ARCHIVE_SHA256="$(manifest_value runtime.seed_cache_archive_sha256)"
   exit 3
 }
 
-# Stage inside the install directory: the asset ZIPs alone are about 14 GB, and the
-# finished tree then moves into place with a same-filesystem rename.
+# Small scratch directory for temporary staging (e.g., git clones and filtered
+# requirements). Multi-gigabyte asset downloads stay in ${INSTALL_DIR}/downloads
+# so an interrupted build can resume instead of re-downloading.
 STAGING="$(mktemp -d "${INSTALL_DIR}/.robotwin-build.XXXXXX")"
 trap 'rm -rf -- "${STAGING}"' EXIT
 
+fetch_archive() {
+  # fetch_archive <url> <sha256> <target>: resumable download until SHA-256 matches.
+  # Retries happen in the outer loop rather than curl --retry so every retry
+  # re-evaluates `-C -` against the bytes already written to <target>.part.
+  local url="$1" expected_sha256="$2" target="$3" attempt had_part
+  if [[ -f "${target}" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}" | sha256sum -c - >/dev/null 2>&1; then
+    return 0
+  fi
+  install -d -m 0755 "$(dirname -- "${target}")"
+  for ((attempt = 1; attempt <= 10; attempt++)); do
+    if [[ -f "${target}.part" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
+      mv -- "${target}.part" "${target}"
+      return 0
+    fi
+    had_part=0
+    [[ -f "${target}.part" ]] && had_part=1
+    if curl -fLsS --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+      -C - --output "${target}.part" "${url}"; then
+      if printf '%s  %s\n' "${expected_sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
+        mv -- "${target}.part" "${target}"
+        return 0
+      fi
+      # A completed transfer with the wrong digest cannot be resumed into the right one.
+      rm -f -- "${target}.part"
+      if [[ "${had_part}" -eq 0 ]]; then
+        echo "RoboTwin download digest mismatch for ${target} (attempt ${attempt})" >&2
+      fi
+    else
+      sleep 5
+    fi
+  done
+  echo "RoboTwin failed to download verified archive after 10 attempts: ${url}" >&2
+  return 5
+}
+
 if [[ ! -d "${ROBOTWIN_ROOT}" ]]; then
+  echo "RoboTwin: cloning RoboTwin (${BASE_COMMIT:0:12}) and cuRobo (${CUROBO_COMMIT:0:12})"
   git clone --quiet --no-checkout "${ROBOTWIN_URL}" "${STAGING}/RoboTwin"
   git -C "${STAGING}/RoboTwin" fetch --quiet --depth 1 origin "${BASE_COMMIT}"
   git -C "${STAGING}/RoboTwin" checkout --quiet --detach "${BASE_COMMIT}"
@@ -261,44 +298,19 @@ PY
     git -C "${STAGING}/RoboTwin" -c commit.gpgsign=false commit \
       --quiet -m "Apply RoboScope Python 3.8 annotation runtime patch"
 
-  # The upstream assets/_download.py inside the pinned tree names this dataset and
-  # restricts the download to these three archives with snapshot_download's
-  # allow_patterns, so fetching exactly those three files is the same operation
-  # without depending on huggingface_hub being importable on the build host. The
-  # dataset has changed since the original tree was built; the pinned revision
-  # defines the restored runtime rather than claiming the original bytes are known.
-  HF_ENDPOINT_BASE="${HF_ENDPOINT:-https://huggingface.co}"
-  HF_ENDPOINT_BASE="${HF_ENDPOINT_BASE%/}"
-  ASSETS_URL_BASE="${HF_ENDPOINT_BASE}/datasets/${ASSETS_SOURCE}/resolve/${ASSETS_REVISION}"
-  ASSETS_CACHE="${ROBOSCOPE_ROBOTWIN_ASSETS_DIR:-}"
-  for archive in background_texture embodiments objects; do
-    zip_path="${STAGING}/RoboTwin/assets/${archive}.zip"
-    if [[ -n "${ASSETS_CACHE}" && -f "${ASSETS_CACHE}/${archive}.zip" ]]; then
-      install -m 0644 "${ASSETS_CACHE}/${archive}.zip" "${zip_path}"
-    else
-      curl --fail --location --silent --show-error --output "${zip_path}" \
-        "${ASSETS_URL_BASE}/${archive}.zip"
-    fi
-    case "${archive}" in
-      background_texture) expected_sha256=54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070 ;;
-      embodiments) expected_sha256=85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789 ;;
-      objects) expected_sha256=6aa56b3cf1e1064f7c809308144da36b00815f8b137fef2d7e4de856f8becf27 ;;
-    esac
-    [[ "$(sha256sum "${zip_path}" | awk '{print $1}')" == "${expected_sha256}" ]] || {
-      echo "RoboTwin ${archive} does not match pinned revision ${ASSETS_REVISION}" >&2
-      exit 5
-    }
-    unzip -q -o "${zip_path}" -d "${STAGING}/RoboTwin/assets"
-    # Match the pinned upstream download script: only extracted assets belong in
-    # the runtime, rather than retaining another 14 GB of input ZIPs.
-    rm -- "${zip_path}"
-  done
-
+  # Clone cuRobo before downloading the ~14.9 GB asset archives so any Git
+  # failure aborts in seconds rather than discarding completed asset downloads.
   git clone --quiet --no-checkout "${CUROBO_URL}" "${STAGING}/RoboTwin/envs/curobo"
   git -C "${STAGING}/RoboTwin/envs/curobo" checkout --quiet --detach "${CUROBO_COMMIT}"
   # The editable cuRobo install below records the source location, so the tree
   # moves to its final path first.
   mv -- "${STAGING}/RoboTwin" "${ROBOTWIN_ROOT}"
+elif [[ ! -d "${ROBOTWIN_ROOT}/envs/curobo/.git" ]]; then
+  echo "RoboTwin: cloning cuRobo (${CUROBO_COMMIT:0:12})"
+  git clone --quiet --no-checkout "${CUROBO_URL}" "${STAGING}/curobo"
+  git -C "${STAGING}/curobo" checkout --quiet --detach "${CUROBO_COMMIT}"
+  rm -rf -- "${ROBOTWIN_ROOT}/envs/curobo"
+  mv -- "${STAGING}/curobo" "${ROBOTWIN_ROOT}/envs/curobo"
 fi
 
 ACTUAL_RUNTIME_COMMIT="$(git -C "${ROBOTWIN_ROOT}" rev-parse HEAD)"
@@ -306,12 +318,6 @@ ACTUAL_RUNTIME_COMMIT="$(git -C "${ROBOTWIN_ROOT}" rev-parse HEAD)"
   echo "RoboTwin tree is at ${ACTUAL_RUNTIME_COMMIT}, expected runtime commit ${RUNTIME_COMMIT}" >&2
   exit 5
 }
-for relative in assets/background_texture assets/embodiments assets/objects; do
-  [[ -d "${ROBOTWIN_ROOT}/${relative}" ]] || {
-    echo "RoboTwin asset directory is missing: ${relative}" >&2
-    exit 5
-  }
-done
 ACTUAL_CUROBO_COMMIT="$(git -C "${ROBOTWIN_ROOT}/envs/curobo" rev-parse HEAD)"
 [[ "${ACTUAL_CUROBO_COMMIT}" == "${CUROBO_COMMIT}" ]] || {
   echo "cuRobo is at ${ACTUAL_CUROBO_COMMIT}, expected ${CUROBO_COMMIT}" >&2
@@ -321,6 +327,83 @@ ACTUAL_CUROBO_COMMIT="$(git -C "${ROBOTWIN_ROOT}/envs/curobo" rev-parse HEAD)"
   echo "cuRobo source has no setup.py or pyproject.toml" >&2
   exit 5
 }
+
+# The upstream assets/_download.py inside the pinned tree names this dataset and
+# restricts the download to these three archives with snapshot_download's
+# allow_patterns, so fetching exactly those three files is the same operation
+# without depending on huggingface_hub being importable on the build host. The
+# dataset has changed since the original tree was built; the pinned revision
+# defines the restored runtime rather than claiming the original bytes are known.
+# Each archive is downloaded with resume into ${INSTALL_DIR}/downloads and
+# tracked with a per-archive marker so retries keep finished downloads.
+HF_ENDPOINT_BASE="${HF_ENDPOINT:-https://huggingface.co}"
+HF_ENDPOINT_BASE="${HF_ENDPOINT_BASE%/}"
+ASSETS_URL_BASE="${HF_ENDPOINT_BASE}/datasets/${ASSETS_SOURCE}/resolve/${ASSETS_REVISION}"
+ASSETS_CACHE="${ROBOSCOPE_ROBOTWIN_ASSETS_DIR:-}"
+DOWNLOADS_DIR="${INSTALL_DIR}/downloads"
+
+# Preserve backwards compatibility with pre-existing complete runtimes that were
+# built before per-archive markers existed.
+if [[ ! -f "${INSTALL_DIR}/.robotwin-asset-background_texture.done" \
+  && ! -f "${INSTALL_DIR}/.robotwin-asset-embodiments.done" \
+  && ! -f "${INSTALL_DIR}/.robotwin-asset-objects.done" \
+  && -d "${ROBOTWIN_ROOT}/assets/background_texture" \
+  && -d "${ROBOTWIN_ROOT}/assets/embodiments" \
+  && -d "${ROBOTWIN_ROOT}/assets/objects" \
+  && ! -d "${DOWNLOADS_DIR}" ]]; then
+  for archive in background_texture embodiments objects; do
+    : > "${INSTALL_DIR}/.robotwin-asset-${archive}.done"
+  done
+fi
+
+for archive in background_texture embodiments objects; do
+  case "${archive}" in
+    background_texture) expected_sha256=54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070 ;;
+    embodiments) expected_sha256=85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789 ;;
+    objects) expected_sha256=6aa56b3cf1e1064f7c809308144da36b00815f8b137fef2d7e4de856f8becf27 ;;
+  esac
+  case "${archive}" in
+    background_texture) size_gb="11.0" ;;
+    embodiments) size_gb="0.2" ;;
+    objects) size_gb="3.7" ;;
+  esac
+  marker="${INSTALL_DIR}/.robotwin-asset-${archive}.done"
+  if [[ -f "${marker}" && -d "${ROBOTWIN_ROOT}/assets/${archive}" ]]; then
+    continue
+  fi
+  if [[ -n "${ASSETS_CACHE}" && -f "${ASSETS_CACHE}/${archive}.zip" ]]; then
+    zip_path="${ASSETS_CACHE}/${archive}.zip"
+    remove_zip=0
+    echo "RoboTwin: verifying cached ${archive}.zip (${size_gb} GB)"
+    [[ "$(sha256sum "${zip_path}" | awk '{print $1}')" == "${expected_sha256}" ]] || {
+      echo "RoboTwin ${archive} does not match pinned revision ${ASSETS_REVISION}" >&2
+      exit 5
+    }
+  else
+    zip_path="${DOWNLOADS_DIR}/${archive}.zip"
+    remove_zip=1
+    echo "RoboTwin: downloading ${archive}.zip (${size_gb} GB)"
+    fetch_archive "${ASSETS_URL_BASE}/${archive}.zip" "${expected_sha256}" "${zip_path}" || exit 5
+  fi
+  rm -rf -- "${ROBOTWIN_ROOT}/assets/${archive}"
+  unzip -q -o "${zip_path}" -d "${ROBOTWIN_ROOT}/assets"
+  rm -rf -- "${ROBOTWIN_ROOT}/assets/__MACOSX"
+  : > "${marker}"
+  if [[ "${remove_zip}" -eq 1 ]]; then
+    # Match the pinned upstream download script: only extracted assets belong in
+    # the runtime, rather than retaining another 14 GB of input ZIPs.
+    rm -f -- "${zip_path}"
+  fi
+  echo "RoboTwin: verified and extracted ${archive}"
+done
+rmdir "${DOWNLOADS_DIR}" 2>/dev/null || true
+
+for relative in assets/background_texture assets/embodiments assets/objects; do
+  [[ -d "${ROBOTWIN_ROOT}/${relative}" ]] || {
+    echo "RoboTwin asset directory is missing: ${relative}" >&2
+    exit 5
+  }
+done
 
 if [[ ! -x "${ENV_PYTHON}" ]]; then
   "${CONDA_BIN}" create --yes --quiet -c defaults --prefix "${ENV_PREFIX}" "${CONDA_PACKAGES[@]}"
