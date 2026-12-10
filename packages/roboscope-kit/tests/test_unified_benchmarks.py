@@ -2137,7 +2137,7 @@ def test_robotwin_worker_command_carries_only_negotiated_sizes(tmp_path: Path) -
     assert "--head-size" not in sized and "--right-wrist-size" not in sized
 
 
-def test_robotwin_camera_ranges_need_a_flagged_runtime_and_native_rendering(tmp_path: Path) -> None:
+def test_robotwin_camera_ranges_need_a_flagged_runtime() -> None:
     from roboscope_kit.benchmark_specs import benchmark_camera_support
     from roboscope_kit.image_sizes import CameraSupport
 
@@ -2156,13 +2156,7 @@ def test_robotwin_camera_ranges_need_a_flagged_runtime_and_native_rendering(tmp_
     manifest_path = Path(__file__).parents[3] / "benchmarks/robotwin/benchmark-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     assert manifest["defaults"]["negotiated_camera_sizes"] is True
-    central = {
-        "seed_cache_dir": Path("/sim/robotwin/seed-cache"),
-        "render_mode": "central",
-        "render_service_path": Path("/sim/robotwin/render.py"),
-    }
-    with pytest.raises(ValueError, match="task config's camera sizes"):
-        _robotwin_sized_command(tmp_path, {"images.head": (224, 224)}, **central)
+    assert manifest["defaults"]["negotiated_central_camera_sizes"] is True
 
 
 def test_robotwin_worker_passes_camera_sizes_to_the_launcher_only_when_negotiated(monkeypatch) -> None:

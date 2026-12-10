@@ -344,3 +344,20 @@ def test_cluttered_table_reset_patch_prevents_mutable_default_drift(monkeypatch,
         pytest.approx([-0.29, 0.89]),
         pytest.approx([-0.29, 0.89]),
     ]
+
+
+def test_release_task_scene_does_not_clear_an_uninitialized_cpu_render_cache(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from benchmarks.robotwin import roboscope_robotwin_launcher as launcher
+
+    calls = []
+    monkeypatch.setenv("ROBOTWIN_RENDER_SERVICE", "/render.sock")
+    monkeypatch.setitem(sys.modules, "sapien", SimpleNamespace(
+        render=SimpleNamespace(clear_cache=lambda: calls.append("clear-cache")),
+    ))
+    namespace = {"task": object()}
+    launcher._release_task_scene(namespace)
+    assert namespace == {}
+    assert calls == []

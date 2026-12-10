@@ -438,12 +438,13 @@ def _install_expert_planner_stub(robotwin_root):
     sys.modules[module.__name__] = module
 
 
-def install_worker(robotwin_root, address):
+def install_worker(robotwin_root, address, camera_sizes=None):
     """Make this evaluator a CPU-physics worker of the render service at ``address``."""
 
     import numpy as _np
     import sapien
 
+    camera_sizes = camera_sizes or {}
     _install_expert_planner_stub(robotwin_root)
     install_recorders()
     from envs._base_task import Base_Task
@@ -488,8 +489,13 @@ def install_worker(robotwin_root, address):
         )
         self.cameras.load_camera(_MetadataCameraScene())
         recorded = {key: kwargs[key] for key in CAMERA_KWARGS if key in kwargs}
-        _registry(self.scene).events.append({"kind": "cameras", "kwargs": encode(dict(
-            bias=self.table_z_bias, random_head_camera_dis=self.random_head_camera_dis, **recorded))})
+        event = {"kind": "cameras", "kwargs": encode(dict(
+            bias=self.table_z_bias, random_head_camera_dis=self.random_head_camera_dis, **recorded))}
+        # Carry sizes per episode, not in the service's environment: one service serves Policies and
+        # episodes with different contracts. With no override, keep the original event log unchanged.
+        if camera_sizes:
+            event["sizes"] = camera_sizes
+        _registry(self.scene).events.append(event)
         self.scene.step()
 
     def update_render(self):
@@ -586,12 +592,15 @@ class Realizer:
 class _LeanCameraScene:
     """Like the launcher's lean cameras: the observer and world cameras are not created."""
 
-    def __init__(self, scene):
+    def __init__(self, scene, sizes=None):
         self._scene = scene
+        self._sizes = sizes or {}
 
     def add_camera(self, name, *args, **kwargs):
         if name in UNCREATED_CAMERAS:
             return _MetadataCamera(name)
+        if name in self._sizes:
+            kwargs["height"], kwargs["width"] = self._sizes[name]
         return self._scene.add_camera(name, *args, **kwargs)
 
     def __getattr__(self, name):
@@ -618,7 +627,7 @@ class EpisodeScene:
                 self.entities.append(entity)
             elif kind == "cameras":
                 cameras = Camera(**realizer.decode(event["kwargs"]))
-                cameras.load_camera(_LeanCameraScene(self.scene))
+                cameras.load_camera(_LeanCameraScene(self.scene, event.get("sizes")))
             else:
                 getattr(self.scene, kind)(*realizer.decode(event["args"]), **realizer.decode(event["kwargs"]))
         if cameras is None:
