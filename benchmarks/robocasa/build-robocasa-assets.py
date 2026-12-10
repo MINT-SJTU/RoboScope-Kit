@@ -59,6 +59,17 @@ def download_file(cache, name, item):
     target = cache / name
     if not target.exists():
         temporary = target.with_suffix(target.suffix + ".partial")
+        # If a previous run finished writing `.partial` (or left an oversized corrupt
+        # file) before `replace()`, handle it locally before calling `curl -C -`
+        # so RFC 9110 servers do not loop on HTTP 416 Range Not Satisfiable.
+        if temporary.exists() and temporary.stat().st_size >= item["bytes"]:
+            try:
+                verify_file(temporary, item)
+                temporary.replace(target)
+            except RuntimeError:
+                temporary.unlink(missing_ok=True)
+    if not target.exists():
+        temporary = target.with_suffix(target.suffix + ".partial")
         last_error = None
         urls = candidate_urls_for(name, item["url"])
         for idx, url in enumerate(urls):
@@ -66,15 +77,35 @@ def download_file(cache, name, item):
                 temporary.unlink(missing_ok=True)
             fresh_retries = 0
             for attempt in range(5):
+                if temporary.exists() and temporary.stat().st_size >= item["bytes"]:
+                    try:
+                        verify_file(temporary, item)
+                        temporary.replace(target)
+                        last_error = None
+                        break
+                    except RuntimeError:
+                        temporary.unlink(missing_ok=True)
                 had_partial = temporary.exists()
+                cmd = [
+                    "curl", "--fail", "--location", "--silent", "--show-error",
+                    "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "120",
+                    "-C", "-", "--write-out", "%{http_code}", "--output", str(temporary), url,
+                ]
                 try:
                     # Retry in Python rather than curl --retry so `-C -` always resumes from
                     # the bytes already written to `temporary`.
-                    subprocess.run([
-                        "curl", "--fail", "--location", "--silent", "--show-error",
-                        "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "120",
-                        "-C", "-", "--output", str(temporary), url,
-                    ], check=True)
+                    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                    if result.returncode != 0:
+                        if result.stderr:
+                            sys.stderr.write(result.stderr)
+                        http_code = result.stdout.strip()
+                        if result.returncode in (33, 36) or (
+                            result.returncode == 22 and http_code == "416"
+                        ):
+                            temporary.unlink(missing_ok=True)
+                        raise subprocess.CalledProcessError(
+                            result.returncode, cmd, output=result.stdout, stderr=result.stderr,
+                        )
                     verify_file(temporary, item)
                     temporary.replace(target)
                     last_error = None
@@ -88,7 +119,11 @@ def download_file(cache, name, item):
                         break
                     fresh_retries += 1
                 except subprocess.CalledProcessError as exc:
-                    # Keep partial bytes on transient transfer failure so the next attempt resumes.
+                    # Keep partial bytes on transient transfer failure (e.g. EOF, timeout,
+                    # HTTP 503) so the next attempt resumes; range errors (33/36/416) were
+                    # already unlinked above.
+                    if exc.returncode in (33, 36):
+                        temporary.unlink(missing_ok=True)
                     last_error = exc
                     if attempt < 4:
                         time.sleep(2)

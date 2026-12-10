@@ -219,7 +219,7 @@ PY
 then
   # Keep downloaded ZIPs in a persistent directory under ${INSTALL_DIR} so
   # retries reuse verified archives and resume partial downloads, cleaning up
-  # only after extraction succeeds (never touching a user-provided cache dir).
+  # only after extraction succeeds (never deleting a user-provided ROBOSCOPE_ROBOCASA_ASSETS_DIR).
   ROBOCASA_DOWNLOAD_CACHE="${ROBOSCOPE_ROBOCASA_ASSETS_DIR:-${INSTALL_DIR}/downloads}"
   PYTHONNOUSERSITE=1 "${ENV_PYTHON}" -I \
     "${SCRIPT_DIR}/build-robocasa-assets.py" \

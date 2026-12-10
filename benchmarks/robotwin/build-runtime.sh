@@ -219,7 +219,7 @@ fetch_archive() {
   # fetch_archive <url> <sha256> <target>: resumable download until SHA-256 matches.
   # Retries happen in the outer loop rather than curl --retry so every retry
   # re-evaluates `-C -` against the bytes already written to <target>.part.
-  local url="$1" expected_sha256="$2" target="$3" attempt had_part
+  local url="$1" expected_sha256="$2" target="$3" attempt had_part http_code rc
   if [[ -f "${target}" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}" | sha256sum -c - >/dev/null 2>&1; then
     return 0
   fi
@@ -231,8 +231,9 @@ fetch_archive() {
     fi
     had_part=0
     [[ -f "${target}.part" ]] && had_part=1
-    if curl -fLsS --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
-      -C - --output "${target}.part" "${url}"; then
+    http_code="$(curl -fLsS --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+      -C - --write-out '%{http_code}' --output "${target}.part" "${url}")" && rc=0 || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
       if printf '%s  %s\n' "${expected_sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
         mv -- "${target}.part" "${target}"
         return 0
@@ -242,6 +243,12 @@ fetch_archive() {
       if [[ "${had_part}" -eq 0 ]]; then
         echo "RoboTwin download digest mismatch for ${target} (attempt ${attempt})" >&2
       fi
+    elif [[ "${rc}" -eq 33 || "${rc}" -eq 36 || ( "${rc}" -eq 22 && "${http_code}" == "416" ) ]]; then
+      # Range unsupported (33), bad resume offset (36), or HTTP 416 (oversized/full-size
+      # corrupt .part): discard .part so the next attempt restarts from byte 0. Keep .part
+      # on transient HTTP/network failures (e.g. 503, EOF, timeout) so resume works.
+      rm -f -- "${target}.part"
+      sleep 2
     else
       sleep 5
     fi
@@ -369,6 +376,9 @@ for archive in background_texture embodiments objects; do
   esac
   marker="${INSTALL_DIR}/.robotwin-asset-${archive}.done"
   if [[ -f "${marker}" && -d "${ROBOTWIN_ROOT}/assets/${archive}" ]]; then
+    # Reclaim any zip left over if a previous run was interrupted between writing
+    # the marker and deleting the downloaded archive (never touches ASSETS_CACHE).
+    rm -f -- "${DOWNLOADS_DIR}/${archive}.zip" "${DOWNLOADS_DIR}/${archive}.zip.part"
     continue
   fi
   if [[ -n "${ASSETS_CACHE}" && -f "${ASSETS_CACHE}/${archive}.zip" ]]; then

@@ -110,7 +110,7 @@ done
 fetch_archive() {
   # Retries happen in the outer loop rather than curl --retry so every retry
   # re-evaluates `-C -` against the bytes already written to <target>.part.
-  local url="$1" expected_sha256="$2" target="$3" attempt
+  local url="$1" expected_sha256="$2" target="$3" attempt http_code rc
   if [[ -f "${target}" ]] && printf '%s  %s\n' "${expected_sha256}" "${target}" | sha256sum -c - >/dev/null 2>&1; then
     return 0
   fi
@@ -120,13 +120,17 @@ fetch_archive() {
       mv -- "${target}.part" "${target}"
       return 0
     fi
-    if curl -fLsS --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
-      -C - --output "${target}.part" "${url}"; then
+    http_code="$(curl -fLsS --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+      -C - --write-out '%{http_code}' --output "${target}.part" "${url}")" && rc=0 || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
       if printf '%s  %s\n' "${expected_sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
         mv -- "${target}.part" "${target}"
         return 0
       fi
       rm -f -- "${target}.part"
+    elif [[ "${rc}" -eq 33 || "${rc}" -eq 36 || ( "${rc}" -eq 22 && "${http_code}" == "416" ) ]]; then
+      rm -f -- "${target}.part"
+      sleep 2
     else
       sleep 5
     fi
@@ -147,7 +151,7 @@ if [[ ! -d "${ASSETS_DIR}" ]]; then
     REMOVE_DOWNLOADED_ZIP=1
     echo "LIBERO+: downloading assets.zip (6.4 GB)"
     fetch_archive "${ASSETS_URL}" "${ASSETS_SHA256}" "${ASSETS_ZIP}" ||
-      fail "LIBERO+ assets.zip does not match revision ${ASSETS_REVISION} (SHA-256 ${ASSETS_SHA256})" 5
+      fail "LIBERO+ failed to download verified assets.zip (revision ${ASSETS_REVISION}, SHA-256 ${ASSETS_SHA256})" 5
   fi
   unzip -q -o "${ASSETS_ZIP}" -d "${STAGING}/assets-extract"
   EXTRACTED="$(find "${STAGING}/assets-extract" -mindepth 1 -maxdepth 12 -type d -name assets -print -quit)"
@@ -163,6 +167,10 @@ for entry in articulated_objects new_objects scenes stable_hope_objects stable_s
   textures turbosquid_objects serving_region.xml; do
   [[ -e "${ASSETS_DIR}/${entry}" ]] || fail "LIBERO+ assets directory is missing ${entry}" 5
 done
+# Reclaim any zip left behind if a previous run was interrupted between moving
+# extracted assets into place and deleting <install-dir>/downloads/assets.zip.
+rm -f -- "${INSTALL_DIR}/downloads/assets.zip" "${INSTALL_DIR}/downloads/assets.zip.part"
+rmdir "${INSTALL_DIR}/downloads" 2>/dev/null || true
 
 # conda-specs.txt keeps conda-meta's name-version-build spelling. conda accepts
 # it but micromamba reads the whole string as a package name, so pass
