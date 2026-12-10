@@ -49,7 +49,23 @@ class LiberoBenchmarkFactory:
         task_ids = None
         if request.quick_test or request.tasks is not None:
             task_ids = tuple(int(task) for task in selection.tasks)
-        return self._create(request, manifest, task_ids=task_ids, episodes=selection.episodes)
+        trace = manifest.defaults.get("trace", False)
+        if type(trace) is not bool:
+            raise ValueError("LIBERO trace must be a boolean")
+        repeats = manifest.defaults.get("repeats", 1)
+        if type(repeats) is not int or repeats < 1:
+            raise ValueError("LIBERO repeats must be a positive integer")
+        if request.quick_test:
+            trace = False
+            repeats = 1
+        return self._create(
+            request,
+            manifest,
+            task_ids=task_ids,
+            episodes=selection.episodes,
+            trace=trace,
+            repeats=repeats,
+        )
 
     def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
         self.validate_suite(request.suite)
@@ -106,6 +122,8 @@ class LiberoBenchmarkFactory:
         *,
         task_ids: tuple[int, ...] | None,
         episodes: int,
+        trace: bool = False,
+        repeats: int = 1,
     ) -> LiberoBenchmarkAdapter:
         self.validate_suite(request.suite)
         runtime = self._runtime(manifest)
@@ -124,6 +142,8 @@ class LiberoBenchmarkFactory:
                 settle_steps=int(manifest.defaults.get("settle_steps", 10)),
                 render_backend=str(manifest.defaults.get("render_backend", "egl")),
                 save_videos=bool(manifest.defaults.get("save_videos", False)) and not request.quick_test,
+                trace=trace,
+                repeats=repeats,
                 cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),
             )
         )

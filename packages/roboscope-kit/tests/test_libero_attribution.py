@@ -1,0 +1,620 @@
+# Copyright 2026 RoboScope Team
+# SPDX-License-Identifier: Apache-2.0
+
+"""Unit tests for LIBERO privileged-state tracing and failure attribution."""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import importlib
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from roboscope_kit.benchmark_specs import BenchmarkName
+from roboscope_kit.policy import PolicyExecutionContract
+from roboscope_kit.runtime.benchmark import WorkerContext, WorkItem
+from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
+from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
+from roboscope_kit.runtime.benchmarks.libero import attribution
+from roboscope_kit.runtime.benchmarks.libero import camera as libero_camera
+from roboscope_kit.runtime.benchmarks.libero.adapter import LiberoRuntimeConfig
+from roboscope_kit.runtime.benchmarks.libero.factory import LiberoBenchmarkFactory
+from roboscope_kit.runtime.benchmarks.libero.trace import (
+    OBSERVATION_DIGEST_KEYS,
+    TRACE_SCHEMA,
+    action_digest,
+    observation_digest,
+)
+
+
+def _worker(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    if importlib.util.find_spec("imageio") is None:
+        monkeypatch.setitem(sys.modules, "imageio", types.ModuleType("imageio"))
+    return importlib.import_module("roboscope_kit.runtime.benchmarks.libero.worker")
+
+
+def _sample_obs(**overrides: np.ndarray) -> dict[str, np.ndarray]:
+    obs = {
+        "agentview_image": np.full((4, 4, 3), 10, dtype=np.uint8),
+        "robot0_eye_in_hand_image": np.full((4, 4, 3), 20, dtype=np.uint8),
+        "robot0_eef_pos": np.array([0.1, 0.2, 0.3], dtype=np.float64),
+        "robot0_eef_quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64),
+        "robot0_gripper_qpos": np.array([0.04, -0.04], dtype=np.float64),
+        "robot0_joint_pos": np.linspace(0.0, 0.6, 7, dtype=np.float64),
+    }
+    obs.update(overrides)
+    return obs
+
+
+def _make_trace(
+    *,
+    task_id: int = 0,
+    episode_index: int = 0,
+    attempt: int = 0,
+    success: bool = False,
+    task_description: str = "put the black bowl in the bottom drawer of the cabinet and close it",
+    goal_state: list[list[str]] | None = None,
+    goal_objects: list[str] | None = None,
+    movable_objects: list[str] | None = None,
+    goal_positions_final: dict[str, list[float]] | None = None,
+    first_observation_digest: str = "obs0",
+    initial_eef_pos: list[float] | None = None,
+    initial_positions: dict[str, list[float]] | None = None,
+    steps: list[dict] | None = None,
+) -> dict:
+    resolved_steps = [] if steps is None else steps
+    return {
+        "schema": TRACE_SCHEMA,
+        "suite": "libero_10",
+        "task_id": task_id,
+        "task_description": task_description,
+        "episode_index": episode_index,
+        "attempt": attempt,
+        "worker_id": 0,
+        "success": success,
+        "steps_taken": len(resolved_steps),
+        "max_steps": 520,
+        "goal_state": (
+            goal_state
+            if goal_state is not None
+            else [["in", "akita_black_bowl_1", "drawer_region"]]
+        ),
+        "goal_objects": goal_objects if goal_objects is not None else ["akita_black_bowl_1"],
+        "movable_objects": (
+            movable_objects if movable_objects is not None else ["akita_black_bowl_1", "plate_1"]
+        ),
+        "goal_positions_final": (
+            goal_positions_final
+            if goal_positions_final is not None
+            else {"drawer_region": [0.5, 0.5, 0.1]}
+        ),
+        "first_observation_digest": first_observation_digest,
+        "initial_eef_pos": initial_eef_pos if initial_eef_pos is not None else [0.0, 0.0, 0.5],
+        "initial_positions": (
+            initial_positions
+            if initial_positions is not None
+            else {"akita_black_bowl_1": [0.0, 0.0, 0.1]}
+        ),
+        "steps": resolved_steps,
+    }
+
+
+def _step(
+    index: int,
+    *,
+    action: list[float] | None = None,
+    action_hash: str = "a0",
+    obs_hash: str = "o1",
+    eef_pos: list[float] | None = None,
+    predicates: list[bool] | None = None,
+    contact: list[str] | None = None,
+    grasp: list[str] | None = None,
+    positions: dict[str, list[float]] | None = None,
+) -> dict:
+    return {
+        "step": index,
+        "action": [0.0] * 7 if action is None else action,
+        "action_digest": action_hash,
+        "inferred": True,
+        "observation_digest": obs_hash,
+        "eef_pos": [0.0, 0.0, 0.5] if eef_pos is None else eef_pos,
+        "gripper_qpos": [0.04, -0.04],
+        "predicates": [False] if predicates is None else predicates,
+        "contact": [] if contact is None else contact,
+        "grasp": [] if grasp is None else grasp,
+        "positions": {"akita_black_bowl_1": [0.0, 0.0, 0.1]} if positions is None else positions,
+    }
+
+
+def test_action_digest_preserves_float64_precision_and_dtype() -> None:
+    a1 = np.array([0.1234567890123456, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0], dtype=np.float64)
+    a2 = np.array([0.1234567890999999, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0], dtype=np.float64)
+    assert np.array_equal(a1.astype(np.float32), a2.astype(np.float32))
+    assert action_digest(a1) != action_digest(a2)
+    assert action_digest(a1.astype(np.float32)) != action_digest(a1.astype(np.float32).astype(np.float64))
+
+
+@pytest.mark.parametrize("key", OBSERVATION_DIGEST_KEYS)
+def test_observation_digest_covers_every_policy_input_field(key: str) -> None:
+    base = _sample_obs()
+    changed = _sample_obs()
+    changed[key] = changed[key].copy()
+    changed[key].flat[0] = changed[key].flat[0] + 1
+    assert observation_digest(base) != observation_digest(changed)
+
+
+def test_attribute_episode_causes_and_instruction_order() -> None:
+    # BDDL lists Close before In, while the instruction names the black bowl first.
+    multi = _make_trace(
+        goal_state=[
+            ["close", "white_cabinet_1_bottom_region"],
+            ["in", "akita_black_bowl_1", "white_cabinet_1_bottom_region"],
+        ],
+        goal_objects=["white_cabinet_1", "akita_black_bowl_1"],
+        steps=[
+            _step(0, predicates=[False, False], contact=["akita_black_bowl_1"]),
+            _step(1, predicates=[False, False], contact=["white_cabinet_1"]),
+        ],
+    )
+    out = attribution.attribute_episode(multi)
+    assert out["cause"] == "grasp_failed"
+    assert [goal["cause"] for goal in out["goals"]] == ["grasp_failed", "articulation_incomplete"]
+
+    # wrong_object vs no_contact
+    wrong = _make_trace(steps=[_step(0, contact=["plate_1"])])
+    assert attribution.attribute_episode(wrong)["cause"] == "wrong_object"
+    none = _make_trace(steps=[_step(0)])
+    assert attribution.attribute_episode(none)["cause"] == "no_contact"
+
+    # holding_at_timeout
+    holding = _make_trace(
+        steps=[
+            _step(0, contact=["akita_black_bowl_1"], grasp=["akita_black_bowl_1"]),
+            _step(1, contact=["akita_black_bowl_1"], grasp=["akita_black_bowl_1"]),
+        ]
+    )
+    assert attribution.attribute_episode(holding)["cause"] == "holding_at_timeout"
+
+    # undone
+    undone = _make_trace(steps=[_step(0, predicates=[True]), _step(1, predicates=[False])])
+    undone_out = attribution.attribute_episode(undone)
+    assert undone_out["cause"] == "undone"
+    assert undone_out["goals"][0]["decisive_step"] == 1
+
+
+def test_release_distance_uses_release_step_destination_position() -> None:
+    # The bowl is released right on the drawer region at step 1, then the drawer moves away by step 2.
+    tr = _make_trace(
+        goal_positions_final={"drawer_region": [0.9, 0.9, 0.1]},
+        steps=[
+            _step(
+                0,
+                contact=["akita_black_bowl_1"],
+                grasp=["akita_black_bowl_1"],
+                positions={"akita_black_bowl_1": [0.49, 0.50, 0.1], "drawer_region": [0.50, 0.50, 0.1]},
+            ),
+            _step(
+                1,
+                positions={"akita_black_bowl_1": [0.51, 0.50, 0.1], "drawer_region": [0.50, 0.50, 0.1]},
+            ),
+            _step(
+                2,
+                positions={"akita_black_bowl_1": [0.51, 0.50, 0.1], "drawer_region": [0.90, 0.90, 0.1]},
+            ),
+        ],
+    )
+    out = attribution.attribute_episode(tr, near_target_m=0.10)
+    assert out["cause"] == "placement_failed"
+    assert out["goals"][0]["release_distance_m"] == 0.01
+
+    # Legacy trace without per-step destination falls back to goal_positions_final.
+    legacy = _make_trace(
+        goal_positions_final={"drawer_region": [0.9, 0.9, 0.1]},
+        steps=[
+            _step(0, contact=["akita_black_bowl_1"], grasp=["akita_black_bowl_1"]),
+            _step(1, positions={"akita_black_bowl_1": [0.0, 0.0, 0.1]}),
+        ],
+    )
+    assert attribution.attribute_episode(legacy, near_target_m=0.10)["cause"] == "dropped_before_target"
+
+
+def test_summarize_handles_empty_and_inconsistent_failed_traces() -> None:
+    empty_fail = _make_trace(episode_index=0, success=False, steps=[])
+    inconsistent_fail = _make_trace(episode_index=1, success=False, steps=[_step(0, predicates=[True])])
+    summary = attribution.summarize([empty_fail, inconsistent_fail])
+    assert summary["failures"] == 2
+    assert summary["failure_causes"]["unknown"] == 2
+    assert summary["failure_causes_by_task"]["0"]["unknown"] == 2
+    markdown = attribution.render_markdown(summary)
+    assert "`unknown` | 2" in markdown
+
+
+def test_divergence_causal_origins_and_length_mismatch() -> None:
+    base = _make_trace(
+        attempt=0,
+        success=True,
+        first_observation_digest="init_a",
+        initial_eef_pos=[0.0, 0.0, 0.5],
+        initial_positions={"obj": [0.0, 0.0, 0.1]},
+        steps=[
+            _step(
+                0,
+                action=[0.0] * 7,
+                action_hash="a0",
+                obs_hash="o1",
+                eef_pos=[0.0, 0.0, 0.5],
+                predicates=[True],
+            ),
+            _step(
+                1,
+                action=[0.0] * 7,
+                action_hash="a1",
+                obs_hash="o2",
+                eef_pos=[0.0, 0.0, 0.5],
+                predicates=[True],
+            ),
+        ],
+    )
+
+    # 1. Visual-only initial_state diff -> policy reacts materially at step 0 -> origin is initial_state.
+    init_visual = _make_trace(
+        attempt=1,
+        first_observation_digest="init_b",
+        initial_eef_pos=[0.0, 0.0, 0.5],
+        initial_positions={"obj": [0.0, 0.0, 0.1]},
+        steps=[
+            _step(0, action=[0.5] + [0.0] * 6, action_hash="a0b", obs_hash="o1b", eef_pos=[0.0, 0.0, 0.5]),
+        ],
+    )
+    assert attribution.divergence(base, init_visual) == {
+        "bitwise": {"origin": "initial_state", "step": 0},
+        "material": {"origin": "initial_state", "step": 0},
+    }
+
+    # 2. Initial pose differs materially (> 1 mm).
+    init_pose = _make_trace(
+        attempt=1,
+        first_observation_digest="init_b",
+        initial_eef_pos=[0.0, 0.0, 0.5],
+        initial_positions={"obj": [0.005, 0.0, 0.1]},
+        steps=base["steps"],
+    )
+    assert attribution.divergence(base, init_pose) == {
+        "bitwise": {"origin": "initial_state", "step": 0},
+        "material": {"origin": "initial_state", "step": 0},
+    }
+
+    # 3. Tiny simulator diff at step 0 causes material action diff at step 1 -> origin is simulator.
+    sim_amplified = _make_trace(
+        attempt=1,
+        first_observation_digest="init_a",
+        initial_eef_pos=[0.0, 0.0, 0.5],
+        initial_positions={"obj": [0.0, 0.0, 0.1]},
+        steps=[
+            _step(0, action=[0.0] * 7, action_hash="a0", obs_hash="o1_diff", eef_pos=[0.0001, 0.0, 0.5]),
+            _step(
+                1,
+                action=[0.2] + [0.0] * 6,
+                action_hash="a1_diff",
+                obs_hash="o2_diff",
+                eef_pos=[0.0002, 0.0, 0.5],
+            ),
+        ],
+    )
+    assert attribution.divergence(base, sim_amplified) == {
+        "bitwise": {"origin": "simulator", "step": 0},
+        "material": {"origin": "simulator", "step": 1},
+    }
+
+    # 4. Genuine policy divergence on identical observations.
+    policy_diff = _make_trace(
+        attempt=1,
+        first_observation_digest="init_a",
+        initial_eef_pos=[0.0, 0.0, 0.5],
+        initial_positions={"obj": [0.0, 0.0, 0.1]},
+        steps=[
+            _step(0, action=[0.0] * 7, action_hash="a0", obs_hash="o1", eef_pos=[0.0, 0.0, 0.5]),
+            _step(
+                1,
+                action=[0.05] + [0.0] * 6,
+                action_hash="a1_diff",
+                obs_hash="o2_diff",
+                eef_pos=[0.0, 0.0, 0.5],
+            ),
+        ],
+    )
+    assert attribution.divergence(base, policy_diff) == {
+        "bitwise": {"origin": "policy", "step": 1},
+        "material": {"origin": "policy", "step": 1},
+    }
+
+    # 5. Identical prefix but different length -> both bitwise and material report length.
+    shorter = _make_trace(
+        attempt=1,
+        first_observation_digest="init_a",
+        initial_eef_pos=[0.0, 0.0, 0.5],
+        initial_positions={"obj": [0.0, 0.0, 0.1]},
+        steps=base["steps"][:1],
+    )
+    assert attribution.divergence(base, shorter) == {
+        "bitwise": {"origin": "length", "step": 1},
+        "material": {"origin": "length", "step": 1},
+    }
+
+
+def test_attribution_cli_writes_json_and_markdown(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    trace_dir = tmp_path / "trace"
+    trace_dir.mkdir()
+    for attempt, success in ((0, False), (1, True)):
+        doc = _make_trace(
+            attempt=attempt,
+            success=success,
+            first_observation_digest=f"init_{attempt}",
+            steps=[_step(0, predicates=[success], contact=["akita_black_bowl_1"])],
+        )
+        path = trace_dir / f"task-0000-episode-0000-attempt-{attempt:02d}.json.gz"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+    out_json = tmp_path / "attribution.json"
+    attribution.main([str(trace_dir), "--output", str(out_json)])
+    written = json.loads(out_json.read_text(encoding="utf-8"))
+    assert written["episodes"] == 1
+    assert written["failures"] == 1
+    assert written["stability"]["verdicts"] == {"flaky": 1}
+    stdout = capsys.readouterr().out
+    assert "`grasp_failed`" in stdout
+    assert "`flaky` | 1" in stdout
+
+
+class _FakeSimData:
+    def __init__(self) -> None:
+        self.body_xpos = [np.array([0.1, 0.2, 0.3], dtype=np.float64)]
+        self.site_pos = {"drawer_region": np.array([0.5, 0.6, 0.1], dtype=np.float64)}
+
+    def get_site_xpos(self, name: str) -> np.ndarray:
+        return self.site_pos[name]
+
+
+class _FakeTraceableEnv:
+    def __init__(self, *, done_on_settle_calls: set[int] | None = None) -> None:
+        self._done_on_settle_calls = done_on_settle_calls or set()
+        self._episode_calls = 0
+        self._step_counter = 0
+        self.controller = SimpleNamespace(use_delta=True)
+        self.camera_renders = 0
+
+        def _make_cam(base: int) -> SimpleNamespace:
+            def sensor(_cache: dict) -> np.ndarray:
+                self.camera_renders += 1
+                return np.full((4, 4, 3), (base + self.camera_renders) % 255, dtype=np.uint8)
+
+            return SimpleNamespace(
+                _active=True,
+                _sensor=sensor,
+                _corruptor=None,
+                _filter=None,
+                _delay=0,
+                modality="image",
+            )
+
+        bowl_model = object()
+        cabinet_model = object()
+        sim_data = _FakeSimData()
+        self.env = SimpleNamespace(
+            robots=[SimpleNamespace(controller=self.controller, gripper=object())],
+            done=False,
+            _observables={
+                "agentview_image": _make_cam(10),
+                "robot0_eye_in_hand_image": _make_cam(50),
+            },
+            parsed_problem={"goal_state": [["in", "akita_black_bowl_1", "drawer_region"]]},
+            objects_dict={"akita_black_bowl_1": bowl_model},
+            object_states_dict={
+                "akita_black_bowl_1": SimpleNamespace(object_state_type="object"),
+                "drawer_region": SimpleNamespace(object_state_type="site", parent_name="white_cabinet_1"),
+            },
+            obj_body_id={"akita_black_bowl_1": 0},
+            sim=SimpleNamespace(data=sim_data),
+            get_object=lambda name: bowl_model if name == "akita_black_bowl_1" else cabinet_model,
+            check_contact=lambda _g, _m: True,
+            _check_grasp=lambda _g, _m: False,
+            _eval_predicate=lambda _state: False,
+        )
+
+    def _obs(self) -> dict[str, np.ndarray]:
+        return _sample_obs(
+            agentview_image=self.env._observables["agentview_image"]._sensor({}),
+            robot0_eye_in_hand_image=self.env._observables["robot0_eye_in_hand_image"]._sensor({}),
+        )
+
+    def reset(self) -> None:
+        self.env.done = False
+        self._episode_calls += 1
+
+    def set_init_state(self, _state: np.ndarray) -> dict[str, np.ndarray]:
+        return self._obs()
+
+    def step(self, _action: np.ndarray) -> tuple[dict[str, np.ndarray], float, bool, dict]:
+        self._step_counter += 1
+        if self._episode_calls in self._done_on_settle_calls:
+            self.env.done = True
+            return self._obs(), 0.0, False, {}
+        return self._obs(), 0.0, False, {}
+
+
+class _FakePolicy:
+    def __init__(self, chunk_size: int = 2) -> None:
+        self.chunk_size = chunk_size
+        self.actions = np.empty((0, 7), dtype=np.float32)
+        self.inference_wait_s = 0.0
+        self.encoding = "msgpack"
+        self.last_inferred = False
+
+    def reset(self, _context: object) -> None:
+        self.actions = np.empty((0, 7), dtype=np.float32)
+        self.last_inferred = False
+
+    def step(self, _observation: dict, _task_description: str, _step: int) -> np.ndarray:
+        self.last_inferred = not self.actions.size
+        if not self.actions.size:
+            self.actions = np.ones((self.chunk_size, 7), dtype=np.float32)
+        action = self.actions[0].copy()
+        self.actions = self.actions[1:]
+        return action
+
+    def end_episode(self) -> None:
+        self.actions = np.empty((0, 7), dtype=np.float32)
+        self.last_inferred = False
+
+
+def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    worker = _worker(monkeypatch)
+    monkeypatch.setattr(libero_camera, "_verify_robosuite_version", lambda: None)
+    # Episode call 1 runs 2 action steps; call 2 (attempt 1) terminates during settle_steps.
+    env = _FakeTraceableEnv(done_on_settle_calls={2})
+    runtime = worker.TaskRuntime(
+        task_id=0,
+        task_description="put the black bowl in the drawer",
+        initial_states=np.zeros((1, 1)),
+        env=env,
+    )
+    args = argparse.Namespace(
+        worker_id=0,
+        suite="libero_10",
+        max_steps=2,
+        settle_steps=1,
+        video_dir=None,
+        trace_dir=tmp_path / "trace",
+        repeats=2,
+        action_representation=worker.LIBERO_DELTA_ACTION,
+        chunk_camera_rendering=True,
+    )
+    item = WorkItem(
+        ordinal=0,
+        item_id="task-0000-episodes-0000-0001",
+        group_id="task-0000",
+        payload={"task_id": 0, "start_episode": 0, "num_trials": 1},
+        expected_results=2,
+    )
+    result = worker.run_chunk(args, item, runtime, _FakePolicy(chunk_size=2))
+    assert [record.record_id for record in result.records] == [
+        "task-0000-episode-0000-attempt-00",
+        "task-0000-episode-0000-attempt-01",
+    ]
+    # Tracing disables ChunkCameraGate so every step hashes a rendered frame.
+    assert result.metadata["chunk_camera_rendering"] is False
+    assert result.metadata["camera_renders_skipped"] == 0
+
+    path0 = tmp_path / "trace" / "task-0000-episode-0000-attempt-00.json.gz"
+    path1 = tmp_path / "trace" / "task-0000-episode-0000-attempt-01.json.gz"
+    with gzip.open(path0, "rt", encoding="utf-8") as fh:
+        trace0 = json.load(fh)
+    with gzip.open(path1, "rt", encoding="utf-8") as fh:
+        trace1 = json.load(fh)
+
+    assert len(trace0["steps"]) == 2
+    assert [row["inferred"] for row in trace0["steps"]] == [True, False]
+    assert "drawer_region" in trace0["initial_positions"]
+    assert "drawer_region" in trace0["steps"][0]["positions"]
+    # Attempt 1 terminated during settle: must NOT inherit attempt 0's steps.
+    assert trace1["steps_taken"] == 0
+    assert trace1["steps"] == []
+
+
+def test_adapter_and_factory_disable_diagnostics_for_probes_and_quick_test(tmp_path: Path) -> None:
+    manifest = BenchmarkManifest(
+        path=tmp_path / "benchmark-manifest.json",
+        supported_benchmarks=(BenchmarkName.LIBERO,),
+        protocol_versions={BenchmarkName.LIBERO: "libero-v1"},
+        supported_suites={BenchmarkName.LIBERO: ("libero_10",)},
+        runtime={
+            "python": str(tmp_path / "python"),
+            "benchmark_root": str(tmp_path / "libero"),
+            "config_path": str(tmp_path / "config.yaml"),
+        },
+        defaults={"episodes": 4, "chunk_size": 2, "trace": True, "repeats": 3},
+        benchmark_protocols={},
+    )
+    factory = LiberoBenchmarkFactory()
+
+    formal_request = BenchmarkRunRequest(
+        benchmark=BenchmarkName.LIBERO,
+        suite="libero_10",
+        checkpoint_path=tmp_path / "ckpt",
+        output_dir=tmp_path / "out",
+        episodes=None,
+        quick_test=False,
+    )
+    formal_adapter = factory.create(formal_request, manifest)
+    assert formal_adapter.config.trace is True
+    assert formal_adapter.config.repeats == 3
+    assert formal_adapter.work_items()[0].expected_results == 6
+    assert formal_adapter.metadata()["trace"] is True
+    assert formal_adapter.metadata()["repeats"] == 3
+    spec = formal_adapter.worker_process(
+        WorkerContext(
+            worker_id=0,
+            gpu_slot=0,
+            gpu_device="0",
+            replica_id=0,
+            replica_port=0,
+            replica_socket=tmp_path / "policy.sock",
+            queue_dir=tmp_path / "queue",
+            state_dir=tmp_path / "state",
+            output_dir=tmp_path / "out",
+            execution_contract=PolicyExecutionContract(
+                benchmark="libero",
+                action_representation="libero.delta-eef-v1",
+            ),
+        )
+    )
+    assert "--trace-dir" in spec.command
+    assert "--repeats" in spec.command
+
+    probe_adapter = factory.create_probe(formal_request, manifest, concurrency=2)
+    assert probe_adapter.config.trace is False
+    assert probe_adapter.config.repeats == 1
+
+    quick_request = BenchmarkRunRequest(
+        benchmark=BenchmarkName.LIBERO,
+        suite="libero_10",
+        checkpoint_path=tmp_path / "ckpt",
+        output_dir=tmp_path / "quick",
+        episodes=None,
+        quick_test=True,
+    )
+    quick_adapter = factory.create(quick_request, manifest)
+    assert quick_adapter.config.trace is False
+    assert quick_adapter.config.repeats == 1
+
+    with pytest.raises(ValueError, match="LIBERO trace must be a boolean"):
+        LiberoRuntimeConfig(
+            python=tmp_path / "python",
+            libero_home=tmp_path / "libero",
+            libero_config_path=tmp_path / "config.yaml",
+            suite="libero_10",
+            num_tasks=10,
+            num_trials=1,
+            trace="yes",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="LIBERO repeats must be a positive integer"):
+        LiberoRuntimeConfig(
+            python=tmp_path / "python",
+            libero_home=tmp_path / "libero",
+            libero_config_path=tmp_path / "config.yaml",
+            suite="libero_10",
+            num_tasks=10,
+            num_trials=1,
+            repeats=True,  # type: ignore[arg-type]
+        )
