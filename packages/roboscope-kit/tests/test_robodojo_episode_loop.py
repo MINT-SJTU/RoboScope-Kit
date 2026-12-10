@@ -221,6 +221,26 @@ def test_shard_evaluates_abandoned_layouts_again(monkeypatch: pytest.MonkeyPatch
     assert len(result.metadata["result_paths"]) == 2
 
 
+def test_simulator_inherits_the_cuda_mps_client_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    run, _ = _run_shard(monkeypatch, tmp_path, drops=[])
+    # Under CUDA MPS the Worker's GPU is its slot in the session, not the device ID it was given (0).
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    monkeypatch.setenv("CUDA_MPS_PIPE_DIRECTORY", str(tmp_path / "mps"))
+    seen, evaluate = [], worker._run_evaluator
+
+    def record(command, root, env, *rest):
+        seen.append((env["CUDA_VISIBLE_DEVICES"], env["CUDA_MPS_PIPE_DIRECTORY"]))
+        return evaluate(command, root, env, *rest)
+
+    monkeypatch.setattr(worker, "_run_evaluator", record)
+    run()
+    assert seen == [("1", str(tmp_path / "mps"))]
+
+
 def test_shard_excludes_a_layout_robodojo_never_evaluates(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

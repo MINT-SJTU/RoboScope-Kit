@@ -131,6 +131,7 @@ def test_oom_scale_down_does_not_fail_a_worker_that_recycled(
     monkeypatch.setattr(orchestrator, "OOM_RESTART_DELAY_S", 0.0)
     runtime = ParallelBenchmarkRuntime.__new__(ParallelBenchmarkRuntime)
     runtime.config = RuntimeConfig(output_dir=tmp_path, gpu_devices=("0",), replicas=1, concurrency=3)
+    runtime.benchmark = SimpleNamespace()
     failed, recycled, running = _Worker(1), _Worker(0), _Worker(None)
     runtime.workers = {0: failed, 1: recycled, 2: running}
     runtime.worker_contexts = {worker_id: SimpleNamespace(gpu_slot=0) for worker_id in range(3)}
@@ -152,6 +153,55 @@ def test_oom_scale_down_does_not_fail_a_worker_that_recycled(
     assert event["retired_worker_id"] == 2
     assert started == [0]
     assert 1 in runtime.workers
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_cuda_mps_attaches_only_the_workers_of_a_benchmark_that_declares_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: bool
+) -> None:
+    calls: list[str] = []
+
+    class Session:
+        simulator_workers = False
+
+        def client_env(self, gpu_slot: int) -> dict[str, str]:
+            return {"CUDA_MPS_PIPE_DIRECTORY": "/tmp/mps", "CUDA_VISIBLE_DEVICES": str(gpu_slot)}
+
+        def terminate_clients(self, process_group: int) -> None:
+            calls.append(f"terminate {process_group}")
+
+    class Worker:
+        process = SimpleNamespace(pid=42)
+
+        def stop(self) -> None:
+            calls.append("stop")
+
+    session, specs = Session(), []
+    monkeypatch.setattr(orchestrator, "start_process", lambda spec, *_: specs.append(spec) or Worker())
+    runtime = ParallelBenchmarkRuntime.__new__(ParallelBenchmarkRuntime)
+    runtime.config = RuntimeConfig(output_dir=tmp_path, gpu_devices=("3", "5"), replicas=1, concurrency=2)
+    runtime.benchmark = SimpleNamespace(
+        simulator_cuda_mps=declared,
+        worker_process=lambda context: ProcessSpec(
+            ("worker",), env={"CUDA_VISIBLE_DEVICES": context.gpu_device}
+        ),
+    )
+    runtime.server_pool = SimpleNamespace(cuda_mps=session)
+    runtime.state_dir = tmp_path / "state"
+    runtime.workers, runtime.worker_attempts, runtime.worker_start_order = {}, orchestrator.Counter(), {}
+    runtime.next_worker_start_order = 0
+    runtime.worker_contexts = {0: SimpleNamespace(gpu_slot=1, gpu_device="5")}
+
+    runtime._start_worker(0)
+    runtime._stop_workers()
+
+    # Under MPS a simulator selects its GPU by its slot among the session's devices.
+    assert specs[0].env == (
+        {"CUDA_MPS_PIPE_DIRECTORY": "/tmp/mps", "CUDA_VISIBLE_DEVICES": "1"} if declared
+        else {"CUDA_VISIBLE_DEVICES": "5"}
+    )
+    assert session.simulator_workers is declared
+    assert calls == (["terminate 42", "stop"] if declared else ["stop"])
 
 
 def test_an_item_accounts_for_its_episodes_with_records_or_declared_exclusions(tmp_path: Path) -> None:

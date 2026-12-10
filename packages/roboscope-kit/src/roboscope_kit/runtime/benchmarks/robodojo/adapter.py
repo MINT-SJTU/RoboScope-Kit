@@ -36,6 +36,7 @@ class RoboDojoRuntimeConfig:
     compact_physx_buffers: bool = False
     simulator_start_slots: int = 2
     simulator_start_free_gpu_mib: int = 0
+    simulator_cuda_mps: bool = False
 
     def __post_init__(self) -> None:
         if self.suite not in SUITES:
@@ -48,7 +49,7 @@ class RoboDojoRuntimeConfig:
             raise ValueError("RoboDojo shard size and CPU threads must be positive; seed must be nonnegative")
         if any(type(value) is not bool for value in (
             self.async_video, self.unpaced_render, self.control_state_reuse,
-            self.deferred_batch_planner, self.compact_physx_buffers,
+            self.deferred_batch_planner, self.compact_physx_buffers, self.simulator_cuda_mps,
         )):
             raise ValueError("RoboDojo runtime switches must be booleans")
         for name in ("simulator_start_slots", "simulator_start_free_gpu_mib"):
@@ -74,6 +75,11 @@ class RoboDojoRuntimeConfig:
 class RoboDojoBenchmarkAdapter:
     def __init__(self, config: RoboDojoRuntimeConfig) -> None:
         self.config = config
+
+    @property
+    def simulator_cuda_mps(self) -> bool:
+        """Whether ``--cuda-mps`` also runs this run's simulators under the MPS session."""
+        return self.config.simulator_cuda_mps
 
     def work_items(self) -> Sequence[WorkItem]:
         items: list[WorkItem] = []
@@ -138,6 +144,9 @@ class RoboDojoBenchmarkAdapter:
             ),
             cwd=self.config.benchmark_root,
             env={
+                # The Worker passes this on to its simulator; under CUDA MPS the runtime replaces it with
+                # the GPU's slot in the MPS session.
+                "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 "OMP_NUM_THREADS": threads,
                 "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads,
@@ -184,6 +193,7 @@ class RoboDojoBenchmarkAdapter:
                 "compact_physx_buffers": self.config.compact_physx_buffers,
                 "simulator_start_slots": self.config.simulator_start_slots,
                 "simulator_start_free_gpu_mib": self.config.simulator_start_free_gpu_mib,
+                "simulator_cuda_mps": self.config.simulator_cuda_mps,
             },
             "bound_hint": "gpu_infer",
         }

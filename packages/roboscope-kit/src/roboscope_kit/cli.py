@@ -1502,7 +1502,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-cache", choices=CACHE_MODES, help="use (default), refresh or off: reuse this host's earlier "
         "K/g search and task times",
     )
-    evaluate.add_argument("--cuda-mps", action="store_true", help="run Policy replicas under CUDA MPS")
+    evaluate.add_argument(
+        "--cuda-mps", action="store_true",
+        help="run Policy replicas, and the simulators of benchmarks that support it (RoboDojo), "
+        "under CUDA MPS",
+    )
     evaluate.add_argument(
         "--profile", action="store_true", help="capture each Worker's first episode with Nsight Systems; "
         "needs --quick-test or --concurrency and --replicas",

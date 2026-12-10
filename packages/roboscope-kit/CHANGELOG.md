@@ -51,6 +51,16 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - Add `examples/latency-policy/`, a synthetic Policy for measuring how a latency-bound workload scales with
   concurrent episodes on RoboDojo.
 
+### Performance
+
+- `--cuda-mps` also runs RoboDojo's simulators under the run's MPS daemon (manifest default
+  `simulator_cuda_mps`, on for RoboDojo), so the many small GPU PhysX kernels of simulators sharing a GPU run
+  concurrently instead of time-slicing it. Each Worker gets the daemon's client environment, with
+  `CUDA_VISIBLE_DEVICES` as the GPU's slot, and its simulators' MPS clients are terminated through the daemon
+  before the Worker is stopped; `result.json` records `cuda_mps.simulator_workers`. With a daemon started by
+  hand, eight RoboDojo Workers on one GPU ran the same 177,350 steps 1.72× faster (3,327 s against 5,723 s);
+  the Kit-integrated path has not been measured yet. Other benchmarks still attach only Policy replicas.
+
 ### Changed
 
 - Exclude a RoboDojo layout that the simulator still does not evaluate after the three passes, as RoboDojo's own

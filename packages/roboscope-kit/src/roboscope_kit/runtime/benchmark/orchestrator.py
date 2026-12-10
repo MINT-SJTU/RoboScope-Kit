@@ -8,13 +8,14 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from contextlib import suppress
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence  # noqa: UP035 - this alias is evaluated by Python 3.8
 
 from .adapters import BenchmarkAdapter, InferenceAdapter, WorkerContext
 from .autotune import ProbeCapacityReached, ProbeLimits, ProbeTimedOut
-from .cuda_mps import CudaMpsSession
+from .cuda_mps import CudaMpsError, CudaMpsSession
 from .nsys import profiled_process
 from .processes import InferencePool, ManagedProcess, ProcessFailureKind, start_process
 from .queue import WorkQueue, atomic_json
@@ -501,6 +502,11 @@ class ParallelBenchmarkRuntime:
         state_path.unlink(missing_ok=True)
         attempt = self.worker_attempts[worker_id]
         spec = self.benchmark.worker_process(context)
+        cuda_mps = self._worker_cuda_mps()
+        if cuda_mps is not None:
+            # The Worker's simulators inherit this environment and become clients of the run's session.
+            spec = replace(spec, env={**spec.env, **cuda_mps.client_env(context.gpu_slot)})
+            cuda_mps.simulator_workers = True
         if self.config.profile:
             report = self.config.output_dir / "profile" / f"worker-{worker_id:03d}-attempt-{attempt:03d}"
             spec = profiled_process(spec, report)
@@ -864,8 +870,24 @@ class ParallelBenchmarkRuntime:
             payload["detail"] = detail
         return payload
 
-    def _remove_worker(self, worker_id: int, managed: ManagedProcess) -> int:
+    def _worker_cuda_mps(self) -> CudaMpsSession | None:
+        """The run's CUDA MPS session when this benchmark runs its simulators under it."""
+        if not getattr(self.benchmark, "simulator_cuda_mps", False):
+            return None
+        # Autotune probes share the pool, and with it the session, without passing the session itself.
+        return getattr(self.server_pool, "cuda_mps", None)
+
+    def _stop_worker(self, managed: ManagedProcess) -> None:
+        cuda_mps = self._worker_cuda_mps()
+        if cuda_mps is not None:
+            # The simulator may still have GPU work; remove it through the daemon before it is signalled.
+            # The group is killed either way, and CudaMpsSession.stop() handles a daemon that fails here.
+            with suppress(CudaMpsError):
+                cuda_mps.terminate_clients(managed.process.pid)
         managed.stop()
+
+    def _remove_worker(self, worker_id: int, managed: ManagedProcess) -> int:
+        self._stop_worker(managed)
         requeued = self.queue.requeue_worker(worker_id)
         self.workers.pop(worker_id)
         return requeued
@@ -970,7 +992,7 @@ class ParallelBenchmarkRuntime:
 
     def _stop_workers(self) -> None:
         for worker_id in sorted(self.workers, reverse=True):
-            self.workers[worker_id].stop()
+            self._stop_worker(self.workers[worker_id])
         self.workers.clear()
 
     def _clear_worker_state(self) -> None:

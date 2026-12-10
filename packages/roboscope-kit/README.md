@@ -598,21 +598,25 @@ shard merging.
 ## CUDA MPS (opt-in)
 
 `--cuda-mps` runs the Policy replicas under NVIDIA CUDA MPS, so replicas sharing a GPU run their kernels
-concurrently instead of taking turns. It is off by default. With it, the runtime:
+concurrently instead of taking turns. A benchmark whose manifest sets `simulator_cuda_mps` (RoboDojo) also runs
+its simulators under it. It is off by default. With it, the runtime:
 
 - starts a private `nvidia-cuda-mps-control` daemon for the visible GPUs with 100% active-thread access, and
   refuses to start if another MPS daemon or server is already running;
-- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client
-  (simulator Workers are not attached);
+- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client;
+- with `simulator_cuda_mps`, gives each Worker the daemon's client environment, which its simulators inherit,
+  and stops their MPS clients through the daemon before stopping the Worker; a simulator connects only once it
+  starts, so its attachment is not checked;
 - runs autotune and the scored pass in the same mode, so `K`/`g` are tuned for MPS;
 - stops a replica's MPS clients through the daemon before stopping or rebuilding it, and shuts the daemon
   down when the run ends;
 - writes daemon logs to `<output-dir>/cuda-mps/` and records the session under `cuda_mps` in `result.json`
-  (`{"enabled": false}` when off).
+  (`{"enabled": false}` when off), with `simulator_workers` telling whether Workers were attached.
 
 The GPU must be in Default or Exclusive-Process compute mode, and the host must provide
-`nvidia-cuda-mps-control`. Replicas pick their GPU by ordinal within the daemon's devices, so a Policy must
-not change `CUDA_VISIBLE_DEVICES`.
+`nvidia-cuda-mps-control`. Replicas and attached simulators pick their GPU by ordinal within the daemon's
+devices, so a Policy must not change `CUDA_VISIBLE_DEVICES`. Under MPS, a fatal GPU error in one client can
+affect the other clients on the same GPU, simulators included.
 
 ## RoboTwin Policy transport
 

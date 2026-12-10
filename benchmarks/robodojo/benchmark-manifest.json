@@ -33,6 +33,7 @@
     "compact_physx_buffers": false,
     "simulator_start_slots": 2,
     "simulator_start_free_gpu_mib": 0,
+    "simulator_cuda_mps": true,
     "negotiated_camera_sizes": true
   },
   "benchmark_protocols": {

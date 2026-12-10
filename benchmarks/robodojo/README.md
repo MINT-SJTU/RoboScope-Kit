@@ -88,6 +88,12 @@ declares step updates. Pending updates finish before the next `act()` or episode
 originate in @QLL-CCDD's RoboDojo work and should be evaluated for correctness and throughput for the
 intended workload.
 
+`simulator_cuda_mps` (on) lets `roboscope eval --cuda-mps` run the simulators, not only the Policy replicas,
+under the run's CUDA MPS daemon, so the GPU PhysX kernels of simulators sharing a GPU run concurrently; see
+[simulator Workers under CUDA MPS](#2026-12-10-simulator-workers-under-cuda-mps). Without `--cuda-mps` it has no
+effect. A runtime built before this default has no `simulator_cuda_mps` in its installed manifest, so its
+simulators are not attached.
+
 The simulator source, IsaacLab, CuRobo, XPolicyLab, package constraints, and the asset dataset are pinned
 by the build script. Its submodule selections keep the upstream installer's `--remote` updates at those
 tested revisions.
@@ -169,6 +175,7 @@ number of Policy replicas. The sections below follow the order of this table.
 | PyRUA-Lean, scripted agent | K=G=7, start slots, compact GPU memory, all 54 tasks | K=G=1, unmodified runtime | 4.81× on `arx_x5`, 3.46× on `arx_x5_randomized` | 162 of 162 verdicts match; images differ no more than between two serial runs | [seven Workers on every task](#2026-11-12-pyrua-lean-with-seven-workers-on-every-task) |
 | PyRUA-Lean, GPT-6.1 Terra | K=G=7, start slots, compact GPU memory, all 42 `arx_x5` tasks | K=G=1, same runtime, 21 of the 42 tasks | estimated 4.8–5.1× | 27 and 29 of 63 successes on the paired tasks | [seven Workers with a real agent](#2026-11-14-pyrua-lean-with-seven-workers-and-a-real-agent) |
 | Latency Policy (synthetic) | K=G=5 | K=G=1 | 4.69× | not applicable: the Policy holds still | [latency-bound Policy](#2026-11-07-latency-bound-policy-synthetic) |
+| Latency Policy (synthetic) | K=8, simulators under a hand-started CUDA MPS daemon | K=8 without MPS, same commit | 1.72× | not compared: the Policy holds still | [simulator Workers under CUDA MPS](#2026-12-10-simulator-workers-under-cuda-mps) |
 
 ### 2026-11-07: `Simate_beta` with one environment per Worker
 
@@ -469,3 +476,25 @@ task.
 - **Limits:** autotune's K=1 evaluation of the 42 tasks reached 33 episodes in about 12,400 s (about 9.6
   episodes/h) before a 4 h guard stopped it. Those are not all 42 tasks, so K=5's gain on the full mix, about
   4.6×, is approximate.
+
+### 2026-12-10: simulator Workers under CUDA MPS
+
+Each RoboDojo simulator runs GPU PhysX and launches about 216 small CUDA kernels per physics substep, so several
+simulators on one GPU time-slice it and each slows down: one simulator's in-episode rate fell from 19 steps/s at
+K=1 to 9.4 steps/s at K=8. Measured on a Google Colab VM with an RTX PRO 6000 Blackwell 96 GB (driver
+580.82.07) and 48 logical CPUs, at Kit commit `f8bf9525` with RoboDojo `a2bf7a7e` and Isaac Sim 5.1. The MPS
+control daemon was started by hand before the run, so every simulator was its client. The Policy was
+[`examples/latency-policy/`](../../examples/latency-policy/README.md) with `--latency-s 0 --chunk 10`, which uses
+no GPU. The tasks were `align_blocks`, `build_tower`, `classify_objects`, `cover_blocks`, `fill_pen_holder`,
+`fasten_screws`, `fill_egg_holder` and `insert_key`, 25 layouts each; both runs evaluated 198 of the 200
+episodes, as RoboDojo excluded 2 layouts.
+
+| K = 8 | Steps | Evaluation | Gain |
+|---|---:|---:|---:|
+| without MPS | 177,350 | 5,723 s | 1.00× |
+| simulators under MPS | 177,350 | 3,327 s | 1.72× |
+
+- **Stability:** no Worker failed, and Isaac Sim's Vulkan rendering kept working beside MPS.
+- **Outcomes:** not compared, because the Policy holds still.
+- **Limits:** one run per side, a Policy that uses no GPU, and one GPU model. The Kit-integrated path
+  (`--cuda-mps` with `simulator_cuda_mps`) has not been measured yet.

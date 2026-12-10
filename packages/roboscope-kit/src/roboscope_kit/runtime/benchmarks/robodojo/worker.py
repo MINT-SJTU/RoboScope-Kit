@@ -425,7 +425,9 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     log_path = logs / f"worker-{args.worker_id:03d}-{item.item_id}.log"
     env = {
         **os.environ,
-        "CUDA_VISIBLE_DEVICES": args.gpu_id,
+        # The Kit sets the Worker's CUDA_VISIBLE_DEVICES to its GPU, or to the GPU's slot in the run's
+        # CUDA MPS session, whose client environment (CUDA_MPS_*) the simulator inherits here.
+        "CUDA_VISIBLE_DEVICES": os.environ.get("CUDA_VISIBLE_DEVICES", args.gpu_id),
         "PYTHONPATH": os.pathsep.join((str(root), str(root / "XPolicyLab"), str(kit_import_root()))),
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
