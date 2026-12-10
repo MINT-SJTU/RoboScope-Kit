@@ -526,6 +526,11 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     for layout, row in sorted(rows.items()):
         success, steps = row.get("success"), row.get("roboscope_steps")
         score, elapsed = row.get("score"), row.get("roboscope_elapsed_s")
+        error = row.get("error")
+        if error is not None and success is False:
+            # RoboDojo records an episode that raised as a failed episode, without the Kit's step fields.
+            steps = steps if type(steps) is int else 0
+            elapsed = elapsed if isinstance(elapsed, (int, float)) else 0.0
         if (type(success) is not bool or type(steps) is not int or steps < 0
                 or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 1
                 or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0):
@@ -536,7 +541,8 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             steps=steps,
             elapsed_s=float(elapsed),
             metadata={"task": task, "layout_id": layout, "score": float(score),
-                      "evaluator_num_envs": envs_by_layout[layout]},
+                      "evaluator_num_envs": envs_by_layout[layout],
+                      **({"error": str(error)} if error is not None else {})},
         ))
     return WorkResult(
         item_id=item.item_id,

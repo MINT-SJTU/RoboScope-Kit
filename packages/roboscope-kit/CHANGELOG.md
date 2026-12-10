@@ -57,6 +57,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   published). RoboDojo now writes videos on a background thread itself, so the `async_video` switch has no
   further effect and its patch is removed. Rebuild RoboDojo runtimes; results are not comparable with the
   previous pin, whose success checks and evaluation layouts differ.
+- RoboDojo episodes that raise inside the simulator count as failed episodes, as in RoboDojo's own evaluation;
+  the record's metadata carries the error text.
 
 ## 0.13.0 - 2026-12-10
 
