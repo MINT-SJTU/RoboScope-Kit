@@ -1,7 +1,7 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""Task protocol at RoboDojo revision f57e1633ffed59761bc8e568cfe7530c4b33381c."""
+"""Task protocol at RoboDojo revision a2bf7a7e640eea2d9df9e8d8b967c809d079ad13."""
 
 TASK_EPISODES = {
     'align_blocks': 50,

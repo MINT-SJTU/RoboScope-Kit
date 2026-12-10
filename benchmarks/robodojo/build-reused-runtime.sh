@@ -12,7 +12,7 @@ base_python="${base_root}/env/bin/python"
 asset_source="${ROBODOJO_ASSET_SOURCE:?set ROBODOJO_ASSET_SOURCE to a read-only pinned asset tree}"
 wheelhouse="${ROBODOJO_WHEELHOUSE:?set ROBODOJO_WHEELHOUSE to the Kit wheel and missing dependency wheels}"
 inventory="${ROBODOJO_ASSET_INVENTORY:?set ROBODOJO_ASSET_INVENTORY to the verified asset inventory}"
-source_commit=f57e1633ffed59761bc8e568cfe7530c4b33381c
+source_commit=a2bf7a7e640eea2d9df9e8d8b967c809d079ad13
 unset PYTHONPATH PYTHONHOME VIRTUAL_ENV CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL || true
 export PYTHONNOUSERSITE=1
 [[ -x "${base_python}" && -d "${asset_source}" && -d "${wheelhouse}" && -f "${inventory}" ]] || {
@@ -82,7 +82,7 @@ apply_once() {
 }
 apply_once "${source_root}" "${builder_dir}/patches/layout-shards.patch"
 apply_once "${source_root}" "${builder_dir}/patches/policy-bridge.patch"
-for name in async-video unpaced-render physics-threads control-state deferred-batch-planner \
+for name in unpaced-render physics-threads control-state deferred-batch-planner \
     compact-physx-buffers; do
   apply_once "${source_root}" "${builder_dir}/patches/${name}.patch"
 done
@@ -130,7 +130,7 @@ import hashlib, importlib.metadata as md, json, pathlib, sys
 path, base, inventory, wheel = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
 packages = sorted((d.metadata['Name'], d.version) for d in md.distributions() if d.metadata.get('Name'))
 payload = {'base_runtime': base, 'base_prefix': sys.base_prefix, 'packages': packages,
-           'robodojo_revision': 'f57e1633ffed59761bc8e568cfe7530c4b33381c',
+           'robodojo_revision': 'a2bf7a7e640eea2d9df9e8d8b967c809d079ad13',
            'isaaclab_revision': 'afca7b09d60d8beb9c1cb28b43066499940b969b',
            'curobo_revision': '895c6517243f8cb091c73c018c8167192d39599a',
            'xpolicylab_revision': 'c7479d6fb014b0a23dfc292ef214eb1990f27029',

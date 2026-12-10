@@ -1,12 +1,6 @@
 --- a/env/planner_manager/curobo_planner.py
 +++ b/env/planner_manager/curobo_planner.py
-@@ -1,4 +1,5 @@
- from copy import deepcopy
-+import os
- 
- from curobo.batch_motion_planner import BatchMotionPlanner, MotionPlannerCfg
- from curobo.inverse_kinematics import InverseKinematics, InverseKinematicsCfg
-@@ -19,6 +20,10 @@
+@@ -21,6 +21,10 @@
  from env.global_configs import BATCH_NUM
  from utils.transformer import calculate_target_pose
  
@@ -17,7 +11,7 @@
  _curobo_runtime.cuda_graph_reset = True
  
  
-@@ -76,8 +81,8 @@
+@@ -78,8 +82,8 @@
  
          self.motion_planner = MotionPlanner(self._build_motion_planner_cfg(1))
          self.motion_planner.warmup(enable_graph=self.use_graph_planner, num_warmup_iterations=5)
@@ -28,7 +22,7 @@
  
          planner_joint_names = list(self.motion_planner.joint_names)
          if planner_joint_names != self.cspace_joint_names:
-@@ -99,7 +104,8 @@
+@@ -101,7 +105,8 @@
  
          # Pre-compute pad-slot tensors for BatchMotionPlanner.plan_pose
          # (TrajOpt requires inputs at exactly max_batch_size).
@@ -38,7 +32,7 @@
  
          if self.use_cuda_graph:
              self._prewarm_alternate_modes()
-@@ -110,8 +116,8 @@
+@@ -112,8 +117,8 @@
                  self.ik_solver.destroy()
              if hasattr(self, "motion_planner"):
                  self.motion_planner.destroy()
@@ -49,7 +43,7 @@
          except Exception:
              pass
  
-@@ -538,6 +544,19 @@
+@@ -553,6 +558,19 @@
              max_goalset=1,
          )
  
@@ -69,7 +63,7 @@
      def _build_batch_pad_templates(self):
          """Pre-compute pad-slot tensors for ``BatchMotionPlanner.plan_pose``.
  
-@@ -590,6 +609,30 @@
+@@ -605,6 +623,30 @@
          except Exception:
              pass
  
@@ -100,11 +94,10 @@
          try:
              batch_position = self.motion_planner_batch.default_joint_state.position.view(1, -1).repeat(
                  self._batch_max_size, 1
-@@ -612,26 +655,6 @@
-             )
+@@ -628,26 +670,6 @@
          except Exception:
              pass
--
+ 
 -        try:
 -            ik_retract = self.ik_solver.default_joint_state.clone().unsqueeze(0)
 -            ik_js = JointState.from_position(
@@ -124,6 +117,7 @@
 -            )
 -        except Exception:
 -            pass
- 
+-
      def _pad_to_batch_size(self, goal_tool_poses, current_state):
          """Pad goal/current to exactly ``self._batch_max_size``.
+ 

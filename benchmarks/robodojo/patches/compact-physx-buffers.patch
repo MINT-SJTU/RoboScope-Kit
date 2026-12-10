@@ -21,20 +21,21 @@
  
      def close(self):
 +        roboscope_physx_buffers.report()
-         try:
-             import omni.timeline
- 
+         # IsaacLab's backend owns the timeline STOP subscription.  Closing the
+         # timeline first dispatches that callback while the backend still has
+         # live PhysX views, which can hang or invalidate resources underneath
 --- a/env/environment/isaac/direct_rl_env.py
 +++ b/env/environment/isaac/direct_rl_env.py
-@@ -1,5 +1,7 @@
+@@ -2,6 +2,8 @@
+ 
  from isaaclab.envs.direct_rl_env import DirectRLEnv
  
 +import roboscope_physx_buffers
 +
  
  class CustomDirectRLEnv(DirectRLEnv):
-     def sim_step(self, render: bool = True):
-@@ -9,6 +11,7 @@
+     post_physics_step_callback: Callable[[], None] | None = None
+@@ -13,6 +15,7 @@
              self._sim_step_counter += 1
              self.scene.write_data_to_sim()
              self.sim.step(render=False)

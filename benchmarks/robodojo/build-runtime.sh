@@ -60,7 +60,7 @@ ENV_ROOT="${CONDA_ROOT}/envs/RoboDojo"
 TOOLS_ROOT="${INSTALL_ROOT}/tools"
 BUILD_TOOLS_ROOT="${INSTALL_ROOT}/build-tools"
 SOURCE_URL="https://github.com/RoboDojo-Benchmark/RoboDojo.git"
-SOURCE_COMMIT="f57e1633ffed59761bc8e568cfe7530c4b33381c"
+SOURCE_COMMIT="a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/24.11.3-2/Miniforge3-24.11.3-2-Linux-x86_64.sh"
 MINIFORGE_SHA256="65af53dad30b3fcbd1cb1d4ad62fd3a86221464754844544558aae3a28795189"
 
@@ -231,7 +231,7 @@ apply_once() {
 }
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/layout-shards.patch"
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/policy-bridge.patch"
-for name in async-video unpaced-render physics-threads control-state camera-sizes deferred-batch-planner \
+for name in unpaced-render physics-threads control-state camera-sizes deferred-batch-planner \
     compact-physx-buffers; do
   apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/${name}.patch"
 done

@@ -17,7 +17,7 @@ from roboscope_kit.runtime.benchmark.selection import Selection, select
 from .adapter import RoboDojoBenchmarkAdapter, RoboDojoRuntimeConfig
 from .tasks import SUITES, TASK_EPISODES
 
-SOURCE_REVISION = "f57e1633ffed59761bc8e568cfe7530c4b33381c"
+SOURCE_REVISION = "a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
 
 
 class RoboDojoBenchmarkFactory:

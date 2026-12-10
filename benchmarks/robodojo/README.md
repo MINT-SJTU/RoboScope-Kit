@@ -78,7 +78,8 @@ declare `step_observation_updates=("robodojo",)` and implement `observe(Observat
 first observation of a chunk, and `observe()` receives the intermediate observations in step order.
 
 The manifest also exposes the experimental `async_video`, `unpaced_render`, and `control_state_reuse`
-switches, plus `physics_threads` (1, 4 or 8). They are disabled by default. `observation_queue_size` defaults
+switches, plus `physics_threads` (1, 4 or 8). They are disabled by default; `async_video` no longer changes
+anything, because the pinned RoboDojo always writes videos on a background thread. `observation_queue_size` defaults
 to 0 (synchronous) and can be set to 1–10 for bounded asynchronous observation delivery when the Policy
 declares step updates. Pending updates finish before the next `act()` or episode end. These candidates
 originate in @QLL-CCDD's RoboDojo work and should be evaluated for correctness and throughput for the

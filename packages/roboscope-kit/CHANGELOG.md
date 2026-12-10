@@ -51,6 +51,13 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - Add `examples/latency-policy/`, a synthetic Policy for measuring how a latency-bound workload scales with
   concurrent episodes on RoboDojo.
 
+### Changed
+
+- Pin RoboDojo `a2bf7a7e` and its asset dataset revision `7289160f` (the previous asset revision is no longer
+  published). RoboDojo now writes videos on a background thread itself, so the `async_video` switch has no
+  further effect and its patch is removed. Rebuild RoboDojo runtimes; results are not comparable with the
+  previous pin, whose success checks and evaluation layouts differ.
+
 ## 0.13.0 - 2026-12-10
 
 ### Added
