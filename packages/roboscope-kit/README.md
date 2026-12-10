@@ -432,8 +432,8 @@ PolicyCapabilities(..., image_sizes=[(224, 224), ANY_SIZE])  # prefer 224 x 224
 PolicyCapabilities(..., image_sizes={"images.wrist": [(128, 160), ANY_SIZE]})  # one camera
 ```
 
-Cameras that share one size, such as RoboCasa365's three, take the first size all of them accept, so a
-mapping should name every camera of the group.
+Cameras that share one size, such as RoboCasa365's three and RoboTwin's in central rendering, take the
+first size all of them accept, so a mapping should name every camera of the group.
 
 Without `image_sizes` every camera keeps the benchmark's size, as before. When no listed size can be
 rendered, the run stops before any Worker starts and names what each side supports. LIBERO and LIBERO-Pro
@@ -453,10 +453,13 @@ horizontal field of view (RoboDojo keeps 480 x 640 on a runtime built before thi
 with the new `build-runtime.sh`, and other RoboDojo sizes need roboscope-kit 0.8.0b83 or later in the Policy
 environment); RoboTwin renders its head and wrist cameras at 64 to 1024 pixels per side with the vertical
 field of view of its task config, so the horizontal view follows the aspect ratio (at 224 x 224 the
-horizontal field of view narrows from about 48° to 37°). RoboTwin keeps 240 x 320 with
-`render_mode: central` and on a runtime built before this release until it is rebuilt, and other RoboTwin
-sizes need roboscope-kit 0.8.0b83 or later in the Policy environment; the other benchmarks render their own
-size only. Sizes that differ from the benchmark's own are recorded in
+horizontal field of view narrows from about 48° to 37°). Native rendering negotiates each camera
+independently; `render_mode: central` negotiates one shared size for all three. Rebuild existing runtimes
+with `roboscope build robotwin <install-dir>` to enable central sizes (the manifest then declares
+`negotiated_central_camera_sizes: true`); older runtimes keep 240 x 320. Central sizes also need a Policy
+environment that supports shared-size negotiation; older servers keep 240 x 320. Other RoboTwin sizes
+in native mode need roboscope-kit 0.8.0b83 or later in the Policy environment; the other benchmarks render
+their own size only. Sizes that differ from the benchmark's own are recorded in
 `policy_io.image_sizes`, and `policy_io.canonical_observations` is then `false`, so such results are not
 mixed with results under the benchmark's protocol. Inside `load()`,
 `context.benchmark` still carries the benchmark's own sizes.

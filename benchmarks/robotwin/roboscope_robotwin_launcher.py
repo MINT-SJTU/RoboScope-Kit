@@ -1150,7 +1150,7 @@ def _close_active_models() -> None:
 
 
 # Cameras a Policy negotiated away from the task config's size: a JSON object {camera name: [height,
-# width]} set by the Kit's RoboTwin worker for native rendering. The task_config files, which the frozen
+# width]} set by the Kit's RoboTwin worker. The task_config files, which the frozen
 # seed protocol hashes, stay unchanged. The same constant is CAMERA_SIZES_ENV in the Kit's robotwin/worker.py.
 CAMERA_SIZES_ENV = "ROBOTWIN_CAMERA_SIZES"
 SIZED_CAMERAS = ("head_camera", "left_camera", "right_camera")
@@ -1350,6 +1350,10 @@ def _release_task_scene(namespace: dict) -> None:
 
     namespace.clear()
     gc.collect()
+    if os.environ.get("ROBOTWIN_RENDER_SERVICE"):
+        # CPU-only evaluators never initialize a renderer. SAPIEN clear_cache() can segfault there;
+        # the render service owns and clears the GPU resources.
+        return
     sapien_module = sys.modules.get("sapien")
     render = getattr(sapien_module, "render", None)
     clear_cache = getattr(render, "clear_cache", None)
@@ -1450,8 +1454,6 @@ def main():
     if os.environ.get("ROBOTWIN_DISABLE_VIDEO") == "1":
         disable_video_logging()
     render_service = os.environ.get("ROBOTWIN_RENDER_SERVICE")
-    if render_service and os.environ.get(CAMERA_SIZES_ENV):
-        raise RuntimeError("RoboTwin central rendering renders the task config's camera sizes only")
     if render_service:
         # Central rendering: this process simulates on the CPU and its render service on the GPU builds
         # the same scene, with the cameras of the lean-camera and skip-unread patches below.
@@ -1460,7 +1462,9 @@ def main():
             raise RuntimeError("RoboTwin central rendering requires qpos actions, a seed cache and video off")
         import roboscope_robotwin_render
 
-        roboscope_robotwin_render.install_worker(robotwin_root, render_service)
+        roboscope_robotwin_render.install_worker(
+            robotwin_root, render_service, camera_sizes=camera_sizes_from_env()
+        )
     else:
         # Share one SAPIEN Engine/Renderer across episodes in this process (the
         # dominant per-episode cost is rebuilding the engine + RT pipeline).

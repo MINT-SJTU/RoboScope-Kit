@@ -826,15 +826,17 @@ def benchmark_camera_support(
             )
     elif (benchmark.name == BenchmarkName.ROBOTWIN.value
           and (defaults or {}).get("negotiated_camera_sizes") is True
-          and (defaults or {}).get("render_mode", "native") == "native"):
-        # A runtime built before negotiated sizes has an older launcher, which renders the task config's
-        # size whatever the Kit asks; its manifest has no negotiated_camera_sizes flag. Central rendering
-        # renders the task config's size too.
+          and ((defaults or {}).get("render_mode", "native") == "native"
+               or (defaults or {}).get("negotiated_central_camera_sizes") is True)):
+        # Older runtimes can size native cameras only. Central sizes also need the updated launcher
+        # and render service; build-runtime.sh copies both with the manifest that advertises them.
+        central = (defaults or {}).get("render_mode", "native") == "central"
         for feature in ROBOTWIN_CAMERA_FEATURES:
             table[feature] = CameraSupport(
                 canonical=ROBOTWIN_CANONICAL_IMAGE_SIZE,
                 min_size=ROBOTWIN_MIN_IMAGE_SIZE,
                 max_size=ROBOTWIN_MAX_IMAGE_SIZE,
+                size_group="robotwin.cameras" if central else None,
             )
     return table
 

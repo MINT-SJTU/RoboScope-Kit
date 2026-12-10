@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from roboscope_kit.benchmark_specs import ROBOTWIN_CANONICAL_IMAGE_SIZE
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
 
 from .render_service import RoboTwinRenderServices
@@ -158,9 +159,12 @@ class RoboTwinBenchmarkAdapter:
         if self.config.render_mode == "central":
             if action_type != "qpos":
                 raise ValueError("RoboTwin central rendering supports qpos actions only")
-            if image_sizes:
-                # benchmark_camera_support offers RoboTwin's camera ranges for native rendering only.
-                raise ValueError("RoboTwin central rendering renders the task config's camera sizes only")
+            sizes = {
+                image_sizes.get(feature, ROBOTWIN_CANONICAL_IMAGE_SIZE)
+                for feature, _flag in ROBOTWIN_CAMERA_SIZE_FLAGS
+            }
+            if len(sizes) != 1:
+                raise ValueError("RoboTwin central rendering needs one image size for all three cameras")
             if self.render_services is None:
                 assert self.config.render_service_path is not None
                 self.render_services = RoboTwinRenderServices(

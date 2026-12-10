@@ -60,7 +60,67 @@ rejected before the run starts. Service logs are written to `<output-dir>/render
 Autotune selects `K`/`g` for the configured mode. Use `--cuda-mps` with it: with only the services' renderers
 on the GPU, MPS lets Policy replicas overlap (+4–7%), while in native mode it added 0.9%.
 
+## Camera sizes
+
+The head and both wrist cameras share one RGB buffer shape, so central rendering negotiates one common
+`(height, width)` from 64 to 1024 pixels per side for all three cameras. A flat Policy
+`image_sizes=[(224, 224), ANY_SIZE]` requests that size for every camera. A mapping must list an accepted
+common size for every camera; a head-only preference with `ANY_SIZE` falls back to 240 x 320, and
+incompatible strict preferences fail during negotiation, before an evaluator or render service starts.
+
+The service creates cameras at the negotiated size, keeping the task config's vertical field of view,
+clipping planes and camera poses; it does not resize rendered images. Each episode sends its sizes in
+the recorded camera event, so separate clients or consecutive episodes can use different sizes on the
+same service. The shared-memory image buffer grows when needed. With no negotiated size, the original
+camera event and the default 240 x 320 rendering are unchanged. Noncanonical sizes are recorded under
+`policy_io.image_sizes` and `policy_io.canonical_observations: false`.
+
+Existing runtimes need `roboscope build robotwin <install-dir>` to refresh their launcher, render service
+and manifest (`defaults.negotiated_central_camera_sizes: true`). Older runtimes, or Policy servers without
+`shared_sizes` negotiation, keep the canonical size. Native rendering continues to negotiate the three
+cameras independently.
+
 ## Measurements
+
+### Negotiated camera sizes (2026-12-10)
+
+Correctness check on one RTX 4090 (49,140 MiB, driver 595.71.05, driver-reported CUDA 13.2),
+Xeon Platinum 8470Q with a 20-core quota, Kit 0.13.0.dev0 based on `c70060e`, the pinned
+`build-runtime.sh` runtime (Python 3.8.20, SAPIEN 3.0.0b1), and the public StarVLA
+`Qwen3-VL-OFT-RoboTwin2-All` checkpoint at `steps_140000` (action horizon and observation stride 50).
+Seven runs each evaluated `demo_clean` tasks `adjust_bottle,stack_blocks_two`, two episodes per task,
+with K2/G1, one service per GPU in central mode, strict evaluation, MPS off and the run cache off.
+
+| Comparison | Actual image size (H x W) | Matching outcomes and terminal steps | Successes / total steps, each side | Matching Policy requests |
+| --- | --- | --- | --- | --- |
+| Default central baseline vs. updated central | 240 x 320 | 4/4 | 4 / 791 | 18/18 |
+| Native vs. central, flat `[(224, 224)]` | 224 x 224 | 4/4 | 2 / 1,819 | 38/38 |
+| Native vs. central, flat `[(128, 160)]` | 128 x 160 | 4/4 | 4 / 831 | 19/19 |
+| Default central vs. head-only `[(224, 224), ANY_SIZE]` | 240 x 320 | 4/4 | 4 / 791 | 18/18 |
+
+Every request in each pair matched on hashes of all three RGB images, the complete Policy input and
+the output action chunk; the executed action arrays were also exactly equal. Noncanonical runs recorded
+all three sizes and `canonical_observations: false`; the default and fallback recorded an empty size map
+and `canonical_observations: true`. This is a partial correctness check, not a full-suite or speed result.
+
+Untouched `c70060e` central workers segfaulted in `sapien.render.clear_cache()` after their first completed
+episode because they have no local renderer. The completed default baseline therefore uses only the
+CPU-worker cleanup guard from this change, with the original main render service and no camera-size
+changes. Completed traces from the two distinct episodes reached by untouched main also matched the
+updated run on every input, output chunk and executed action. The cleanup guard leaves native cleanup
+and the render service's GPU-cache cleanup in place.
+
+The runs used the following command with a separate runtime manifest per arm (selecting native/central,
+one service, and the baseline/updated launcher and service). A subclass of the real StarVLA Policy only
+replaced `PolicyCapabilities.image_sizes` with the preference shown above; model inference was unchanged:
+
+```bash
+roboscope eval robotwin demo_clean --runtime "$ARM/benchmark-manifest.json" \
+  --checkpoint "$CHECKPOINT" --policy "$MODEL_PYTHON $SIZED_POLICY" \
+  --tasks adjust_bottle,stack_blocks_two --episodes 2 \
+  --concurrency 2 --replicas 1 --eval-mode strict --run-cache off \
+  --output-dir "$ARM/run"
+```
 
 ### 500 episodes (50 tasks × 10)
 

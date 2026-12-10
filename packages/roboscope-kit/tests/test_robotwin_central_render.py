@@ -82,7 +82,9 @@ def _config(**overrides) -> RoboTwinRuntimeConfig:
     return RoboTwinRuntimeConfig(**values)
 
 
-def _context(tmp_path: Path, *, representation: str = "robotwin.qpos-v1") -> WorkerContext:
+def _context(
+    tmp_path: Path, *, representation: str = "robotwin.qpos-v1", image_sizes=None
+) -> WorkerContext:
     return WorkerContext(
         worker_id=0,
         gpu_slot=0,
@@ -96,6 +98,7 @@ def _context(tmp_path: Path, *, representation: str = "robotwin.qpos-v1") -> Wor
         execution_contract=roboscope_kit.PolicyExecutionContract(
             benchmark="robotwin",
             action_representation=representation,
+            image_sizes=image_sizes or {},
         ),
     )
 
@@ -464,3 +467,150 @@ def test_state_digest_covers_entity_and_camera_poses(render_module) -> None:
     moved[1, 2] = 1e-3
     assert render_module.state_digest(moved, cameras) != digest
     assert render_module.state_digest(bodies, cameras[:2]) != digest
+
+
+# --------------------------------------------------------------------------- negotiated camera sizes
+
+CENTRAL_SIZES = {
+    "render_mode": "central",
+    "negotiated_camera_sizes": True,
+    "negotiated_central_camera_sizes": True,
+}
+CAMERA_FEATURES = ("images.head", "images.left_wrist", "images.right_wrist")
+
+
+def _negotiate_sizes(preferences, server_features=None):
+    from roboscope_kit.benchmark_specs import benchmark_camera_support
+    from roboscope_kit.image_sizes import camera_support_for_server
+
+    spec = roboscope_kit.get_benchmark_spec("robotwin", "demo_clean")
+    support = benchmark_camera_support(spec, CENTRAL_SIZES)
+    if server_features is not None:
+        support = camera_support_for_server(spec, support, server_features)
+    capabilities = roboscope_kit.PolicyCapabilities(
+        supported_benchmarks=("robotwin",), required_features=(), image_sizes=preferences,
+    )
+    return roboscope_kit.negotiate_policy_action_contract(
+        spec, capabilities, camera_support=support,
+    ).image_sizes
+
+
+@pytest.mark.parametrize(("preferences", "expected"), [
+    (None, {}),
+    ([(240, 320)], {}),
+    ([(224, 224)], dict.fromkeys(CAMERA_FEATURES, (224, 224))),
+    ([(128, 160), "any"], dict.fromkeys(CAMERA_FEATURES, (128, 160))),
+    ({"images.head": [(224, 224), "any"]}, {}),
+    ({"images.head": [(224, 224), "any"], "images.left_wrist": [(128, 160), "any"],
+      "images.right_wrist": [(224, 224), "any"]}, {}),
+    ({"images.head": [(224, 224)], "images.left_wrist": [(128, 160), (224, 224)],
+      "images.right_wrist": [(224, 224)]}, dict.fromkeys(CAMERA_FEATURES, (224, 224))),
+    ([(2048, 2048), "any"], {}),
+])
+def test_central_cameras_negotiate_one_shared_size(preferences, expected) -> None:
+    assert _negotiate_sizes(preferences) == expected
+
+
+def test_central_incompatible_sizes_are_refused_during_negotiation() -> None:
+    with pytest.raises(ValueError, match=r"size group 'robotwin.cameras'.*images.left_wrist not listed"):
+        _negotiate_sizes({"images.head": [(224, 224)]})
+    with pytest.raises(ValueError, match="no size is accepted by every camera"):
+        _negotiate_sizes({"images.head": [(128, 160)], "images.left_wrist": [(224, 224)],
+                          "images.right_wrist": [(224, 224)]})
+
+
+def test_central_camera_ranges_need_shared_sizes_support_in_the_policy_server() -> None:
+    from roboscope_kit.image_sizes import IMAGE_SIZE_FEATURES
+
+    old_server = frozenset(IMAGE_SIZE_FEATURES) - {"shared_sizes"}
+    assert _negotiate_sizes([(224, 224), "any"], old_server) == {}
+    with pytest.raises(ValueError, match="renders only 240x320"):
+        _negotiate_sizes([(224, 224)], old_server)
+
+
+def test_central_worker_forwards_all_negotiated_camera_sizes(tmp_path: Path) -> None:
+    services = _services(tmp_path)
+    adapter = RoboTwinBenchmarkAdapter(_config(
+        benchmark_python=Path(sys.executable), robotwin_root=tmp_path,
+        render_service_path=services.script,
+    ))
+    try:
+        spec = adapter.worker_process(_context(
+            tmp_path, image_sizes=dict.fromkeys(CAMERA_FEATURES, (128, 160)),
+        ))
+        for flag in ("--head-size", "--left-wrist-size", "--right-wrist-size"):
+            assert spec.command[spec.command.index(flag) + 1] == "128x160"
+        assert "--render-service" in spec.command
+    finally:
+        adapter.close()
+
+
+def test_central_worker_refuses_inconsistent_contract_before_starting_service(tmp_path: Path) -> None:
+    adapter = RoboTwinBenchmarkAdapter(_config())
+    with pytest.raises(ValueError, match="one image size for all three cameras"):
+        adapter.worker_process(_context(tmp_path, image_sizes={"images.head": (224, 224)}))
+    assert adapter.render_services is None
+
+
+def test_episode_scene_uses_its_camera_event_sizes_and_resizes_shared_memory(
+    render_module, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+
+    class Scene:
+        def __init__(self, systems):
+            pass
+
+        def add_camera(self, name, **kwargs):
+            calls.append((name, kwargs))
+            return SimpleNamespace(entity=object(), **kwargs)
+
+    class Camera:
+        collect_wrist_camera = True
+
+        def __init__(self, **kwargs):
+            pass
+
+        def load_camera(self, scene):
+            self.left_camera = scene.add_camera(
+                "left_camera", width=320, height=240, fovy=0.6, near=0.1, far=100,
+            )
+            self.right_camera = scene.add_camera(
+                "right_camera", width=320, height=240, fovy=0.6, near=0.1, far=100,
+            )
+            self.static_camera_name = ["head_camera", "front_camera"]
+            self.static_camera_list = [
+                scene.add_camera(name, width=320, height=240, fovy=0.6, near=0.1, far=100)
+                for name in self.static_camera_name
+            ]
+
+        def get_config(self):
+            return dict.fromkeys([*self.static_camera_name, "left_camera", "right_camera"], {})
+
+    sapien = types.ModuleType("sapien")
+    sapien.Scene = Scene
+    sapien.render = SimpleNamespace(RenderSystem=object)
+    monkeypatch.setitem(sys.modules, "sapien", sapien)
+    camera_module = types.ModuleType("envs.camera.camera")
+    camera_module.Camera = Camera
+    monkeypatch.setitem(sys.modules, "envs.camera.camera", camera_module)
+    state = render_module._ClientState()
+    realizer = render_module.Realizer()
+    try:
+        # Consecutive episodes may belong to different contracts; no service-global size is reused.
+        for size in ((128, 160), (480, 640), (240, 320)):
+            calls.clear()
+            event = {"kind": "cameras", "kwargs": {"__dict__": []}}
+            if size != (240, 320):
+                event["sizes"] = dict.fromkeys(("head_camera", "left_camera", "right_camera"), size)
+            scene = render_module.EpisodeScene({"events": [event]}, realizer)
+            assert scene.image_shape == (3, *size, 3)
+            state.allocate(scene.image_shape)
+            assert state.images.shape == scene.image_shape
+            for name, kwargs in calls:
+                expected = (240, 320) if name == "front_camera" else size
+                assert (kwargs.pop("height"), kwargs.pop("width")) == expected
+                assert kwargs == {"fovy": 0.6, "near": 0.1, "far": 100}
+            scene.close()
+    finally:
+        state.release()
