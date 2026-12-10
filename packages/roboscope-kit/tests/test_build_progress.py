@@ -488,3 +488,102 @@ def test_modified_build_scripts_bash_syntax(relative: str) -> None:
     script = REPO_ROOT / relative
     result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_concurrent_download_same_target_serialized(tmp_path: Path) -> None:
+    payload = os.urandom(3 * 1024 * 1024)
+    digest = hashlib.sha256(payload).hexdigest()
+    target = tmp_path / "shared.bin"
+
+    with _ConcurrentRangeServer({"/shared.bin": payload}, delay_s=0.015) as srv:
+        url = srv.url("/shared.bin")
+        # Launch two independent child processes racing for the exact same output path.
+        cmd = [
+            sys.executable,
+            "-m",
+            "roboscope_kit.build_fetch",
+            "get",
+            "--url",
+            url,
+            "--sha256",
+            digest,
+            "--output",
+            str(target),
+            "--connections",
+            "2",
+        ]
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "packages/roboscope-kit/src")}
+        p1 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        p2 = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        out1, err1 = p1.communicate(timeout=30)
+        out2, err2 = p2.communicate(timeout=30)
+        assert p1.returncode == 0, f"p1 failed: {out1}\n{err1}"
+        assert p2.returncode == 0, f"p2 failed: {out2}\n{err2}"
+        assert target.read_bytes() == payload
+        assert not target.with_name(f"{target.name}.part").exists()
+
+
+def test_run_build_command_interrupt_reaps_grandchild_process_group(tmp_path: Path) -> None:
+    import signal
+
+    pid_file = tmp_path / "grandchild.pid"
+    install_dir = tmp_path / "rt"
+    install_dir.mkdir()
+    script = tmp_path / "spawn-grandchild.sh"
+    script.write_text(
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+sleep 60 &
+echo $! > "{pid_file}"
+echo "grandchild-started"
+wait
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    runner_code = f"""
+import os, pty, sys
+from pathlib import Path
+from roboscope_kit import build_ui
+
+master_fd, slave_fd = pty.openpty()
+os.environ.pop("NO_COLOR", None)
+os.environ["TERM"] = "xterm-256color"
+try:
+    with os.fdopen(slave_fd, "w", encoding="utf-8") as stream:
+        build_ui.run_build_command(
+            ["bash", {str(script)!r}],
+            env=dict(os.environ),
+            benchmark="demo",
+            install_dir=Path({str(install_dir)!r}),
+            stream=stream,
+        )
+finally:
+    os.close(master_fd)
+"""
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "packages/roboscope-kit/src")}
+    proc = subprocess.Popen([sys.executable, "-c", runner_code], env=env, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10.0
+        while not pid_file.is_file() or not pid_file.read_text(encoding="utf-8").strip():
+            assert time.monotonic() < deadline, "grandchild did not start in time"
+            time.sleep(0.05)
+        grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        os.kill(proc.pid, signal.SIGINT)
+        proc.wait(timeout=15)
+
+        # Grandchild must already be dead (no orphan surviving SIGINT).
+        alive = True
+        for _ in range(20):
+            try:
+                os.kill(grandchild_pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        assert not alive, f"orphan grandchild PID {grandchild_pid} survived SIGINT"
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()

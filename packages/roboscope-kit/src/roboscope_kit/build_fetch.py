@@ -18,20 +18,27 @@ Every ``build-runtime.sh`` runs with ``KIT_PYTHON`` importing ``roboscope_kit``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
 import os
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 EVENTS_ENV = "ROBOSCOPE_BUILD_EVENTS"
 JOBS_ENV = "ROBOSCOPE_BUILD_JOBS"
@@ -49,6 +56,44 @@ PROGRESS_INTERVAL_S = 0.1
 META_SCHEMA_VERSION = 1
 
 _EVENT_LOCK = threading.Lock()
+_TARGET_LOCKS_GUARD = threading.Lock()
+_TARGET_LOCKS: dict[str, threading.Lock] = {}
+
+
+@contextlib.contextmanager
+def _target_lock(target: Path) -> Iterator[None]:
+    """Serialize concurrent downloads targeting the same output file across threads and processes."""
+
+    key = str(target.resolve())
+    with _TARGET_LOCKS_GUARD:
+        tlock = _TARGET_LOCKS.get(key)
+        if tlock is None:
+            tlock = threading.Lock()
+            _TARGET_LOCKS[key] = tlock
+
+    with tlock:
+        if fcntl is None:
+            yield
+            return
+        uid_suffix = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
+        lock_dir = Path(tempfile.gettempdir()) / f"roboscope-fetch-locks{uid_suffix}"
+        try:
+            lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            lock_path = lock_dir / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]}.lock"
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            lock_fd = -1
+        if lock_fd < 0:
+            yield
+            return
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(lock_fd)
 
 
 class FetchError(RuntimeError):
@@ -600,6 +645,42 @@ def download_file(
     def on_verify(seen: int, total: int) -> None:
         report(state="verifying", downloaded=seen, total=total, resumed=0, speed_bps=0.0, streams=0)
 
+    with _target_lock(target):
+        return _download_file_locked(
+            url_list=url_list,
+            target=target,
+            part_path=part_path,
+            meta_path=meta_path,
+            display=display,
+            conn_count=conn_count,
+            sha256=sha256,
+            expected_bytes=expected_bytes,
+            chunk_size=chunk_size,
+            max_attempts=max_attempts,
+            timeout_s=timeout_s,
+            min_split_bytes=min_split_bytes,
+            report=report,
+            on_verify=on_verify,
+        )
+
+
+def _download_file_locked(
+    *,
+    url_list: tuple[str, ...],
+    target: Path,
+    part_path: Path,
+    meta_path: Path,
+    display: str,
+    conn_count: int,
+    sha256: str | None,
+    expected_bytes: int | None,
+    chunk_size: int,
+    max_attempts: int,
+    timeout_s: float,
+    min_split_bytes: int,
+    report: Callable[..., None],
+    on_verify: Callable[[int, int], None],
+) -> Path:
     # 1. Fast path: already verified at target.
     if _matches_expected(target, sha256=sha256, expected_bytes=expected_bytes, on_verify=on_verify):
         size = target.stat().st_size

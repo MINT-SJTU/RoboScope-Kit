@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,8 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -588,6 +590,62 @@ class BuildDashboard:
             self._cursor_hidden = False
 
 
+class _TerminatedError(BaseException):
+    """Internal signal raised when the parent process receives SIGTERM during a build."""
+
+
+@contextmanager
+def _handle_sigterm() -> Iterator[None]:
+    """Convert SIGTERM into ``_TerminatedError`` on the main thread so child groups are reaped."""
+
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
+        yield
+        return
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        raise _TerminatedError
+
+    previous = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _terminate_process_group(proc: subprocess.Popen[Any], *, grace_s: float = 5.0) -> None:
+    """Terminate ``proc`` and every descendant in its POSIX session/process group."""
+
+    if os.name == "posix" and hasattr(os, "killpg"):
+        pgid = proc.pid
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(pgid, signal.SIGKILL)
+            proc.wait()
+        # Ensure grandchildren (e.g. build_fetch / curl / uv) have also exited before returning.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.05)
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGKILL)
+        return
+
+    proc.terminate()
+    try:
+        proc.wait(timeout=grace_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def run_build_command(
     argv: Sequence[str],
     *,
@@ -614,12 +672,20 @@ def run_build_command(
     raw_log = tmp_dir / "build.log"
 
     child_env = {**env, EVENTS_ENV: str(events_file)}
+    new_session = os.name == "posix"
 
     if not rich:
         # Plain / verbose / non-TTY mode: stream output directly and preserve classic behavior.
+        proc = subprocess.Popen(list(argv), env=child_env, start_new_session=new_session)
         try:
-            proc = subprocess.run(list(argv), env=child_env, check=False)
-            return proc.returncode, None, []
+            with _handle_sigterm():
+                return proc.wait(), None, []
+        except KeyboardInterrupt:
+            _terminate_process_group(proc)
+            raise
+        except _TerminatedError:
+            _terminate_process_group(proc)
+            return 143, None, []
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -671,26 +737,26 @@ def run_build_command(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
+        start_new_session=new_session,
     )
 
     renderer.start()
     returncode = 1
+    final_log: Path | None = None
     try:
-        with raw_log.open("w", encoding="utf-8") as log_handle:
+        with _handle_sigterm(), raw_log.open("w", encoding="utf-8") as log_handle:
             assert proc.stdout is not None
             for line in proc.stdout:
                 log_handle.write(line)
                 dashboard.ingest_log_line(line)
-        returncode = proc.wait()
+            returncode = proc.wait()
     except KeyboardInterrupt:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        _terminate_process_group(proc)
         returncode = 130
         raise
+    except _TerminatedError:
+        _terminate_process_group(proc)
+        returncode = 143
     finally:
         stop_render.set()
         renderer.join(timeout=2.0)
@@ -698,17 +764,14 @@ def run_build_command(
         dashboard.finish(ok=(returncode == 0))
         dashboard.draw()
         dashboard.close()
-
-    # Keep the full log inside install_dir if it exists so users can inspect failures cleanly.
-    final_log: Path | None = None
-    try:
-        if install_dir.is_dir():
-            final_log = install_dir / ".roboscope-build.log"
-            shutil.copyfile(raw_log, final_log)
-    except OSError:
-        final_log = None
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        try:
+            if install_dir.is_dir() and raw_log.is_file():
+                final_log = install_dir / ".roboscope-build.log"
+                shutil.copyfile(raw_log, final_log)
+        except OSError:
+            final_log = None
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return returncode, final_log, dashboard.error_lines()
 
