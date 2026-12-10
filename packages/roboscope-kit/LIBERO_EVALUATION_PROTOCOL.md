@@ -322,6 +322,18 @@ the earliest causal origin: the initial observation (`initial_state`), a differe
 observations (`policy`), a different observation after the same actions (`simulator`), or a step-count mismatch
 (`length`).
 
+`--html report.html` also writes a self-contained HTML report: failure causes, failures by task, stability and
+divergence origins (material and bitwise), and an episode inspector covering every failed attempt and every
+attempt of a flaky episode, with a per-step timeline of the goal predicates, contacts, grasps and object positions.
+The report uses only locally installed fonts and embeds its data, so it opens offline and prints to PDF; the
+printed copy replaces the inspector with one failed attempt per cause. `--video-dir` points at the episode MP4s
+(default: `<trace-dir>/../videos`, then `<trace-dir>/../video`), named `<record_id>--...--<success|failure>.mp4`
+or `task-<TT>-episode-<EE>-<success|failure>.mp4` (attempt 0). Each matched attempt gets a player linked by a
+relative path, a button that seeks to 15 steps before the decisive step, and timeline clicks that seek to the
+clicked step, at `--video-fps` frames per policy step (default 10). When `ffmpeg` is available, three keyframes
+per attempt (15 steps before the decisive step, the decisive step, the last frame) are embedded as JPEGs so the
+PDF shows them too.
+
 ## 8. Error contract
 
 Argument, manifest, checkpoint, Policy, runtime, and evaluation failures make the CLI exit nonzero. The

@@ -23,7 +23,7 @@ from roboscope_kit.policy import PolicyExecutionContract
 from roboscope_kit.runtime.benchmark import WorkerContext, WorkItem
 from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
-from roboscope_kit.runtime.benchmarks.libero import attribution
+from roboscope_kit.runtime.benchmarks.libero import attribution, report
 from roboscope_kit.runtime.benchmarks.libero import camera as libero_camera
 from roboscope_kit.runtime.benchmarks.libero.adapter import LiberoRuntimeConfig
 from roboscope_kit.runtime.benchmarks.libero.factory import LiberoBenchmarkFactory
@@ -379,6 +379,165 @@ def test_attribution_cli_writes_json_and_markdown(tmp_path: Path, capsys: pytest
     stdout = capsys.readouterr().out
     assert "`grasp_failed`" in stdout
     assert "`flaky` | 1" in stdout
+
+
+def _write_flaky_traces(trace_dir: Path) -> None:
+    trace_dir.mkdir(parents=True)
+    for attempt, success in ((0, False), (1, True)):
+        doc = _make_trace(
+            attempt=attempt,
+            success=success,
+            first_observation_digest=f"init_{attempt}",
+            steps=[
+                _step(0, predicates=[False], contact=["akita_black_bowl_1"]),
+                _step(1, predicates=[success], contact=["akita_black_bowl_1"]),
+            ],
+        )
+        path = trace_dir / f"task-0000-episode-0000-attempt-{attempt:02d}.json.gz"
+        with gzip.open(path, "wt", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+
+
+def _embedded_report_data(page: str) -> dict:
+    start = page.index('<script id="report-data" type="application/json">')
+    start = page.index(">", start) + 1
+    return json.loads(page[start : page.index("</script>", start)])
+
+
+def test_find_videos_matches_record_and_legacy_names(tmp_path: Path) -> None:
+    for name in (
+        "task-0000-episode-0003-attempt-01--libero_10--failure.mp4",
+        "task-0002-episode-0004--libero_10-t2-e4--success.mp4",
+        "task-01-episode-07-failure.mp4",
+        "task-0002-episode-0004-success.mp4",
+        "task-0001-episode-0007-attempt-00--failure.mp4",
+        "notes.mp4",
+        "task-0000-episode-0003-attempt-01--failure.txt",
+    ):
+        (tmp_path / name).write_bytes(b"")
+    videos = report.find_videos(tmp_path)
+    assert {key: path.name for key, path in videos.items()} == {
+        (0, 3, 1): "task-0000-episode-0003-attempt-01--libero_10--failure.mp4",
+        (2, 4, 0): "task-0002-episode-0004--libero_10-t2-e4--success.mp4",
+        # The record naming wins over the legacy naming of the same attempt.
+        (1, 7, 0): "task-0001-episode-0007-attempt-00--failure.mp4",
+    }
+    assert report.find_videos(tmp_path / "missing") == {}
+    assert report.find_videos(None) == {}
+
+
+def test_default_video_dir_prefers_videos_then_video(tmp_path: Path) -> None:
+    trace_dir = tmp_path / "trace"
+    trace_dir.mkdir()
+    assert report.default_video_dir(trace_dir) is None
+    (tmp_path / "video").mkdir()
+    assert report.default_video_dir(trace_dir) == tmp_path / "video"
+    (tmp_path / "videos").mkdir()
+    assert report.default_video_dir(trace_dir) == tmp_path / "videos"
+
+
+def test_keyframe_steps_bracket_the_decisive_step() -> None:
+    assert report.keyframe_steps(100, 520) == [(85, "before"), (100, "decisive"), (519, "last frame")]
+    assert report.keyframe_steps(4, 10) == [(0, "before"), (4, "decisive"), (9, "last frame")]
+    assert report.keyframe_steps(None, 11) == [(0, "start"), (5, "middle"), (10, "last frame")]
+
+
+def test_attribution_cli_html_without_videos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    trace_dir = tmp_path / "run" / "trace"
+    _write_flaky_traces(trace_dir)
+    monkeypatch.setattr(
+        report, "find_ffmpeg", lambda: pytest.fail("ffmpeg must not be needed without videos")
+    )
+    out_html = tmp_path / "report" / "attribution.html"
+    attribution.main([str(trace_dir), "--html", str(out_html)])
+    page = out_html.read_text(encoding="utf-8")
+    assert page.startswith("<!doctype html>")
+    assert page.rstrip().endswith("</html>")
+    assert "fonts.googleapis.com" not in page
+    assert "<link" not in page
+    assert '"Lato"' in page and '"Ubuntu Mono"' in page
+    assert "grid-template-columns: 205px minmax(0, 1fr) 96px" in page
+    assert "break-inside: avoid" in page
+    data = _embedded_report_data(page)
+    assert data["summary"]["failures"] == 1
+    assert data["attempt_success"] == [0, 1]
+    # Both attempts of the flaky episode are inspectable; neither has a video.
+    assert [(row["att"], row["success"]) for row in data["episodes"]] == [(0, False), (1, True)]
+    assert all("video" not in row for row in data["episodes"])
+    assert data["bitwise"] == [["flaky", "initial_state", 1]]
+    # The initial poses match, so the attempts never differ materially.
+    assert data["material"] == [["flaky", "identical", 1]]
+    failed = data["episodes"][0]
+    assert failed["cause"] == "grasp_failed"
+    assert failed["goals"][0][1:3] == ["grasp_failed", 0]
+    assert [row[:3] for row in failed["series"]] == [[0, 0, 1], [1, 0, 1]]
+
+
+def test_attribution_cli_html_links_videos_and_keyframes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_dir = tmp_path / "run" / "trace"
+    _write_flaky_traces(trace_dir)
+    videos = tmp_path / "run" / "videos"
+    videos.mkdir()
+    (videos / "task-0000-episode-0000-attempt-00--libero_10--failure.mp4").write_bytes(b"mp4")
+    (videos / "task-00-episode-00-success.mp4").write_bytes(b"legacy")
+    calls: list[float] = []
+
+    def fake_extract(ffmpeg: str, video: Path, seconds: float, width: int = 0) -> bytes:
+        assert ffmpeg == "ffmpeg-bin"
+        calls.append(seconds)
+        return b"\xff\xd8jpeg"
+
+    monkeypatch.setattr(report, "find_ffmpeg", lambda: "ffmpeg-bin")
+    monkeypatch.setattr(report, "extract_frame", fake_extract)
+    out_html = tmp_path / "run" / "attribution.html"
+    attribution.main([str(trace_dir), "--html", str(out_html), "--video-fps", "20"])
+    page = out_html.read_text(encoding="utf-8")
+    data = _embedded_report_data(page)
+    failed = data["episodes"][0]
+    assert failed["video"]["src"] == "videos/task-0000-episode-0000-attempt-00--libero_10--failure.mp4"
+    assert [frame["label"] for frame in failed["video"]["frames"]] == ["before", "decisive", "last frame"]
+    assert failed["video"]["frames"][0]["src"].startswith("data:image/jpeg;base64,")
+    assert calls == [0.0, 0.0, 0.05]
+    # The legacy name is attempt 0 only, so the successful attempt 1 has no video.
+    assert "video" not in data["episodes"][1]
+    assert data["meta"]["fps"] == 20.0
+    assert '<video controls preload="metadata"' in page
+    assert "Jump to decisive step" in page
+    assert "Math.max(0, ds - 15)" in page
+    assert "video.currentTime = Math.max(0, step) / fps" in page
+    assert 'svg.addEventListener("click"' in page
+
+
+def test_attribution_cli_html_explicit_video_dir_overrides_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_dir = tmp_path / "run" / "trace"
+    _write_flaky_traces(trace_dir)
+    (tmp_path / "run" / "videos").mkdir()
+    (tmp_path / "run" / "videos" / "task-00-episode-00-failure.mp4").write_bytes(b"")
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    monkeypatch.setattr(report, "find_ffmpeg", lambda: None)
+    out_html = tmp_path / "out.html"
+    attribution.main([str(trace_dir), "--html", str(out_html), "--video-dir", str(other)])
+    data = _embedded_report_data(out_html.read_text(encoding="utf-8"))
+    assert all("video" not in row for row in data["episodes"])
+
+
+def test_render_html_escapes_script_terminators() -> None:
+    page = report.render_html(
+        {
+            "meta": {"title": "<b>x</b>"},
+            "summary": {},
+            "tasks": {"0": "</script><script>alert(1)"},
+            "episodes": [],
+        }
+    )
+    assert "<title>&lt;b&gt;x&lt;/b&gt;</title>" in page
+    data = _embedded_report_data(page)
+    assert data["tasks"]["0"] == "</script><script>alert(1)"
 
 
 class _FakeSimData:

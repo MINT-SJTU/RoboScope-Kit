@@ -34,6 +34,8 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
+from roboscope_kit.runtime.benchmarks.libero import report
+
 ARTICULATION_PREDICATES = frozenset({"open", "close", "turnon", "turnoff"})
 PLACEMENT_PREDICATES = frozenset({"on", "in"})
 FAILURE_CAUSES = (
@@ -396,6 +398,22 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("trace_dir", type=Path, help="the trace directory of a LIBERO run with trace enabled")
     parser.add_argument("--output", type=Path, help="write the full attribution as JSON")
     parser.add_argument("--near-target-m", type=float, default=0.10)
+    parser.add_argument(
+        "--html",
+        type=Path,
+        help="write a self-contained HTML report with an episode inspector, linked videos and keyframes",
+    )
+    parser.add_argument(
+        "--video-dir",
+        type=Path,
+        help="episode MP4s for --html (default: <trace-dir>/../videos or <trace-dir>/../video if present)",
+    )
+    parser.add_argument(
+        "--video-fps",
+        type=float,
+        default=report.DEFAULT_VIDEO_FPS,
+        help="frame rate of the episode videos; one frame per policy step (default: %(default)s)",
+    )
     args = parser.parse_args(argv)
     traces = load_traces(args.trace_dir)
     if not traces:
@@ -404,6 +422,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     names = {int(trace["task_id"]): f"{trace['task_id']}: {trace['task_description']}" for trace in traces}
     if args.output is not None:
         args.output.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    if args.html is not None:
+        video_dir = args.video_dir if args.video_dir is not None else report.default_video_dir(args.trace_dir)
+        report.write_report(
+            args.html,
+            traces,
+            summary,
+            video_dir=video_dir,
+            video_fps=args.video_fps,
+            near_target_m=args.near_target_m,
+        )
     print(render_markdown(summary, names), end="")
 
 
