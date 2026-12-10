@@ -65,6 +65,7 @@ class LiberoEpisodeTracer:
         self.movable = [name for name in self.domain.objects_dict if name in self.domain.object_states_dict]
         self.goal_objects = self._goal_objects()
         self.goal_destinations = self._goal_destinations()
+        self.goal_destination_objects = self._goal_destination_objects()
         tracked = list(dict.fromkeys(self.movable + [name for name in self.goal_objects if name]))
         self.tracked = [name for name in tracked if self._model(name) is not None]
         self.gripper = self.domain.robots[0].gripper
@@ -100,6 +101,18 @@ class LiberoEpisodeTracer:
                 destinations.append(state[2])
         return list(dict.fromkeys(destinations))
 
+    def _goal_destination_objects(self) -> list[str]:
+        """Name the physical objects (or site parents) referenced as goal destinations."""
+        names: list[str] = []
+        for state in self.goal_state:
+            for name in state[2:]:
+                object_state = self.domain.object_states_dict.get(name)
+                if object_state is not None and getattr(object_state, "object_state_type", "") == "site":
+                    name = object_state.parent_name
+                if name:
+                    names.append(name)
+        return list(dict.fromkeys(names))
+
     def _predicates(self) -> list[bool]:
         return [bool(self.domain._eval_predicate(state)) for state in self.goal_state]
 
@@ -122,9 +135,7 @@ class LiberoEpisodeTracer:
     def start(self, observation: dict) -> None:
         self.steps = []
         self.first_observation_digest = observation_digest(observation)
-        self.initial_eef_pos = (
-            _round(observation["robot0_eef_pos"]) if "robot0_eef_pos" in observation else None
-        )
+        self.initial_eef_pos = _round(observation["robot0_eef_pos"])
         self.initial_positions = self._positions()
 
     def record(self, step: int, action: np.ndarray, observation: dict, inferred: bool) -> None:
@@ -167,6 +178,7 @@ class LiberoEpisodeTracer:
             **header,
             "goal_state": self.goal_state,
             "goal_objects": self.goal_objects,
+            "goal_destination_objects": self.goal_destination_objects,
             "movable_objects": self.movable,
             "goal_positions_final": self.goal_positions(),
             "first_observation_digest": self.first_observation_digest,

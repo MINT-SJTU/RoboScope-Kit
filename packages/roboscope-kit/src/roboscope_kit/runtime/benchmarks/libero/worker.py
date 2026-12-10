@@ -265,11 +265,8 @@ def run_episode(
     chunk_camera_rendering: bool = False,
     camera_counters: dict[str, int] | None = None,
     tracer: LiberoEpisodeTracer | None = None,
-    attempt: int = 0,
 ) -> tuple[bool, int, float, list[np.ndarray]]:
     episode_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
-    if attempt:
-        episode_id += f"-attempt-{attempt:02d}"
     policy.reset(
         EpisodeContext(
             episode_id=episode_id,
@@ -379,7 +376,6 @@ def run_chunk(
                 chunk_camera_rendering=args.chunk_camera_rendering,
                 camera_counters=camera_counters,
                 tracer=tracer,
-                attempt=attempt,
             )
             if attempt == 0:
                 save_video(args.video_dir, runtime.task_id, episode_index, success, frames)
@@ -401,17 +397,19 @@ def run_chunk(
                         "max_steps": args.max_steps,
                     },
                 )
+            record_metadata: dict[str, int] = {
+                "task_id": runtime.task_id,
+                "episode_index": episode_index,
+            }
+            if args.repeats > 1:
+                record_metadata["attempt"] = attempt
             records.append(
                 EvaluationRecord(
                     record_id=record_id,
                     success=success,
                     steps=steps,
                     elapsed_s=elapsed_s,
-                    metadata={
-                        "task_id": runtime.task_id,
-                        "episode_index": episode_index,
-                        "attempt": attempt,
-                    },
+                    metadata=record_metadata,
                 )
             )
     return WorkResult(

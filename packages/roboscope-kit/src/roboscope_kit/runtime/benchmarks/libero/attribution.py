@@ -76,13 +76,26 @@ def _xy_distance(first: Sequence[float] | None, second: Sequence[float] | None) 
     return math.dist(first[:2], second[:2])
 
 
+def _goal_referenced_objects(trace: dict[str, Any]) -> set[str]:
+    """Return every object name referenced in any goal predicate (both sources and destinations)."""
+    referenced = set(trace["goal_objects"]) | set(trace.get("goal_destination_objects", ()))
+    movable = trace.get("movable_objects", ())
+    for state in trace.get("goal_state", ()):
+        for token in state[1:]:
+            referenced.add(token)
+            for name in movable:
+                if token.startswith(f"{name}_"):
+                    referenced.add(name)
+    return referenced
+
+
 def attribute_goal(trace: dict[str, Any], index: int, near_target_m: float) -> dict[str, Any]:
     """Attribute why goal predicate ``index`` is false at the end of a trace."""
     steps = trace["steps"]
     state = trace["goal_state"]
     predicate = str(state[index][0]).lower()
     target_object = trace["goal_objects"][index]
-    goal_objects = set(trace["goal_objects"])
+    goal_objects = _goal_referenced_objects(trace)
     result: dict[str, Any] = {
         "goal_index": index,
         "predicate": state[index],
@@ -270,11 +283,13 @@ def divergence(
 
 
 def stability(traces: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    episodes: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
+    episodes: dict[tuple[str, int, int], list[dict[str, Any]]] = defaultdict(list)
     for trace in traces:
-        episodes[(int(trace["task_id"]), int(trace["episode_index"]))].append(trace)
+        episodes[(str(trace.get("suite", "")), int(trace["task_id"]), int(trace["episode_index"]))].append(
+            trace
+        )
     rows = []
-    for (task_id, episode_index), attempts in sorted(episodes.items()):
+    for (suite, task_id, episode_index), attempts in sorted(episodes.items()):
         attempts.sort(key=lambda trace: int(trace.get("attempt", 0)))
         if len(attempts) < 2:
             continue
@@ -285,15 +300,16 @@ def stability(traces: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
             verdict = "stable_failure"
         else:
             verdict = "flaky"
-        rows.append(
-            {
-                "task_id": task_id,
-                "episode_index": episode_index,
-                "outcomes": outcomes,
-                "verdict": verdict,
-                "divergence": [divergence(attempts[0], other) for other in attempts[1:]],
-            }
-        )
+        row = {
+            "task_id": task_id,
+            "episode_index": episode_index,
+            "outcomes": outcomes,
+            "verdict": verdict,
+            "divergence": [divergence(attempts[0], other) for other in attempts[1:]],
+        }
+        if suite:
+            row["suite"] = suite
+        rows.append(row)
     return rows
 
 

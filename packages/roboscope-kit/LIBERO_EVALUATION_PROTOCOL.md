@@ -297,7 +297,7 @@ receives, and both are disabled during `--quick-test` and autotune probes.
 | Default | Effect |
 | --- | --- |
 | `trace: true` | After every policy step the Worker records the action, the end-effector pose, the truth value of every BDDL goal predicate, the objects the gripper touches and grasps, the positions of the movable objects and goal destinations, and digests of the full Policy observation and action (preserving float32/float64 dtype). The tracer only reads simulator state and disables chunk camera gating so every step hashes a rendered frame. |
-| `repeats: N` | The Worker runs every episode N times in a row from the same initial state. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt, so a run with `repeats` above 1 is a diagnostic run and not an official score; attempt 0 matches the official protocol. |
+| `repeats: N` | The Worker runs every episode N times in a row from the same saved state, passing the same `episode_id` to the Policy on each attempt so per-episode Policy seeding stays identical. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt; because `env.reset()` advances LIBERO's global NumPy RNG on each repeat, subsequent episodes see a different RNG history than an official run, so `repeats` above 1 is strictly diagnostic and not an official score. |
 
 `python -m roboscope_kit.runtime.benchmarks.libero.attribution <output-dir>/trace --output attribution.json`
 prints the failure causes, the stability verdicts and the divergence origins as Markdown tables and writes the
@@ -310,7 +310,7 @@ the instruction names first:
 | `wrong_object` | The gripper touched only movable objects that no goal names. |
 | `grasp_failed` | The gripper touched the goal object but never grasped it (also applies to non-prehensile pushing tasks). |
 | `holding_at_timeout` | The goal object was still grasped when the step budget ran out. |
-| `dropped_before_target` | The object was released more than `--near-target-m` (default 0.10 m) from its destination at the release step. |
+| `dropped_before_target` | The object was released more than `--near-target-m` (default 0.10 m) horizontal (XY) distance from its destination at the release step. |
 | `placement_failed` | The object was released near its destination and the predicate stayed false. |
 | `articulation_incomplete` | The gripper touched the drawer, door or knob but did not finish the motion. |
 | `undone` | The predicate held at some step and was false again at the end. |

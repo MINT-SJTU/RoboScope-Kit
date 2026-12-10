@@ -168,11 +168,18 @@ def test_attribute_episode_causes_and_instruction_order() -> None:
     assert out["cause"] == "grasp_failed"
     assert [goal["cause"] for goal in out["goals"]] == ["grasp_failed", "articulation_incomplete"]
 
-    # wrong_object vs no_contact
+    # wrong_object vs no_contact (including movable destination objects like basket_1 / plate_1)
     wrong = _make_trace(steps=[_step(0, contact=["plate_1"])])
     assert attribution.attribute_episode(wrong)["cause"] == "wrong_object"
     none = _make_trace(steps=[_step(0)])
     assert attribution.attribute_episode(none)["cause"] == "no_contact"
+    touched_dest = _make_trace(
+        goal_state=[["in", "alphabet_soup_1", "basket_1_contain_region"]],
+        goal_objects=["alphabet_soup_1"],
+        movable_objects=["alphabet_soup_1", "basket_1"],
+        steps=[_step(0, contact=["basket_1"])],
+    )
+    assert attribution.attribute_episode(touched_dest)["cause"] == "no_contact"
 
     # holding_at_timeout
     holding = _make_trace(
@@ -457,10 +464,12 @@ class _FakePolicy:
         self.inference_wait_s = 0.0
         self.encoding = "msgpack"
         self.last_inferred = False
+        self.seen_episode_ids: list[str] = []
 
-    def reset(self, _context: object) -> None:
+    def reset(self, context: object) -> None:
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.last_inferred = False
+        self.seen_episode_ids.append(getattr(context, "episode_id", ""))
 
     def step(self, _observation: dict, _task_description: str, _step: int) -> np.ndarray:
         self.last_inferred = not self.actions.size
@@ -507,11 +516,26 @@ def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
         payload={"task_id": 0, "start_episode": 0, "num_trials": 1},
         expected_results=2,
     )
-    result = worker.run_chunk(args, item, runtime, _FakePolicy(chunk_size=2))
+    policy = _FakePolicy(chunk_size=2)
+    saved_videos: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        worker,
+        "save_video",
+        lambda video_dir, task_id, episode_index, _success, _frames: (
+            saved_videos.append((task_id, episode_index)) if video_dir is not None else None
+        ),
+    )
+    result = worker.run_chunk(args, item, runtime, policy)
     assert [record.record_id for record in result.records] == [
         "task-0000-episode-0000-attempt-00",
         "task-0000-episode-0000-attempt-01",
     ]
+    # Policy receives the same episode_id across attempts so per-episode seeding stays identical.
+    assert policy.seen_episode_ids == [
+        "task-0000-episode-0000",
+        "task-0000-episode-0000",
+    ]
+    assert [record.metadata["attempt"] for record in result.records] == [0, 1]
     # Tracing disables ChunkCameraGate so every step hashes a rendered frame.
     assert result.metadata["chunk_camera_rendering"] is False
     assert result.metadata["camera_renders_skipped"] == 0
@@ -527,9 +551,42 @@ def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
     assert [row["inferred"] for row in trace0["steps"]] == [True, False]
     assert "drawer_region" in trace0["initial_positions"]
     assert "drawer_region" in trace0["steps"][0]["positions"]
+    assert trace0["goal_destination_objects"] == ["white_cabinet_1"]
     # Attempt 1 terminated during settle: must NOT inherit attempt 0's steps.
     assert trace1["steps_taken"] == 0
     assert trace1["steps"] == []
+
+    # Default repeats=1 preserves record_id and omits "attempt" from record metadata.
+    default_args = argparse.Namespace(
+        worker_id=0,
+        suite="libero_10",
+        max_steps=1,
+        settle_steps=1,
+        video_dir=tmp_path / "video",
+        trace_dir=None,
+        repeats=1,
+        action_representation=worker.LIBERO_DELTA_ACTION,
+        chunk_camera_rendering=False,
+    )
+    default_item = WorkItem(
+        ordinal=0,
+        item_id="task-0000-episodes-0000-0001",
+        group_id="task-0000",
+        payload={"task_id": 0, "start_episode": 0, "num_trials": 1},
+        expected_results=1,
+    )
+    default_result = worker.run_chunk(default_args, default_item, runtime, _FakePolicy(chunk_size=1))
+    assert default_result.records[0].record_id == "task-0000-episode-0000"
+    assert default_result.records[0].metadata == {"task_id": 0, "episode_index": 0}
+    assert saved_videos == [(0, 0)]
+
+    # stability() separates traces from different suites.
+    suite_a = _make_trace(attempt=0, success=True, steps=[_step(0, predicates=[True])])
+    suite_b = dict(
+        _make_trace(attempt=1, success=False, steps=[_step(0, predicates=[False])]),
+        suite="libero_goal",
+    )
+    assert attribution.stability([suite_a, suite_b]) == []
 
 
 def test_adapter_and_factory_disable_diagnostics_for_probes_and_quick_test(tmp_path: Path) -> None:
