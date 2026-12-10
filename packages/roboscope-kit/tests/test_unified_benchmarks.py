@@ -377,7 +377,7 @@ def test_libero_factory_quick_test_single_episode() -> None:
     )
     items = adapter.work_items()
     assert sum(item.expected_results for item in items) == 1
-    assert adapter.config.save_videos is False
+    assert adapter.config.video_mode == "none"
 
 
 def test_libero_factory_probe_representative_tasks() -> None:

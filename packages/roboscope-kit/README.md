@@ -182,6 +182,10 @@ before every run. Without `--runtime`, the runtime `roboscope build` registered 
 `$ROBOSCOPE_HOME/benchmarks/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
 scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
+For LIBERO, LIBERO+ and LIBERO-Pro, `--videos all|failures|successes` saves the chosen episodes as MP4 files
+in `<output-dir>/videos/` and `--max-videos N` caps how many; videos are off by default, also in a quick test,
+and other benchmarks refuse `--videos`. See the
+[LIBERO protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#episode-videos).
 `roboscope check BENCHMARK [RUNTIME]` runs benchmark-specific runtime checks without
 loading your Policy; some checks create GPU simulator environments. Results, progress, and logs are written
 under `--output-dir`, by default a new `./roboscope-runs/<benchmark>-<suite>-<time>`; `./roboscope-runs` gets
@@ -601,8 +605,8 @@ The LIBERO-Pro benchmark manifest keeps Autotune as the default concurrency sele
 --replicas G` overrides; `--cuda-mps` runs Policy replicas under a private CUDA MPS daemon) and enables
 two lossless options in `defaults`: negotiated MessagePack framing (`policy_encoding: "msgpack"` with
 automatic JSON fallback) and `chunk_camera_rendering` across unconsumed settle and intermediate
-action-chunk steps (verified against `robosuite 1.4.0` without corruptors, filters, or delays, and
-disabled when `save_videos: true`). Camera observations remain canonical `256 × 256`
+action-chunk steps (verified against `robosuite 1.4.0` without corruptors, filters, or delays, and kept
+on when recording videos). Camera observations remain canonical `256 × 256`
 (`canonical_observations: true`), and `result.json` records the configured options under `benchmark`.
 See the [LIBERO-Pro runtime guide](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md)
 and [throughput notes](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/THROUGHPUT.md).

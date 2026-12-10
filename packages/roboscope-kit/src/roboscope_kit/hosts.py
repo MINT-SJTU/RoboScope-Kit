@@ -85,6 +85,8 @@ FORWARDED_VALUES: tuple[tuple[str, str], ...] = (
     ("--replicas", "replicas"),
     ("--autotune-strategy", "autotune_strategy"),
     ("--run-cache", "run_cache"),
+    ("--videos", "videos"),
+    ("--max-videos", "max_videos"),
 )
 FORWARDED_FLAGS: tuple[tuple[str, str], ...] = (("--cuda-mps", "cuda_mps"), ("--profile", "profile"))
 # eval options this command sets per host or keeps for itself.

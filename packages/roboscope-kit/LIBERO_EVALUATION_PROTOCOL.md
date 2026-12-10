@@ -285,7 +285,7 @@ Every file is written under `--output-dir`:
 | `autotune/selection.json` | Candidate measurements, rejection reasons, resource signals, and the final K/g, updated as candidates start, advance, and stop |
 | `autotune/policy-pool/` | Policy replica logs of an autotuned run; the same replicas serve the probes and the scored pass |
 | `autotune/candidate-k<K>-g<G>/` | Each probe's own manifest, result, events, worker logs, and queue |
-| `video/` | One MP4 per episode, `task-<TT>-episode-<EE>-<success\|failure>.mp4`, when the manifest sets `save_videos: true`; never written by a quick test |
+| `videos/` | One MP4 per episode that `--videos` keeps, `<record_id>--<task_slug>--<success\|failure>.mp4`; the episode's record in `queue/completed/` names it under `metadata.video` |
 | `self-test.json` | The runtime paths `roboscope check` checked |
 
 ## 8. Error contract
@@ -326,8 +326,28 @@ roboscope eval libero <suite> --quick-test \
     --policy my_policy.py --output-dir "$QUICK_TEST_OUTPUT"
 ```
 
-Quick test fixes task id `0`, `K=1`, `g=1`, one episode, and disables video. It verifies checkpoint access,
-Policy startup and loading, SDK communication, and a real LIBERO rollout.
+Quick test fixes task id `0`, `K=1`, `g=1`, one episode, and records no video unless `--videos` is given. It
+verifies checkpoint access, Policy startup and loading, SDK communication, and a real LIBERO rollout.
+
+### Episode videos
+
+`--videos none|all|failures|successes` (default `none`) picks the episodes of LIBERO, LIBERO+ and LIBERO-Pro
+that keep a video, and `--max-videos N` keeps at most `N` across all Workers of the run (a shared `flock`-ed
+count in `videos/.quota`). A manifest's `save_videos: true` still means `all`, except in a quick test.
+Autotune probes never record. Videos are the agent-view camera at 10 fps, upright, in the flat directory
+`<output-dir>/videos/` as `<record_id>--<task_slug>--<success|failure>.mp4`, at most 180 bytes; a record id
+that is not lower-case and file-name safe, or is too long, gets `--<sha256(record_id)[:8]>` so that no two
+episodes share a file. The episode's record names its video as `metadata.video` (for example
+`videos/task-0000-episode-0000--put-the-bowl-on-the-plate--failure.mp4`); a record without a video has no
+such key. `roboscope merge` refuses two records naming the same video.
+
+Recording leaves the episodes themselves unchanged and keeps the simulation loop free of video work: the
+Worker keeps references to the frames the simulator rendered, and only an episode the mode keeps is flipped
+upright and encoded, on one background thread with one ffmpeg thread, into a Worker-private temporary file
+that is renamed into place when complete. An episode the mode drops costs no copy, flip, encode or write.
+The encoder queue is bounded at two episodes, and a Worker waits for queued videos before it exits and fails
+if one could not be encoded. With `chunk_camera_rendering`, the camera gate stays on and a video holds the
+frames rendered for Policy requests, one per action chunk.
 
 ### Scored evaluation
 
@@ -401,7 +421,7 @@ enables two lossless options in `defaults` while keeping canonical `256 × 256` 
 `chunk_camera_rendering`. `chunk_camera_rendering` verifies `robosuite==1.4.0` and the standard
 two-camera configuration without corruptors, filters, or delays, skipping unconsumed RGB sensor calls
 during the first `settle_steps - 1` settle steps and intermediate steps inside an action chunk while
-keeping native `Observable` sampling substeps, and disables itself when `save_videos` is enabled. Each
+keeping native `Observable` sampling substeps; it stays on when episodes record videos. Each
 completed work item records the negotiated `policy_encoding` and camera render/skip counts, and
 `result.json` records the manifest settings under `benchmark`.
 See [`benchmarks/libero_pro/README.md`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md)

@@ -20,7 +20,7 @@ options are enabled in `defaults` and can be toggled in `<install-dir>/benchmark
 | Manifest key | Default | Behavior |
 | --- | --- | --- |
 | `policy_encoding` | `"msgpack"` | Negotiates MessagePack framing per Worker with automatic JSON fallback |
-| `chunk_camera_rendering` | `true` | Skips unconsumed RGB sensor calls during the first `settle_steps - 1` settle steps and intermediate action-chunk steps, verified against `robosuite 1.4.0` without corruptors, filters, or delays; disabled when `save_videos: true` |
+| `chunk_camera_rendering` | `true` | Skips unconsumed RGB sensor calls during the first `settle_steps - 1` settle steps and intermediate action-chunk steps, verified against `robosuite 1.4.0` without corruptors, filters, or delays; with `--videos`, a video holds the frames rendered for Policy requests |
 
 All camera observations remain canonical `256 × 256` (`canonical_observations: true`).
 
