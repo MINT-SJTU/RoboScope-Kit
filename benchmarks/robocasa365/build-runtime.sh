@@ -147,7 +147,7 @@ if [[ "${ENVIRONMENT_ONLY}" -eq 1 ]]; then
   echo "Prepared RoboCasa365 environment only: ${INSTALL_DIR}; assets and self-test remain"
   exit 0
 fi
-"${PYTHON}" -I "${SCRIPT_DIR}/build-assets.py" \
+"${KIT_PYTHON}" -I "${SCRIPT_DIR}/build-assets.py" \
   --source-root "${SOURCE_ROOT}/robocasa" \
   --cache-dir "${ROBOSCOPE_ROBOCASA365_ASSETS_DIR:-${INSTALL_DIR}/downloads}"
 install -m 0644 "${SCRIPT_DIR}/benchmark-manifest.json" "${INSTALL_DIR}/benchmark-manifest.json"

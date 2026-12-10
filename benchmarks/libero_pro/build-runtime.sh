@@ -104,26 +104,40 @@ for relative in setup.py libero/libero/__init__.py libero/libero/benchmark/__ini
 done
 
 # Place the released task files of the perturbed suites. A file already in place is kept only if it
-# matches its checksum; anything else is downloaded again from the pinned revision.
+# matches its checksum; missing or mismatched files are downloaded concurrently with resume and
+# verified against the pinned revision.
 FILES_ROOT="${SOURCE_ROOT}/libero/libero"
 TASK_SUMS="${STAGING}/task-files.sha256"
 grep -Ev '^(#|$)' "${TASK_FILES}" >"${TASK_SUMS}"
 [[ "$(wc -l <"${TASK_SUMS}")" -eq 320 ]] || fail "task-files.sha256 must list 320 files (16 suites x 10 tasks x 2)"
-while read -r digest relative; do
-  [[ "${relative}" =~ ^(bddl_files|init_files)/libero_(goal|spatial|10|object)_(object|swap|lan|task)/[A-Za-z0-9_]+\.(bddl|pruned_init)$ ]] ||
-    fail "unexpected path in task-files.sha256: ${relative}"
-  target="${FILES_ROOT}/${relative}"
-  if [[ -f "${target}" ]] && [[ "$(sha256sum "${target}" | awk '{print $1}')" == "${digest}" ]]; then
-    continue
-  fi
-  download="${STAGING}/files/${relative}"
-  mkdir -p -- "${download%/*}"
-  curl --fail --location --silent --show-error --retry 5 --output "${download}" "${FILES_URL}/${relative}"
-  [[ "$(sha256sum "${download}" | awk '{print $1}')" == "${digest}" ]] ||
-    fail "LIBERO-Pro ${relative} does not match revision ${FILES_REVISION} (SHA-256 ${digest})" 5
-  mkdir -p -- "${target%/*}"
-  mv -f -- "${download}" "${target}"
-done <"${TASK_SUMS}"
+TASK_BATCH="${STAGING}/task-files.json"
+"${KIT_PYTHON}" - "${TASK_SUMS}" "${FILES_ROOT}" "${FILES_URL}" "${TASK_BATCH}" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+sums_path, files_root, files_url, batch_path = sys.argv[1:5]
+allowed = re.compile(
+    r"^(bddl_files|init_files)/libero_(goal|spatial|10|object)_(object|swap|lan|task)/[A-Za-z0-9_]+\.(bddl|pruned_init)$"
+)
+jobs = []
+for raw in Path(sums_path).read_text(encoding="utf-8").splitlines():
+    digest, relative = raw.split(None, 1)
+    if not allowed.fullmatch(relative):
+        raise SystemExit(f"unexpected path in task-files.sha256: {relative}")
+    jobs.append({
+        "url": f"{files_url}/{relative}",
+        "sha256": digest,
+        "output": str(Path(files_root) / relative),
+        "label": relative,
+    })
+Path(batch_path).write_text(json.dumps(jobs), encoding="utf-8")
+PY
+"${KIT_PYTHON}" -m roboscope_kit.build_fetch stage assets running "Download LIBERO-Pro task files (320)"
+"${KIT_PYTHON}" -m roboscope_kit.build_fetch batch \
+  --manifest "${TASK_BATCH}" --jobs 8 --label "LIBERO-Pro task files" ||
+  fail "LIBERO-Pro task files failed to download for revision ${FILES_REVISION}" 5
 (cd -- "${FILES_ROOT}" && sha256sum --check --quiet --strict "${TASK_SUMS}") ||
   fail "LIBERO-Pro task files do not match task-files.sha256" 5
 
