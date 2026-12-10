@@ -23,6 +23,7 @@ from roboscope_kit.runtime.benchmark import (
     WorkResult,
 )
 from roboscope_kit.runtime.benchmark.kit_path import KIT_PACKAGE, kit_import_root
+from roboscope_kit.runtime.benchmark.video import VIDEOS_DIR, validate_video_options
 
 
 def _libero_paths(libero_home: Path) -> dict[str, Path]:
@@ -92,7 +93,8 @@ class LiberoRuntimeConfig:
     seed: int = 7
     settle_steps: int = 10
     render_backend: str = "egl"
-    save_videos: bool = False
+    video_mode: str = "none"
+    max_videos: int | None = None
     trace: bool = False
     repeats: int = 1
     cpu_threads: int = 1
@@ -110,6 +112,7 @@ class LiberoRuntimeConfig:
             raise ValueError("LIBERO repeats must be a positive integer")
         if self.render_backend not in {"egl", "osmesa"}:
             raise ValueError(f"unsupported LIBERO render backend: {self.render_backend}")
+        validate_video_options(self.video_mode, self.max_videos)
 
 
 class _TaskSamplingConfig(Protocol):
@@ -211,8 +214,12 @@ class LiberoBenchmarkAdapter:
             "--worker-state-dir",
             str(context.state_dir),
         )
-        if self.config.save_videos:
-            command += ("--video-dir", str(context.output_dir / "video"))
+        if self.config.video_mode != "none":
+            command += (
+                "--video-mode", self.config.video_mode, "--video-dir", str(context.output_dir / VIDEOS_DIR),
+            )
+            if self.config.max_videos is not None:
+                command += ("--max-videos", str(self.config.max_videos))
         if self.config.trace:
             command += ("--trace-dir", str(context.output_dir / "trace"))
         if self.config.repeats > 1:

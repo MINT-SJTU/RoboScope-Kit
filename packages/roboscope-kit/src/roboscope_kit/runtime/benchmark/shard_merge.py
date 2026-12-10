@@ -45,6 +45,7 @@ from .schema import WorkItem, WorkResult, validate_terminal_accounting
 from .selection import parse_tasks
 from .shard_validation import validate_shard_accounting, validate_shard_identity, validate_shard_set
 from .sharding import plan_shard, shard_build
+from .video import VIDEOS_DIR
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -173,6 +174,7 @@ def merge_shards(
     total_records = sum(item.expected_results for item in full_items)
     _validate_coverage(shards, full_by_id, total_records)
     validate_terminal_accounting(all_results, total_records)
+    _validate_video_paths(all_results)
     if benchmark is BenchmarkName.MANISKILL:
         for (directory, _, document), records in zip(shards, results_by_shard, strict=True):
             partial = adapter.aggregate_partial(records)
@@ -356,6 +358,24 @@ def _collect_results(
             raise ValueError(f"{shard_dir}: result.json disagrees with the completed records")
         results_by_shard.append(results)
     return results_by_shard
+
+
+def _validate_video_paths(results: list[WorkResult]) -> None:
+    """Every record that kept a video names its own file under ``videos/``."""
+
+    seen: dict[str, str] = {}
+    for result in results:
+        for record in result.records:
+            video = record.metadata.get("video")
+            if video is None:
+                continue
+            parts = video.split("/") if isinstance(video, str) else []
+            if len(parts) != 2 or parts[0] != VIDEOS_DIR or parts[1] in ("", ".", ".."):
+                raise ValueError(f"{record.record_id}: video path {video!r} is not under {VIDEOS_DIR}/")
+            key = video.lower()  # Unique also on case-insensitive file systems.
+            if key in seen:
+                raise ValueError(f"records {seen[key]} and {record.record_id} name the same video {video}")
+            seen[key] = record.record_id
 
 
 def _validate_coverage(

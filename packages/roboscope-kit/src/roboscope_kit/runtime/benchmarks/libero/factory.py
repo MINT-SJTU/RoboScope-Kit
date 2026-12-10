@@ -15,6 +15,7 @@ from roboscope_kit.runtime.benchmark.factories import (
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
+from roboscope_kit.runtime.benchmark.video import resolve_video_mode
 
 from .adapter import LiberoBenchmarkAdapter, LiberoRuntimeConfig
 
@@ -63,6 +64,7 @@ class LiberoBenchmarkFactory:
             manifest,
             task_ids=task_ids,
             episodes=selection.episodes,
+            record_videos=True,
             trace=trace,
             repeats=repeats,
         )
@@ -122,11 +124,16 @@ class LiberoBenchmarkFactory:
         *,
         task_ids: tuple[int, ...] | None,
         episodes: int,
+        record_videos: bool = False,
         trace: bool = False,
         repeats: int = 1,
     ) -> LiberoBenchmarkAdapter:
         self.validate_suite(request.suite)
         runtime = self._runtime(manifest)
+        # Autotune probes never record: they measure the evaluation, not the video encoder.
+        video_mode = "none"
+        if record_videos:
+            video_mode = resolve_video_mode(request.videos, request.quick_test, manifest.defaults)
         return LiberoBenchmarkAdapter(
             LiberoRuntimeConfig(
                 python=runtime["python"],
@@ -141,7 +148,8 @@ class LiberoBenchmarkFactory:
                 seed=int(manifest.defaults.get("seed", 7)),
                 settle_steps=int(manifest.defaults.get("settle_steps", 10)),
                 render_backend=str(manifest.defaults.get("render_backend", "egl")),
-                save_videos=bool(manifest.defaults.get("save_videos", False)) and not request.quick_test,
+                video_mode=video_mode,
+                max_videos=request.max_videos if video_mode != "none" else None,
                 trace=trace,
                 repeats=repeats,
                 cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),

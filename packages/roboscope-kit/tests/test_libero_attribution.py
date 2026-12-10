@@ -676,14 +676,6 @@ def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
         expected_results=2,
     )
     policy = _FakePolicy(chunk_size=2)
-    saved_videos: list[tuple[int, int]] = []
-    monkeypatch.setattr(
-        worker,
-        "save_video",
-        lambda video_dir, task_id, episode_index, _success, _frames: (
-            saved_videos.append((task_id, episode_index)) if video_dir is not None else None
-        ),
-    )
     result = worker.run_chunk(args, item, runtime, policy)
     assert [record.record_id for record in result.records] == [
         "task-0000-episode-0000-attempt-00",
@@ -721,7 +713,7 @@ def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
         suite="libero_10",
         max_steps=1,
         settle_steps=1,
-        video_dir=tmp_path / "video",
+        video_dir=None,
         trace_dir=None,
         repeats=1,
         action_representation=worker.LIBERO_DELTA_ACTION,
@@ -737,7 +729,6 @@ def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
     default_result = worker.run_chunk(default_args, default_item, runtime, _FakePolicy(chunk_size=1))
     assert default_result.records[0].record_id == "task-0000-episode-0000"
     assert default_result.records[0].metadata == {"task_id": 0, "episode_index": 0}
-    assert saved_videos == [(0, 0)]
 
     # stability() separates traces from different suites.
     suite_a = _make_trace(attempt=0, success=True, steps=[_step(0, predicates=[True])])

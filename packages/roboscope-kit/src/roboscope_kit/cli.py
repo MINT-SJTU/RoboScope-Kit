@@ -50,6 +50,7 @@ from roboscope_kit.policy import EVAL_MODES
 from roboscope_kit.policy_config import POLICY_CONFIG_SCHEMA_VERSION, load_policy_runtime_config
 from roboscope_kit.runtime.benchmark.resume import has_run_state, is_complete
 from roboscope_kit.runtime.benchmark.run_cache import CACHE_MODES
+from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, check_video_request
 
 PROG = "roboscope"
 EXIT_OK = 0
@@ -520,6 +521,8 @@ def eval_runtime_argv(
         ("--run-cache", args.run_cache),
         ("--concurrency", args.concurrency),
         ("--replicas", args.replicas),
+        ("--videos", getattr(args, "videos", None)),
+        ("--max-videos", getattr(args, "max_videos", None)),
     ):
         if value is not None:
             argv += [flag, str(value)]
@@ -596,6 +599,10 @@ class EvalPlan:
 def plan_evals(args: argparse.Namespace, now: datetime | None = None) -> EvalPlan:
     benchmark = BenchmarkName(args.benchmark)
     validate_suites(benchmark, args.suites)
+    try:
+        check_video_request(benchmark, getattr(args, "videos", None), getattr(args, "max_videos", None))
+    except ValueError as exc:
+        raise UsageError(str(exc)) from exc
     if args.checkpoint is None and benchmark not in BUILTIN_BENCHMARKS:
         raise UsageError("give the checkpoint with --checkpoint PATH")
     policy = policy_from_args(args, benchmark)
@@ -1437,6 +1444,13 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--quick-test", action="store_true",
         help="run a short real evaluation with one Worker and one Server",
+    )
+    evaluate.add_argument(
+        "--videos", choices=VIDEO_MODES, help="episodes that keep a video in <output-dir>/videos/: none "
+        "(default), all, failures or successes; a quick test records only when given; LIBERO benchmarks only",
+    )
+    evaluate.add_argument(
+        "--max-videos", type=int, metavar="N", help="keep at most N videos across the run; needs --videos",
     )
     evaluate.add_argument(
         "--eval-mode", choices=EVAL_MODES,
