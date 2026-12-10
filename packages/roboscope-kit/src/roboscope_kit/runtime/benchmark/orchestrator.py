@@ -21,7 +21,14 @@ from .queue import WorkQueue, atomic_json
 from .resources import GpuSampler, cpu_quota, cpu_window, gpu_window, host_memory_limit, read_cpu_stat
 from .resume import ResumeRefused, read_json, resumed_items, utc_now
 from .run_cache import longest_first
-from .schema import EvaluationRecord, WorkItem, WorkResult, validate_terminal_accounting
+from .schema import (
+    EvaluationRecord,
+    WorkItem,
+    WorkResult,
+    accounted_episodes,
+    excluded_episodes,
+    validate_terminal_accounting,
+)
 from .sharding import (
     DEFAULT_EPISODES_PER_SHARD,
     plan_shard,
@@ -94,8 +101,10 @@ def aggregate_standard_results(results: Sequence[WorkResult], total_records: int
     successes = sum(record.success for record in scored)
     return_count = len(records) - len(scored)
     total_steps = sum(record.steps for record in records)
+    # Episodes the benchmark's evaluator excluded count toward completion, not toward the rate.
+    excluded = accounted_episodes(results) - len(records)
     return {
-        "state": "complete" if len(records) == total_records else "running",
+        "state": "complete" if len(records) + excluded == total_records else "running",
         "episodes": len(records),
         "successes": successes,
         "failures": len(scored) - successes,
@@ -103,6 +112,7 @@ def aggregate_standard_results(results: Sequence[WorkResult], total_records: int
         "total_episodes": total_records,
         "success_rate": successes / len(scored) if scored else None if return_count else 0.0,
         "completed_items": len(results),
+        **({"excluded_episodes": excluded} if excluded else {}),
         **({"success_evaluated_episodes": len(scored), "return_evaluated_episodes": return_count}
            if return_count else {}),
     }
@@ -372,6 +382,7 @@ class ParallelBenchmarkRuntime:
         if steady is not None:
             standard["steady_steps_per_s"] = steady["steps_per_s"]
             standard["steady_window"] = steady
+        excluded = excluded_episodes(results)
         output = {
             "sdk_version": 1,
             "runtime": asdict(self.config),
@@ -394,6 +405,8 @@ class ParallelBenchmarkRuntime:
             "policy_io": policy_io,
             "benchmark": benchmark_metadata,
             "result": standard,
+            # The episodes the benchmark's evaluator did not count, each with its reason.
+            **({"excluded": excluded} if excluded else {}),
             "official_result": aggregate,
             "resources": {
                 "elapsed_s": elapsed_s,
@@ -526,7 +539,7 @@ class ParallelBenchmarkRuntime:
             self._check_processes(events_path, total_records)
             observable_results, completed_ids = self.queue.observe()
             self._record_completions(completed_ids)
-            record_count = sum(len(result.records) for result in observable_results)
+            record_count = accounted_episodes(observable_results)
             if record_count != reported:
                 progress = aggregate_standard_results(observable_results, total_records)
                 atomic_json(self.config.output_dir / "progress.json", progress)
@@ -716,7 +729,7 @@ class ParallelBenchmarkRuntime:
 
     def _probe_health(self, total_records: int) -> dict[str, int]:
         observable_results = self.queue.observable_results()
-        completed_records = sum(len(result.records) for result in observable_results)
+        completed_records = accounted_episodes(observable_results)
         return {
             "requested_workers": self.config.concurrency,
             "initial_workers": sum(self.initial_workers_per_gpu.values()),

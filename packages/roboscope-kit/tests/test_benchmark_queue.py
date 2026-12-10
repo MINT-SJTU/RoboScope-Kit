@@ -152,3 +152,37 @@ def test_oom_scale_down_does_not_fail_a_worker_that_recycled(
     assert event["retired_worker_id"] == 2
     assert started == [0]
     assert 1 in runtime.workers
+
+
+def test_an_item_accounts_for_its_episodes_with_records_or_declared_exclusions(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmark.orchestrator import aggregate_standard_results
+    from roboscope_kit.runtime.benchmark.schema import (
+        EvaluationRecord,
+        WorkResult,
+        validate_terminal_accounting,
+    )
+
+    queue = WorkQueue(tmp_path / "queue")
+    queue.initialize([WorkItem(ordinal=0, item_id="i", group_id="g", payload={}, expected_results=3)])
+    claimed = queue.claim(0)
+    assert claimed is not None
+    records = tuple(
+        EvaluationRecord(record_id=f"r{index}", success=index == 0, steps=1, elapsed_s=1.0)
+        for index in range(2)
+    )
+    short = WorkResult(item_id="i", group_id="g", worker_id=0, records=records)
+    with pytest.raises(ValueError, match="expected 3 records, received 2"):
+        queue.complete(claimed, short)
+
+    excluded = WorkResult(
+        item_id="i", group_id="g", worker_id=0, records=records,
+        excluded=({"record_id": "r2", "reason": "not_evaluated_by_robodojo"},),
+    )
+    queue.complete(claimed, excluded)
+
+    results = queue.completed_results()
+    assert results == [excluded]
+    validate_terminal_accounting(results, 3)
+    standard = aggregate_standard_results(results, 3)
+    assert (standard["state"], standard["episodes"], standard["excluded_episodes"]) == ("complete", 2, 1)
+    assert standard["success_rate"] == 0.5

@@ -26,6 +26,9 @@ from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkIt
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
 LAYOUT_PASSES = 3
+# Why a layout has no record: RoboDojo skips a layout it finds unstable at reset and abandons one whose
+# physics breaks, so its own evaluation reports fewer episodes. Neither is a success nor a failure.
+NOT_EVALUATED = "not_evaluated_by_robodojo"
 # Isaac reports a Vulkan allocation failure with this marker and then waits in an error dialog instead of
 # exiting, so the Worker watches the native log for it.
 OOM_MARKER = b"ERROR_OUT_OF_DEVICE_MEMORY"
@@ -477,8 +480,10 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "--protocol", "ws", "--policy_server_url", "ws://localhost:1",
         "--additional_info", "roboscope", "--seed", str(seed), "--host", "localhost", "--headless",
     ]
-    # RoboDojo abandons a layout whose physics breaks and, with no spare seeds in a fixed shard,
-    # returns without it. Evaluate the missing layouts again, so the shard keeps its layout set.
+    # RoboDojo skips a layout it finds unstable at reset and abandons one whose physics breaks; with no
+    # spare seeds in a fixed shard, it returns without them. Evaluate the missing layouts again, which
+    # recovers transient cases; a layout still missing after the last pass is excluded, as RoboDojo's
+    # own evaluation leaves it out.
     expected = list(range(start, start + count))
     evaluator_envs = min(args.envs_per_worker, count)
     rows: dict[int, dict] = {}
@@ -508,20 +513,17 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             })
             command[command.index("--num_envs") + 1] = str(envs)
             _run_evaluator(command, root, env, log, log_path, gate, args.gpu_id)
-            if not result_path.is_file():
-                raise RuntimeError(f"RoboDojo did not write results; see {log_path}")
-            result_paths.append(str(result_path))
-            new_rows = _layout_rows(result_path, requested)
+            # RoboDojo exits 0 without a result file when it evaluated none of the requested layouts.
+            new_rows = {}
+            if result_path.is_file():
+                result_paths.append(str(result_path))
+                new_rows = _layout_rows(result_path, requested)
             for layout in missing:
                 if layout in new_rows:
                     rows[layout], envs_by_layout[layout] = new_rows[layout], envs
             if len(rows) == count:
                 break
-        else:
-            raise RuntimeError(
-                f"RoboDojo returned an incomplete shard after {LAYOUT_PASSES} passes; "
-                f"missing layouts {[layout for layout in expected if layout not in rows]}; see {result_paths}"
-            )
+    excluded = [layout for layout in expected if layout not in rows]
     records = []
     for layout, row in sorted(rows.items()):
         success, steps = row.get("success"), row.get("roboscope_steps")
@@ -550,7 +552,13 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         worker_id=args.worker_id,
         records=tuple(records),
         metadata={"task": task, "result_paths": result_paths, "log_path": str(log_path),
-                  "evaluator_num_envs": evaluator_envs},
+                  "evaluator_num_envs": evaluator_envs,
+                  **({"excluded_layouts": excluded} if excluded else {})},
+        excluded=tuple(
+            {"record_id": f"{task}-{seed}-{layout:04d}", "task": task, "layout_id": layout,
+             "reason": NOT_EVALUATED}
+            for layout in excluded
+        ),
     )
 
 

@@ -688,7 +688,8 @@ runtime assets (including RoboTwin's seed cache). For MetaWorld, the merge reads
 each shard recorded in its `evaluation-config.json` and requires every shard to match.
 
 The merged `result.json` contains only counts (successes, episodes, steps) plus each shard's provenance and
-`result.json` SHA-256. Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
+`result.json` SHA-256, and the shards' `excluded` episodes, which a benchmark's own evaluator did not count
+(RoboDojo). Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
 cross-instance speedup against the whole job's wall-clock time.
 
 Where neither the benchmark runtime nor the record trees are available, merge from the shard `result.json`

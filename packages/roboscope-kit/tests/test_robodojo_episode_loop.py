@@ -163,7 +163,12 @@ calls = Path(os.environ["FAKE_CALLS"])
 calls.write_text(calls.read_text() + os.environ["ROBODOJO_LAYOUT_IDS"] + "\\n")
 drops = json.loads(os.environ["FAKE_DROPS"])
 call = len(calls.read_text().splitlines()) - 1
-layouts = [x for x in json.loads(os.environ["ROBODOJO_LAYOUT_IDS"]) if x not in drops[call:call + 1]]
+# A drop is one layout ID, or a list of them, that this call leaves out.
+dropped = drops[call] if call < len(drops) else []
+dropped = dropped if isinstance(dropped, list) else [dropped]
+layouts = [x for x in json.loads(os.environ["ROBODOJO_LAYOUT_IDS"]) if x not in dropped]
+if not layouts:
+    sys.exit(0)  # Like RoboDojo, exit 0 without a result file when no layout was evaluated.
 task = sys.argv[sys.argv.index("--task_name") + 1]
 out = Path("eval_result/RoboDojo", task, "RoboScopeKit/arx_x5/1_roboscope", os.environ["ROBODOJO_RUN_ID"])
 out.mkdir(parents=True)
@@ -216,12 +221,48 @@ def test_shard_evaluates_abandoned_layouts_again(monkeypatch: pytest.MonkeyPatch
     assert len(result.metadata["result_paths"]) == 2
 
 
-def test_shard_fails_when_a_layout_keeps_breaking(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_shard_excludes_a_layout_robodojo_never_evaluates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmark.queue import WorkQueue
+
     run, calls = _run_shard(monkeypatch, tmp_path, drops=[2, 2, 2])
 
-    with pytest.raises(RuntimeError, match=r"incomplete shard after 3 passes; missing layouts \[2\]"):
-        run()
+    result = run()
+
+    # The later passes evaluate nothing and write no result file; the shard still completes.
     assert calls.read_text().splitlines() == ["[0, 1, 2]", "[2]", "[2]"]
+    assert [record.metadata["layout_id"] for record in result.records] == [0, 1]
+    assert len(result.metadata["result_paths"]) == 1
+    assert result.metadata["excluded_layouts"] == [2]
+    assert result.excluded == ({
+        "record_id": "align_blocks-1-0002", "task": "align_blocks", "layout_id": 2,
+        "reason": "not_evaluated_by_robodojo",
+    },)
+    queue = WorkQueue(tmp_path / "queue")
+    item = WorkItem(
+        ordinal=0, item_id=result.item_id, group_id="g",
+        payload={"task": "align_blocks", "seed": 1, "start": 0, "count": 3}, expected_results=3,
+    )
+    queue.initialize([item])
+    claimed = queue.claim(0)
+    assert claimed is not None
+    queue.complete(claimed, result)
+    assert queue.completed_results() == [result]
+
+
+def test_shard_completes_when_every_layout_is_excluded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run, calls = _run_shard(monkeypatch, tmp_path, drops=[[0, 1, 2]] * 3)
+
+    result = run()
+
+    assert calls.read_text().splitlines() == ["[0, 1, 2]"] * 3
+    assert result.records == ()
+    assert result.metadata["result_paths"] == []
+    assert [episode["layout_id"] for episode in result.excluded] == [0, 1, 2]
 
 
 def test_multi_environment_retry_keeps_the_environment_count(
@@ -245,6 +286,19 @@ def test_multi_environment_retry_runs_a_stuck_layout_alone(
 
     assert calls.read_text().splitlines() == ["[0, 1, 2]", "[1, 0, 2]", "[1]"]
     assert [record.metadata["evaluator_num_envs"] for record in result.records] == [3, 1, 3]
+
+
+def test_multi_environment_shard_excludes_a_layout_that_fails_alone_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run, calls = _run_shard(monkeypatch, tmp_path, drops=[1, 1, 1], envs=3)
+
+    result = run()
+
+    assert calls.read_text().splitlines() == ["[0, 1, 2]", "[1, 0, 2]", "[1]"]
+    assert [record.metadata["layout_id"] for record in result.records] == [0, 2]
+    assert [record.metadata["evaluator_num_envs"] for record in result.records] == [3, 3]
+    assert [episode["layout_id"] for episode in result.excluded] == [1]
 
 
 def test_shard_stops_a_simulator_that_reports_a_vulkan_oom(

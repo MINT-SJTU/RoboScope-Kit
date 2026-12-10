@@ -27,10 +27,13 @@ The `arx_x5` suite contains the 42 base simulation tasks at the pinned RoboDojo 
 `arx_x5_randomized` contains the 12 additional randomized variants. The manifest records each task's
 upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix,
 and `--tasks` selects tasks; requests above a selected task's limit are rejected. Work is divided into non-overlapping fixed-layout
-shards. A shard missing a layout or returning incomplete results fails rather than reporting a partial run.
+shards. A shard returning an invalid or inconsistent result fails rather than reporting a partial run.
 
 The simulator abandons a layout after a PhysX break or an unstable reset. The Worker evaluates such a layout
-again, up to three passes per shard. The experimental manifest default `envs_per_worker` (1 to 10, default 1)
+again, up to three passes per shard. A layout RoboDojo still does not evaluate after the last pass is excluded,
+as RoboDojo's own evaluation leaves it out: it is neither a success nor a failure, the run completes, and
+`result.json` lists it under `excluded` (task, `layout_id`, reason `not_evaluated_by_robodojo`) and counts it
+in `result.excluded_episodes`; success rates count the evaluated episodes only. The experimental manifest default `envs_per_worker` (1 to 10, default 1)
 runs that many environments in one simulator, one Kit episode each. A retry keeps that environment count: when
 fewer layouts are missing than environments, it fills the batch with layouts already evaluated and discards
 their new results. The last pass runs only the layouts still missing, so they can run with fewer environments:

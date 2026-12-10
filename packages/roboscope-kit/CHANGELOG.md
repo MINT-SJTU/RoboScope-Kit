@@ -53,6 +53,12 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Changed
 
+- Exclude a RoboDojo layout that the simulator still does not evaluate after the three passes, as RoboDojo's own
+  evaluation does, instead of failing the run; a pass that evaluates no layout no longer fails with "RoboDojo
+  did not write results". Excluded episodes are neither successes nor failures: `result.json` lists them under
+  `excluded` with their task, layout and reason, `result.excluded_episodes` counts them, success rates count
+  only the evaluated episodes, and the summary line names them. A Worker of any other benchmark that returns
+  fewer records than its work item expects still fails.
 - Pin RoboDojo `a2bf7a7e` and its asset dataset revision `7289160f` (the previous asset revision is no longer
   published). RoboDojo now writes videos on a background thread itself, so the `async_video` switch has no
   further effect and its patch is removed. Rebuild RoboDojo runtimes; results are not comparable with the
