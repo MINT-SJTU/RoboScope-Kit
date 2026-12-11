@@ -152,8 +152,11 @@ class LiberoPlusBenchmarkAdapter:
         tasks: dict[int, dict[str, Any]] = {}
         inference_wait_s = 0.0
         episode_elapsed_s = 0.0
+        reset_history = {"replayed_resets": 0, "reset_replay_s": 0.0, "restored_reset_histories": 0}
         for result in results:
             inference_wait_s += float(result.metadata.get("inference_wait_s", 0.0))
+            for name in reset_history:
+                reset_history[name] += result.metadata.get(name, 0)
             episode_elapsed_s += sum(record.elapsed_s for record in result.records)
             task_id = int(result.metadata["task_id"])
             task = tasks.setdefault(
@@ -181,6 +184,7 @@ class LiberoPlusBenchmarkAdapter:
                 "inference_wait_s": inference_wait_s,
                 "episode_elapsed_s": episode_elapsed_s,
                 "inference_wait_ratio": inference_wait_s / max(episode_elapsed_s, 1e-9),
+                **reset_history,
             },
         }
 

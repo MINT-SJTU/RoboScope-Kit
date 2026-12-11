@@ -231,9 +231,8 @@ seeds, initial states and instructions, and refuses more than the full evaluatio
 | LIBERO-Plus | 1 only, the full evaluation |
 | All others | `N` episodes of every selected task |
 
-In the LIBERO benchmarks and RLBench an episode also depends on the episodes its simulator ran before, and
-RoboCasa GR-1 Tabletop does not seed its resets, so there a reduced run may not reproduce the full
-evaluation's episodes.
+In RLBench an episode also depends on the episodes its simulator ran before, and RoboCasa GR-1 Tabletop
+does not seed its resets, so there a reduced run may not reproduce the full evaluation's episodes.
 
 ### Resuming an interrupted run
 
@@ -253,8 +252,8 @@ the interrupted one and starts those not reached.
 Items that were running start over, except in MetaWorld and RoboCasa365, which keep an interrupted task's
 finished episodes: the Worker replays their resets without the Policy and continues with the next episode,
 from the same state as an uninterrupted run. Every other benchmark seeds each item, so a resumed run
-evaluates the same episodes, except where noted above for reduced runs: in the LIBERO benchmarks, RLBench and
-RoboCasa GR-1 Tabletop `--resume` prints the same warning, and RLBench's formal mode, which evaluates the
+evaluates the same episodes, except where noted above for reduced runs: in RLBench and RoboCasa GR-1
+Tabletop `--resume` prints the same warning, and RLBench's formal mode, which evaluates the
 whole suite as one item, starts over. `resume` in `result.json` lists each resume with its time and the items
 requeued and episodes kept.
 

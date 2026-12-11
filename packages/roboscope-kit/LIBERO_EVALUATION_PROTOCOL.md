@@ -196,7 +196,31 @@ task `0`, or the first of `--tasks`, only. For every selected task, episodes use
 
 The environment seed is the manifest's `seed`, `7`. It is applied once when a worker creates a task
 environment; a worker reuses that environment for consecutive episodes of the same task. User Policy code
-does not select the benchmark seed. The manifest's `render_backend` (`egl` or `osmesa`) selects MuJoCo
+does not select the benchmark seed.
+
+Episode `e` of a task starts from the same scene as in native serial evaluation, which seeds one new
+environment per task and runs episodes `0..N-1` in order, whichever Worker runs it and for every `K`,
+shard, `--resume`, `--tasks`, `--episodes` and `--repeats`. LIBERO re-samples fixture placement from the
+global NumPy RNG on every `env.reset()`, and `set_init_state` restores only the MuJoCo state, not that
+placement. How many random numbers a reset draws also depends on the environment object's own history:
+every hard reset appends the task's open/close and on/off samplers to a list the environment keeps for
+its lifetime (`bddl_base_domain.py`; LIBERO-Plus and LIBERO-Pro share it). So episode `e` needs the
+state of a seeded environment that has done exactly `e` resets: the global RNG state and that list's
+length. Policy steps draw nothing from the global RNG.
+
+The Workers of a run record the RNG state before every reset of every task in the run's
+`worker-state/libero-reset-history/`, and a Worker that reaches a recorded state checks that it is
+identical. Before episode `e` a Worker restores the recorded state closest to `e`, sets the sampler list
+to the length `e` resets give, and replays the resets still missing, recording each state it reaches.
+Each reset of the native order is therefore computed about once per run. When the state a Worker needs
+is the one another Worker is resetting for right now, it waits up to 10 seconds for it; it replays only
+when no Worker has reached the state, for example in the first item of a resumed or sharded run. The first
+time a Worker restores a state, and the first time for every task with open/close or on/off samplers, it
+checks on that task's environment that restoring reproduces a reset exactly (one extra reset), and stops
+with an error otherwise. An
+episode whose start needed this records `replayed_resets`, `reset_replay_s` and `reset_history_restored`
+in its `metadata`; `official_result.runtime_metrics` in `result.json` totals `replayed_resets`,
+`reset_replay_s` and `restored_reset_histories` for the run. The manifest's `render_backend` (`egl` or `osmesa`) selects MuJoCo
 rendering; with `egl`, each worker renders on its assigned GPU.
 
 For task `t` and episode index `e`:
@@ -296,7 +320,7 @@ Two **experimental** options turn a LIBERO run into a diagnostic run (pass them 
 | CLI flag / manifest default | Effect |
 | --- | --- |
 | `--trace` / `trace: true` | After every policy step the Worker records the action, the end-effector pose, the truth value of every BDDL goal predicate, the objects the gripper touches and grasps, the positions of the movable objects and goal destinations, and digests of the full Policy observation and action (preserving float32/float64 dtype). The tracer only reads simulator state and disables chunk camera gating so every step hashes a rendered frame. |
-| `--repeats N` / `repeats: N` | The Worker runs every episode N times in a row from the same saved state, passing the same `episode_id` to the Policy on each attempt so per-episode Policy seeding stays identical. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt; because `env.reset()` advances LIBERO's global NumPy RNG on each repeat, subsequent episodes see a different RNG history than an official run, so `repeats` above 1 is strictly diagnostic and not an official score. |
+| `--repeats N` / `repeats: N` | The Worker runs every episode N times in a row from the same saved state, passing the same `episode_id` to the Policy on each attempt so per-episode Policy seeding stays identical. Record ids gain an `-attempt-<AA>` suffix and `result.json` counts every attempt. Every attempt starts from the native scene of its episode (section 5); attempts after the first restore the recorded reset history. `repeats` above 1 is diagnostic and not an official score. |
 
 `python -m roboscope_kit.runtime.benchmarks.libero.attribution <output-dir>/trace --output attribution.json`
 prints the failure causes, the stability verdicts and the divergence origins as Markdown tables and writes the
@@ -595,14 +619,15 @@ The differences, and what explains them:
 
 - 6 episodes start from a different first frame. LIBERO seeds a task environment once and reuses it, and
   the state after `reset()`, `set_init_state()`, and the settle steps still depends on the random draws of
-  that environment's earlier resets. A CPU-only check on one task (`libero_spatial_lan` task 9) showed this:
-  a fresh environment and one that had already run episode 0 reach different simulator states for episode 1,
-  and re-seeding before the episode restores the fresh state. The native client always runs a task's
-  episodes in order on one environment. With K=2 the Kit split two tasks between Workers, and the 6 episodes
-  are exactly those whose Worker environment had a different history (`libero_goal_task` task 9 episodes
-  3–4, `libero_spatial_lan` task 9 episodes 1–4). The 3 step-count differences are among them: successes
-  1–3 steps apart. This is upstream LIBERO behavior that plain LIBERO shares. The Kit keeps upstream's
-  seed-once semantics; re-seeding per episode would change outcomes relative to upstream.
+  that environment's earlier resets. The native client always runs a task's episodes in order on one
+  environment. With K=2 the Kit split two tasks between Workers, and the 6 episodes are exactly those whose
+  Worker environment had a different history (`libero_goal_task` task 9 episodes 3–4, `libero_spatial_lan`
+  task 9 episodes 1–4). The 3 step-count differences are among them: successes 1–3 steps apart. Re-seeding
+  the same environment before an episode is not enough to restore the native start: it does for tasks
+  without open/close or on/off objects, but every hard reset also appends those objects' samplers to a list
+  the environment keeps, so in tasks that have them a reset's draws depend on how many resets the
+  environment object has done. Section 5 describes how Workers now reproduce the native reset history;
+  this run predates that.
 - 8 episodes start identically but diverge later in the action sequence, with the same success and step
   count. This was not traced; it is consistent with GPU inference that is not bitwise reproducible, but that
   was not shown.

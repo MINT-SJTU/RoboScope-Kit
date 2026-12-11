@@ -83,7 +83,6 @@ class LiberoBenchmarkFactory:
             {str(task_id): LIBERO_INITIAL_STATES for task_id in range(count)},
             default=manifest.defaults.get("episodes", 50),
             available=f"0 to {count - 1}",
-            inexact="an episode's start depends on the episodes its simulator ran before",
         )
 
     def create_probe(

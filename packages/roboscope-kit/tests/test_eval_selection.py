@@ -390,7 +390,11 @@ def test_libero_plus_refuses_more_episodes_than_a_variant_has_states(runtime, mo
 
     env = SimpleNamespace(reset=lambda: None, set_init_state=lambda state: {})
     states = np.zeros(90).reshape(1, -1)
-    task = SimpleNamespace(task_id=0, task_description="", env=env, initial_states=states)
+    # The Worker has run episode 0 on this environment.
+    task = SimpleNamespace(
+        task_id=0, task_description="", env=env, initial_states=states,
+        resets=1, history=None, expected_outcome=None,
+    )
     policy = SimpleNamespace(reset=lambda context: None, end_episode=lambda: None)
     with pytest.raises(IndexError):
         worker.run_episode(task, policy, 1, max_steps=1, settle_steps=0, save_frames=False)
