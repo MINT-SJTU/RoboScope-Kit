@@ -121,6 +121,51 @@ def first_divergence(
     return None
 
 
+# The perturbation categories of the LIBERO-Pro2.0 paper's Tables 1 (static) and 2 (runtime).
+PAPER_CATEGORIES = {
+    "static": {
+        "Cond.": ("S01", "S02", "S03", "S04", "S05", "S07", "S08", "S09"),
+        "Env.": ("S06", "S10", "S11", "S12", "S13", "S14", "S22"),
+        "Obs.": ("S15", "S16", "S19"),
+        "Exec.": ("S20",),
+        "Robot": ("S17", "S18"),
+        "Lang.": ("S21",),
+    },
+    "runtime": {
+        "Cond.": ("D01", "D02", "D03", "D04", "D05", "D06"),
+        "Env.": ("D07", "D08", "D09"),
+        "Obs.": ("D10", "D11", "D12", "D13"),
+        "Exec.": ("D14", "D15", "D16"),
+        "Robot": ("D17", "D18", "D19"),
+        "Lang.": ("D20",),
+    },
+}
+
+
+def paper_table(instances: list[dict[str, Any]], field: str) -> dict[str, Any]:
+    """Success in the paper's aggregation: the mean rate of suite-perturbation entries, in percent.
+
+    An entry pools a perturbation's episodes over the suite's two held-out tasks; a category and Avg.
+    average entries, Base averages the four suites' BASE entries.
+    """
+    entries: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+    for row in instances:
+        entry = entries[(row["suite"], row["case_id"])]
+        entry[0] += row[field]
+        entry[1] += row["episodes"]
+    rate = {key: successes / episodes for key, (successes, episodes) in entries.items()}
+
+    def mean(cases: tuple[str, ...]) -> float:
+        values = [value for (_suite, case), value in rate.items() if case in cases]
+        return round(100 * sum(values) / len(values), 1)
+
+    table: dict[str, Any] = {"Base": mean(("BASE",))}
+    for profile, categories in PAPER_CATEGORIES.items():
+        table[profile] = {name: mean(cases) for name, cases in categories.items()}
+        table[profile]["Avg."] = mean(tuple(case for cases in categories.values() for case in cases))
+    return table
+
+
 def mcnemar_p(kit_only: int, native_only: int) -> float:
     """Two-sided exact McNemar p-value for the paired outcomes that differ."""
     discordant = kit_only + native_only
@@ -211,7 +256,8 @@ def compare(
         suite: summarize([row for row in instances if row["suite"] == suite])
         for suite in sorted({row["suite"] for row in instances})
     }
-    return {"totals": totals, "instances": instances, "divergences": divergences}
+    paper = {side: paper_table(instances, f"{side}_successes") for side in ("kit", "native")}
+    return {"totals": totals, "paper_table": paper, "instances": instances, "divergences": divergences}
 
 
 def main() -> None:
@@ -250,6 +296,8 @@ def main() -> None:
     (args.output / "comparison.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     totals = result["totals"]
     print(json.dumps(totals))
+    for side, table in result["paper_table"].items():
+        print(side, json.dumps(table))
     by_group: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
     for row in result["instances"]:
         group = "BASE" if row["case_id"] == "BASE" else row["case_id"][0]

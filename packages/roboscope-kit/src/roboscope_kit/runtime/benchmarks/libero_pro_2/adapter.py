@@ -30,6 +30,26 @@ from .protocol import (
 GROUPS = ("base", "static", "dynamic")
 
 
+def group_summary(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Instances, episodes and successes of the base, static and dynamic groups.
+
+    The rate is pooled over the group's episodes; the LIBERO-Pro2.0 paper instead averages the success
+    rates of suite-perturbation entries.
+    """
+    groups = {}
+    for group in GROUPS:
+        members = [row for row in rows if row["group"] == group]
+        episodes = sum(row["episodes"] for row in members)
+        successes = sum(row["successes"] for row in members)
+        groups[group] = {
+            "instances": len(members),
+            "episodes": episodes,
+            "successes": successes,
+            "success_rate": successes / episodes if episodes else 0.0,
+        }
+    return groups
+
+
 @dataclass(frozen=True)
 class LiberoPro2RuntimeConfig:
     python: Path
@@ -179,20 +199,9 @@ class LiberoPro2BenchmarkAdapter:
                 raise ValueError(f"LIBERO-Pro2.0 instance {row['task']} has {row['episodes']} episodes")
             row["success_rate"] = row["successes"] / row["episodes"] if row["episodes"] else 0.0
             tasks.append(row)
-        groups = {}
-        for group in GROUPS:
-            members = [row for row in tasks if row["group"] == group]
-            episodes = sum(row["episodes"] for row in members)
-            successes = sum(row["successes"] for row in members)
-            groups[group] = {
-                "instances": len(members),
-                "episodes": episodes,
-                "successes": successes,
-                "success_rate": successes / episodes if episodes else 0.0,
-            }
         return {
             "tasks": tasks,
-            "groups": groups,
+            "groups": group_summary(tasks),
             "runtime_metrics": {
                 "inference_wait_s": inference_wait_s,
                 "episode_elapsed_s": episode_elapsed_s,
@@ -221,4 +230,4 @@ class LiberoPro2BenchmarkAdapter:
         return info
 
 
-__all__ = ["GROUPS", "LiberoPro2BenchmarkAdapter", "LiberoPro2RuntimeConfig"]
+__all__ = ["GROUPS", "LiberoPro2BenchmarkAdapter", "LiberoPro2RuntimeConfig", "group_summary"]

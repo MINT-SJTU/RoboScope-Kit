@@ -156,6 +156,10 @@ def _merge_official(benchmark: str, partials: Sequence[Mapping[str, Any]]) -> di
                              "complete": completed == expected},
                 "splits": split_results(official["tasks"]),
             })
+        if benchmark == "libero_pro_2":
+            from roboscope_kit.runtime.benchmarks.libero_pro_2.adapter import group_summary
+
+            official["groups"] = group_summary(official["tasks"])
         return official
     if benchmark == "calvin":
         return merge_sequence_lengths(list(partials))
