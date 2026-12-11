@@ -802,8 +802,10 @@ perturbation on a suite's two held-out tasks), as `compare_native.py` prints it:
 | Runtime, Kit | 96.2 | 44.5 | 46.8 | 92.3 | 64.4 | 71.1 | 95.4 | 63.9 |
 | Runtime, native | 96.7 | 45.3 | 47.1 | 91.8 | 64.9 | 71.4 | 95.8 | 64.3 |
 
-The per-instance table, every paired episode and its first divergence are in the comparison report linked from
-the pull request.
+The per-instance table, every paired episode and its first divergence are in `cmp-all/comparison.json` of the
+[raw records](https://github.com/suica/RoboScope-Kit/blob/5292ec6164c8e24cf7c8620d4e0f1e396edc7809/libero-pro-2-evidence.tar.gz?raw=true)
+(SHA-256 `35dab121c3dd27885f17345764b1c24f6eb170475d21e74e2f000139bd06c4be`), with the Kit's records and
+`result.json`, the native exports and runner logs, and the run scripts.
 
 What the step traces show:
 
