@@ -16,6 +16,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 - LIBERO, LIBERO-Plus and LIBERO-Pro: every episode starts from the same scene as in native serial evaluation, whichever Worker runs it and for every concurrency, shard, `--resume`, `--tasks`, `--episodes` and `--repeats`. Workers share the RNG state each reset leaves in `worker-state/libero-reset-history/` and restore it, replaying resets only for states no Worker has reached; episodes that needed this record `replayed_resets`, `reset_replay_s` and `reset_history_restored` in their metadata, and `result.json` totals them under `official_result.runtime_metrics`. Reduced and resumed LIBERO runs no longer warn that they may not reproduce the full evaluation's episodes.
 
+### Performance
+
+- RoboTwin loads each robot visual mesh once per Worker process and gives later scenes a clone of it, so an episode no longer reloads the robot after the render cache is cleared (about 6 s per episode for aloha-agilex on an L4). Images, results and steps are unchanged, and the render cache is still cleared on the same schedule. Rebuild existing runtimes to enable the updated launcher.
+
 ## 0.13.0 - 2026-12-10
 
 ### Added
