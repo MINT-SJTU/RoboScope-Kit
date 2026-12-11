@@ -203,9 +203,12 @@ baseline `a2bf7a7e`:
 
 - **Joint positions (`state.joints`)**: `max |Δ| = 0.000000` at steps 0–50.
 - **Camera frames at step 50 (`head / left_wrist / right_wrist`)**: full stack vs baseline MAE
-  `0.427 / 0.352 / 0.299` (p99 `2.0`), matching two identical baseline repeats (`0.438 / 0.349 / 0.300`, p99 `2.0`).
+  `0.393 / 0.282 / 0.294` (p99 `2.0`), matching two identical baseline repeats (`0.388 / 0.283 / 0.295`, p99 `2.0`);
+  800-step open-loop evaluation runs in `84.3 s` vs `128.5 s` (`1.52×`, 0 failures).
 - **End-effector smoke test** (`robodojo.x5-ee-compact-quat-v1` on `align_blocks`): verified lazy `CuroboPlanner`
-  creation on first `solve_ik`.
+  creation on first `solve_ik` (200 steps, 0 failures).
+- **Manifest toggle verification** (`align_blocks`, 200 steps): `headless_experience: false` falls back to
+  `isaaclab.python.kit`; `unpaced_render: false` re-enables main-loop frame pacing (`13.14` → `11.19 steps/s`).
 
 #### Back-to-back A/B results (`Simate_beta`, RoboDojo `a2bf7a7e`, `--run-cache off`)
 
@@ -214,12 +217,8 @@ baseline `a2bf7a7e`:
 | **12 long `arx_x5` tasks × 1 ep (48 GB budget)** | `K=5, G=1 + MPS` (43.0 GiB) | `K=3, G=1` (43.1 GiB) | **942.9 s** vs 1,371.7 s | **11.79** vs 8.05 steps/s | **1.46×** e2e (1.42× steady) | 3/12 vs 3/12 successes |
 | **16 `arx_x5` tasks × 2 eps (`--cuda-mps` isolation)** | `K=6, G=2 + MPS` (68.4 GiB) | `K=6, G=2` no MPS (68.6 GiB) | **2,095 s** vs 3,006 s | **11.55** vs 8.11 steps/s | **1.43×** e2e (1.61× in-ep) | 7/32 vs 7/32 successes |
 | **Single-worker (`cover_blocks` × 2 eps)** | `K=1, G=1` (5.48 GiB sim VRAM) | `K=1, G=1` (~9.6 GiB sim VRAM) | **161.1 s** vs 215.4 s (startup 26.6 vs 48.3 s) | **7.90** vs 6.36 in-ep steps/s | **1.34×** wall (-45% startup) | Exact steps (`531 + 532`), 2/2 vs 2/2 |
-| **All 42 `arx_x5` tasks × 3 layouts (126 eps, 96 GB)** | `K=10, G=2 + MPS` (90.7 GiB, 0 failures) | `K=6, G=2` (87.3 GiB, raw / hang-adj.¹) | **5,695 s** vs 11,168 s / 10,070 s | **14.71** vs 7.61 / 8.44 steps/s | **1.96×** raw (1.77× adj.) | 30/125 vs 31/125, 114/125 exact match, McNemar *p* = 1.0000; same 1 excluded layout (`deposit_coin-1-0001`) |
+| **All 42 `arx_x5` tasks × 3 layouts (126 eps, 96 GB)** | `K=10, G=2 + MPS` (`simulator_cuda_mps=true`, `stride=10`, 90.6 GiB, 0 failures) | `K=6, G=2 + Policy-only MPS` (`simulator_cuda_mps=false`, `stride=1`, 88.0 GiB, 0 failures) | **5,590.5 s** (93.2 min) vs 9,115.9 s (151.9 min) | **14.82** vs 9.04 steps/s (**15.70** vs 8.95 steady) | **1.63×** eval time (**1.64×** throughput, **1.75×** steady) | 32/125 (25.6%, mean score 0.318) vs 32/125 (25.6%, mean score 0.319), 109/125 exact match, McNemar *p* = 1.0000; same 1 excluded layout (`deposit_coin-1-0001`) |
 | **All 12 `arx_x5_randomized` tasks × 1 ep** | `K=10, G=2 + MPS` (80.4 GiB) | — (54-task compact-buffer coverage) | 825.2 s | 10.55 steps/s | — | 5/12 (41.7%), 0 excluded, 0 overflows across all 54 tasks (<= 15.2% peak utilization) |
 
-¹ In the unoptimized GUI baseline, `worker-004` (`imitate_sorting_sequence`) hit a Vulkan `ERROR_DEVICE_LOST`
-hang loop (`zenity: not found`) at 52 min; killing that PID let Kit retry and finish. `10,070 s` subtracts the
-~1,098 s idle wait before termination.
-
-- **Limits:** one run per configuration on one Blackwell 96 GB GPU model; full 126-episode baseline hit one
-  Vulkan hang on `imitate_sorting_sequence` (reported both raw and hang-adjusted above).
+- **Limits:** one run per configuration on one Blackwell 96 GB GPU model; full 126-episode A/B ran fault-free
+  (0 worker failures, 0 OOM) on both arms against a `main`-parity baseline that retains Policy-only `--cuda-mps`.
