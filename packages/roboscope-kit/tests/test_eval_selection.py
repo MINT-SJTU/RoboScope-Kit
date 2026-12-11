@@ -106,6 +106,7 @@ UNCHANGED = {
     "libero": "a72a88669875526029e1b59dfe833f0a8e331b6d205c115c3e34494e890caf61",
     "libero_plus": "40af4cadefab4d6478711a3f859d608533740009d85c2957141c9ac02755b3bd",
     "libero_pro": "24c8c8b1b3156a5a7bf99c641d3ebb3e2b872ae5074b8efa01cb8a2039abae31",
+    "libero_pro_2": "22c935a1b8ddae31c0a9cebddaf5212acf1f92b1208e1e7d7d5ea183c82e9ef5",
     "libero_max": "4799a0341f3b933d9a8c01dd61feeb2c232e1281f77a1660bdbb3e94cb1db9d0",
     "vla_arena": "2f2e173e15a868c9b1ef6db660d9d3c4cf7c7f083baae1b55a6aa55e3da7b399",
     "robocasa": "f7d269ceb815a2b9c3a9e8909f787c53bae71dd6051b01a9aa68cbc573187a91",

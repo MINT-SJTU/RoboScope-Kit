@@ -48,6 +48,7 @@ _ADDITIVE_TABLES: dict[str, tuple[str, bool]] = {
     "libero": ("task_id", True),
     "libero_plus": ("task_id", True),
     "libero_pro": ("task_id", True),
+    "libero_pro_2": ("task", True),
     "robotwin": ("task", False),
     "robocasa": ("task", False),
     "robocasa365": ("task", False),

@@ -17,6 +17,7 @@ class BenchmarkName(str, Enum):  # noqa: UP042 -- benchmark environments include
     LIBERO = "libero"
     LIBERO_PLUS = "libero_plus"
     LIBERO_PRO = "libero_pro"
+    LIBERO_PRO_2 = "libero_pro_2"
     LIBERO_MAX = "libero_max"
     VLA_ARENA = "vla_arena"
     ROBOCASA = "robocasa"
@@ -133,6 +134,11 @@ class LiberoPlusBenchmarkDefinition(LiberoBenchmarkDefinition):
 class LiberoProBenchmarkDefinition(LiberoBenchmarkDefinition):
     name = BenchmarkName.LIBERO_PRO
     protocol_version = "libero-pro-v1"
+
+
+class LiberoPro2BenchmarkDefinition(LiberoBenchmarkDefinition):
+    name = BenchmarkName.LIBERO_PRO_2
+    protocol_version = "libero-pro-2-v1"
 
 
 class LiberoMaxBenchmarkDefinition(LiberoBenchmarkDefinition):
@@ -680,6 +686,7 @@ _DEFINITIONS: dict[BenchmarkName, BenchmarkDefinition] = {
         LiberoBenchmarkDefinition(),
         LiberoPlusBenchmarkDefinition(),
         LiberoProBenchmarkDefinition(),
+        LiberoPro2BenchmarkDefinition(),
         LiberoMaxBenchmarkDefinition(),
         VlaArenaBenchmarkDefinition(),
 
