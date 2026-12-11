@@ -608,6 +608,9 @@ class _FakeTraceableEnv:
     def set_init_state(self, _state: np.ndarray) -> dict[str, np.ndarray]:
         return self._obs()
 
+    def close(self) -> None:
+        pass
+
     def step(self, _action: np.ndarray) -> tuple[dict[str, np.ndarray], float, bool, dict]:
         self._step_counter += 1
         if self._episode_calls in self._done_on_settle_calls:
@@ -656,6 +659,8 @@ def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
         task_description="put the black bowl in the drawer",
         initial_states=np.zeros((1, 1)),
         env=env,
+        # Attempt 1 starts over from a rebuilt environment; this fake keeps counting its calls.
+        make_env=lambda: env,
     )
     args = argparse.Namespace(
         worker_id=0,
@@ -726,6 +731,7 @@ def test_worker_trace_resets_on_settle_termination_and_disables_camera_gate(
         payload={"task_id": 0, "start_episode": 0, "num_trials": 1},
         expected_results=1,
     )
+    runtime = worker.TaskRuntime(0, "task", np.zeros((1, 1)), _FakeTraceableEnv())
     default_result = worker.run_chunk(default_args, default_item, runtime, _FakePolicy(chunk_size=1))
     assert default_result.records[0].record_id == "task-0000-episode-0000"
     assert default_result.records[0].metadata == {"task_id": 0, "episode_index": 0}

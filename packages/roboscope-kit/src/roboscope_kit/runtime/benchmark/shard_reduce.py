@@ -271,6 +271,10 @@ def _sum_task_tables(
             "episode_elapsed_s": elapsed,
             "inference_wait_ratio": wait / max(elapsed, 1e-9),
         }
+        # LIBERO Workers' reset-history alignment cost.
+        for name in ("replayed_resets", "reset_replay_s", "restored_reset_histories"):
+            if all(name in p["runtime_metrics"] for p in partials):
+                official["runtime_metrics"][name] = sum(p["runtime_metrics"][name] for p in partials)
     return official
 
 
