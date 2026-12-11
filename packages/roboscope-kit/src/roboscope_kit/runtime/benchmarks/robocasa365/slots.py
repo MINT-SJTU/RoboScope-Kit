@@ -77,7 +77,7 @@ class NativeSlot:
             state.done = bool(terminated or truncated or state.steps >= self.task.horizon)
             if writer is not None and state.steps % 2 == 1:
                 started = time.perf_counter()
-                writer.append_data(frame["video.robot0_agentview_right"])
+                writer.append(frame["video.robot0_agentview_right"])
                 video_s += time.perf_counter() - started
         return state, step_s, video_s
 

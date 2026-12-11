@@ -87,11 +87,12 @@ def _runtime_argv(benchmark: str, *options: str) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("benchmark", ["robotwin", "robocasa", "metaworld", "toy"])
+@pytest.mark.parametrize("benchmark", ["robodojo", "metaworld", "toy"])
 def test_videos_are_refused_for_benchmarks_without_video_modes(benchmark):
     refusal = runtime_cli.check_request(_runtime_argv(benchmark, "--videos", "failures"))
     assert refusal == (
-        f"--videos is not supported for {benchmark} yet; supported: libero, libero_plus, libero_pro"
+        f"--videos is not supported for {benchmark} yet; supported: "
+        "libero, libero_plus, libero_pro, robocasa, robocasa365, robotwin"
     )
     # "none" asks for nothing, so every benchmark accepts it.
     assert "--videos" not in (runtime_cli.check_request(_runtime_argv(benchmark, "--videos", "none")) or "")
@@ -114,11 +115,11 @@ def test_video_options_are_checked_before_the_policy_loads(monkeypatch, options,
 def test_videos_are_refused_by_the_preflight_before_any_gpu_or_policy(monkeypatch):
     monkeypatch.setattr(runtime_cli, "detect_gpu_devices", lambda: pytest.fail("preflight went on"))
     monkeypatch.setattr(runtime_cli, "load_policy_runtime_config", lambda path: pytest.fail("policy loaded"))
-    args = runtime_cli.parse_args(_runtime_argv("robotwin", "--videos", "all"))
+    args = runtime_cli.parse_args(_runtime_argv("metaworld", "--videos", "all"))
     manifest = runtime_cli._load_manifest(args)
-    with pytest.raises(ValueError, match="--videos is not supported for robotwin"):
+    with pytest.raises(ValueError, match="--videos is not supported for metaworld"):
         runtime_cli._preflight_evaluation(
-            args, BenchmarkName.ROBOTWIN, manifest, benchmark_factory(BenchmarkName.ROBOTWIN))
+            args, BenchmarkName.METAWORLD, manifest, benchmark_factory(BenchmarkName.METAWORLD))
 
 
 @pytest.fixture
@@ -165,12 +166,12 @@ def test_roboscope_eval_forwards_the_video_options_to_the_runtime_and_hosts(home
 
 
 def test_roboscope_eval_refuses_videos_of_an_unsupported_benchmark(home):
-    runtime = _runtime_dir(home / "sim", "robotwin", ["demo_clean"])
+    runtime = _runtime_dir(home / "sim", "metaworld", ["mt50"])
     args = kit_cli.build_parser().parse_args([
-        "eval", "robotwin", "demo_clean", "--policy", "p.py", "--checkpoint", "c", "--runtime", str(runtime),
+        "eval", "metaworld", "mt50", "--policy", "p.py", "--checkpoint", "c", "--runtime", str(runtime),
         "--videos", "all",
     ])
-    with pytest.raises(kit_cli.UsageError, match="--videos is not supported for robotwin yet"):
+    with pytest.raises(kit_cli.UsageError, match="--videos is not supported for metaworld yet"):
         kit_cli.plan_evals(args)
     with pytest.raises(kit_cli._ParseError, match="argument --videos: invalid choice: 'some'"):
         kit_cli.build_parser().parse_args(["eval", "libero", "--policy", "p.py", "--videos", "some"])

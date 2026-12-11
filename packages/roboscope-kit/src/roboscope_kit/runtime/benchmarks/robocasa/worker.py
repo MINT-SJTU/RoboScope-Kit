@@ -6,6 +6,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+import queue
+import sys
+import threading
 import time
 from functools import partial
 from pathlib import Path
@@ -21,6 +25,7 @@ from roboscope_kit.runtime.benchmark import (
     WorkQueue,
     WorkResult,
 )
+from roboscope_kit.runtime.benchmark.video import VIDEO_FPS, VIDEO_MODES, EncodedVideos
 
 from ..mujoco_egl import select_mujoco_egl_device
 
@@ -41,8 +46,139 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--action-steps", type=int, default=12)
     parser.add_argument("--max-episode-steps", type=int, default=720)
     parser.add_argument("--disable-video", action="store_true")
+    parser.add_argument(
+        "--video-mode",
+        choices=VIDEO_MODES,
+        help="episodes that keep a video in --video-dir (default: all unless --disable-video)",
+    )
+    parser.add_argument("--video-dir", type=Path, help="flat directory the episode videos go to")
+    parser.add_argument("--max-videos", type=int, help="most videos the run keeps across its Workers")
     parser.add_argument("--poll-interval", type=float, default=0.05)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.disable_video:
+        args.video_mode = "none"
+    elif args.video_mode is None:
+        args.video_mode = "all"
+    if args.video_mode != "none" and args.video_dir is None:
+        parser.error("--video-mode needs --video-dir")
+    return args
+
+
+# StarVLA's VideoRecordingWrapper encodes env.render() after every second native step.
+STEPS_PER_RENDER = 2
+
+
+class FrameTap:
+    """Hands on the frames StarVLA's ``VideoRecordingWrapper`` would encode.
+
+    It sits where that wrapper would, under the ``MultiStepWrapper``, and forwards everything else to the
+    environment it wraps. ``recorder`` is the current episode's :class:`StreamingEncoder`, or ``None``.
+    """
+
+    def __init__(self, env: Any) -> None:
+        self.env = env
+        self.recorder: StreamingEncoder | None = None
+        self.step_count = 0
+
+    def reset(self, **kwargs: Any) -> Any:
+        result = self.env.reset(**kwargs)
+        self.step_count = 1
+        return result
+
+    def step(self, action: Any) -> Any:
+        result = self.env.step(action)
+        self.step_count += 1
+        if self.recorder is not None and self.step_count % STEPS_PER_RENDER == 0:
+            self.recorder.append(self.env.render())
+        return result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.env, name)
+
+
+# Frames waiting for the encoder; the episode waits rather than hold more (one frame is about 3 MB).
+ENCODER_QUEUE_FRAMES = 8
+
+
+class StreamingEncoder:
+    """Encodes one episode's frames into ``path`` as they are rendered, on a background thread.
+
+    It encodes as StarVLA's ``VideoRecorder.create_h264`` does (PyAV, h264, CRF 22, yuv420p, one thread), and
+    writes ``<path>.ok`` once the file is complete, so :class:`EncodedVideos` never keeps a broken file.
+    """
+
+    def __init__(self, path: Path, fps: int = VIDEO_FPS) -> None:
+        self.path = path
+        self.fps = fps
+        self.error: BaseException | None = None
+        self._frames: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=ENCODER_QUEUE_FRAMES)
+        self._thread = threading.Thread(target=self._run, name="video-encoder", daemon=True)
+        self._thread.start()
+
+    def append(self, frame: Any) -> None:
+        self._frames.put(np.array(frame, dtype=np.uint8, copy=True))  # The renderer may reuse its buffer.
+
+    def finish(self) -> bool:
+        """Wait for the last frame; whether the video is complete."""
+
+        self._frames.put(None)
+        self._thread.join()
+        if self.error is not None:
+            print(f"video {self.path.name} failed: {self.error!r}", file=sys.stderr, flush=True)
+            return False
+        self.path.with_name(self.path.name + ".ok").touch()
+        return True
+
+    def _run(self) -> None:
+        try:
+            self._encode()
+        except BaseException as error:  # noqa: BLE001 - reported by finish(); the episode goes on.
+            self.error = error
+            while self._frames.get() is not None:  # Keep taking frames so the episode never blocks.
+                pass
+
+    def _encode(self) -> None:
+        import av
+
+        with av.open(str(self.path), mode="w") as container:
+            stream = container.add_stream("h264", rate=self.fps)
+            stream.pix_fmt = "yuv420p"
+            stream.options = {"crf": "22", "profile:v": "high"}
+            stream.codec_context.thread_type = "FRAME"
+            stream.codec_context.thread_count = 1
+            first = True
+            while (frame := self._frames.get()) is not None:
+                if first:
+                    stream.width, stream.height = frame.shape[1], frame.shape[0]
+                    first = False
+                for packet in stream.encode(av.VideoFrame.from_ndarray(frame, format="rgb24")):
+                    container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+
+
+def create_videos(args: argparse.Namespace) -> EncodedVideos | None:
+    if getattr(args, "video_mode", "none") == "none":
+        return None
+    videos = EncodedVideos(
+        args.video_dir, mode=args.video_mode, max_videos=args.max_videos, root=args.output_dir,
+    )
+    videos.discard(f".tmp-w{args.worker_id}-")  # Left by an earlier attempt of this Worker that was killed.
+    return videos
+
+
+def _video_temp(args: argparse.Namespace, videos: EncodedVideos, task_name: str, episode_index: int) -> Path:
+    name = f".tmp-w{args.worker_id}-{os.getpid()}-{task_name}-episode-{episode_index:04d}.mp4"
+    return videos.directory / name
+
+
+def _create_env(config: Any, tap: bool) -> Any:
+    from examples.simBenchmarks.Robocasa_tabletop.eval_files.simulation_env import _create_single_env
+
+    env = _create_single_env(config=config, idx=0)
+    if tap:
+        env.env = FrameTap(env.env)  # Under the MultiStepWrapper, where VideoRecordingWrapper would be.
+    return env
 
 
 def _latest(value: Any) -> np.ndarray:
@@ -108,32 +244,30 @@ def native_action(chunk: np.ndarray, action_steps: int) -> dict[str, np.ndarray]
     }
 
 
-def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
+def run_task(args: argparse.Namespace, item: WorkItem, videos: EncodedVideos | None = None) -> WorkResult:
     import gymnasium as gym
     from examples.simBenchmarks.Robocasa_tabletop.eval_files.simulation_env import (
         MultiStepConfig,
         SimulationConfig,
         VideoConfig,
-        _create_single_env,
     )
 
     task_name = str(item.payload["task_name"])
     env_name = str(item.payload["env_name"])
     episodes = int(item.payload["episodes"])
-    video_dir = None
-    if not args.disable_video:
-        video_dir = str(args.output_dir / "video" / f"worker-{args.worker_id:03d}" / task_name)
     config = SimulationConfig(
         env_name=env_name,
         n_episodes=1,
         n_envs=1,
-        video=VideoConfig(video_dir=video_dir),
+        # StarVLA's video wrapper encodes into its own tree; a FrameTap streams the same frames to the Worker.
+        video=VideoConfig(video_dir=None),
         multistep=MultiStepConfig(
             n_action_steps=args.action_steps,
             max_episode_steps=args.max_episode_steps,
         ),
     )
-    environment = gym.vector.SyncVectorEnv([partial(_create_single_env, config=config, idx=0)])
+    environment = gym.vector.SyncVectorEnv([partial(_create_env, config, videos is not None)])
+    tap = environment.envs[0].env if videos is not None else None
     records: list[EvaluationRecord] = []
     queue = WorkQueue(args.queue_dir)
     started = time.perf_counter()
@@ -142,6 +276,9 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             native_observation, _ = environment.reset()
             episode_id = f"{task_name}-episode-{episode_index:04d}"
             episode_started = time.perf_counter()
+            if tap is not None:
+                # Every episode is encoded as it runs; its outcome then keeps or deletes the file.
+                tap.recorder = StreamingEncoder(_video_temp(args, videos, task_name, episode_index))
             native_steps = 0
             success = False
             done = False
@@ -166,17 +303,25 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
                         done = bool(terminations[0] or truncations[0])
                 finally:
                     client.end_episode(episode_id)
+            record_id = f"{task_name}-episode-{episode_index:04d}"
+            metadata: dict[str, Any] = {
+                "task_name": task_name,
+                "env_name": env_name,
+                "episode_index": episode_index,
+            }
+            if tap is not None and tap.recorder is not None:
+                encoder, tap.recorder = tap.recorder, None
+                encoder.finish()
+                video = videos.keep(record_id, "", success, encoder.path)
+                if video is not None:
+                    metadata["video"] = video
             records.append(
                 EvaluationRecord(
-                    record_id=f"{task_name}-episode-{episode_index:04d}",
+                    record_id=record_id,
                     success=success,
                     steps=native_steps,
                     elapsed_s=time.perf_counter() - episode_started,
-                    metadata={
-                        "task_name": task_name,
-                        "env_name": env_name,
-                        "episode_index": episode_index,
-                    },
+                    metadata=metadata,
                 )
             )
             queue.publish_partial(
@@ -190,6 +335,11 @@ def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
                 ),
             )
     finally:
+        if tap is not None and tap.recorder is not None:
+            tap.recorder.finish()  # An episode that raised: stop its encoder and drop its file.
+            tap.recorder = None
+        if videos is not None:
+            videos.discard(f".tmp-w{args.worker_id}-{os.getpid()}-{task_name}-")
         environment.close()
     return WorkResult(
         item_id=item.item_id,
@@ -209,12 +359,13 @@ def main() -> None:
     if args.action_steps < 1 or args.max_episode_steps < 1 or args.poll_interval <= 0:
         raise ValueError("RoboCasa worker numeric arguments must be positive")
     select_mujoco_egl_device()
+    videos = create_videos(args)
     WorkerLoop(
         worker_id=args.worker_id,
         queue_dir=args.queue_dir,
         state_dir=args.worker_state_dir,
         poll_interval_s=args.poll_interval,
-    ).run(lambda item: run_task(args, item))
+    ).run(lambda item: run_task(args, item, videos))
 
 
 if __name__ == "__main__":

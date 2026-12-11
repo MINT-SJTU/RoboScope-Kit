@@ -22,6 +22,7 @@ from roboscope_kit.runtime.benchmark import (
     WorkQueue,
     WorkResult,
 )
+from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, VIDEOS_DIR, EncodedVideos
 
 from .seed_cache import validate_seed_cache
 
@@ -60,6 +61,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--worker-state-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--disable-video", action="store_true")
+    parser.add_argument(
+        "--video-mode",
+        choices=VIDEO_MODES,
+        help="episodes that keep a video in <output-dir>/videos/ (default: all unless --disable-video)",
+    )
+    parser.add_argument("--max-videos", type=int, help="most videos the run keeps across its Workers")
     parser.add_argument("--seed-cache-dir", type=Path)
     parser.add_argument(
         "--eval-session",
@@ -80,7 +87,52 @@ def parse_args() -> argparse.Namespace:
             help=f"create {camera} at HEIGHTxWIDTH instead of the task config's size",
         )
     parser.add_argument("--poll-interval", type=float, default=0.05)
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.disable_video:
+        args.video_mode = "none"
+    elif args.video_mode is None:
+        args.video_mode = "all"
+    return args
+
+
+def create_videos(args: argparse.Namespace) -> EncodedVideos | None:
+    if getattr(args, "video_mode", "none") == "none":
+        return None
+    videos = EncodedVideos(
+        args.output_dir / VIDEOS_DIR, mode=args.video_mode, max_videos=args.max_videos, root=args.output_dir,
+    )
+    videos.discard(f".tmp-w{args.worker_id}-")  # Left by an earlier attempt of this Worker that was killed.
+    return videos
+
+
+def _video_prefix(args: argparse.Namespace) -> str:
+    """File-name prefix of this Worker's temporary videos: the evaluator appends
+    ``<task>-episode-<index>.mp4`` (``ROBOTWIN_VIDEO_TEMP`` in the launcher)."""
+
+    return f".tmp-w{args.worker_id}-{os.getpid()}-"
+
+
+def _video_env(args: argparse.Namespace) -> dict[str, str]:
+    if args.disable_video:
+        return {}
+    return {"ROBOTWIN_VIDEO_TEMP": str(args.output_dir / VIDEOS_DIR / _video_prefix(args))}
+
+
+def _keep_video(
+    args: argparse.Namespace,
+    videos: EncodedVideos | None,
+    record_id: str,
+    task: str,
+    index: int,
+    success: bool,
+) -> dict[str, str]:
+    """The record's ``video`` entry if the mode keeps the episode's finished video, else nothing."""
+
+    if videos is None:
+        return {}
+    temporary = videos.directory / f"{_video_prefix(args)}{task}-episode-{index:04d}.mp4"
+    video = videos.keep(record_id, "", success, temporary)
+    return {"video": video} if video is not None else {}
 
 
 def _image_size(value: str) -> tuple[int, int]:
@@ -206,6 +258,7 @@ class _EvalSession:
             "ROBOSCOPE_INFERENCE_SOCKET": str(self.args.policy_socket),
             "ROBOTWIN_EVAL_SESSION": "1",
             "ROBOTWIN_DISABLE_VIDEO": "1" if self.args.disable_video else "0",
+            **_video_env(self.args),
             "ROBOTWIN_SEED_CACHE_ENABLED": (
                 "1" if self.args.seed_cache_dir is not None else "0"
             ),
@@ -269,13 +322,19 @@ def _get_session(args: argparse.Namespace) -> _EvalSession:
     return _SESSION
 
 
-def run_task(args: argparse.Namespace, item: WorkItem) -> WorkResult:
-    if args.eval_session:
-        return _run_task_in_session(args, item)
-    return _run_task_single_process(args, item)
+def run_task(args: argparse.Namespace, item: WorkItem, videos: EncodedVideos | None = None) -> WorkResult:
+    try:
+        if args.eval_session:
+            return _run_task_in_session(args, item, videos)
+        return _run_task_single_process(args, item, videos)
+    finally:
+        if videos is not None:  # Videos of episodes that never reported, such as a crashed one.
+            videos.discard(f"{_video_prefix(args)}{item.payload['task']}-")
 
 
-def _run_task_in_session(args: argparse.Namespace, item: WorkItem) -> WorkResult:
+def _run_task_in_session(
+    args: argparse.Namespace, item: WorkItem, videos: EncodedVideos | None = None,
+) -> WorkResult:
     task = str(item.payload["task"])
     suite = str(item.payload["suite"])
     episode_start, episodes, _total_episodes = _item_window(item)
@@ -320,10 +379,12 @@ def _run_task_in_session(args: argparse.Namespace, item: WorkItem) -> WorkResult
                     continue
                 payload = json.loads(line[len(RECORD_PREFIX) :])
                 index = int(payload["episode_index"])
+                record_id = f"{suite}-{task}-episode-{index:04d}"
+                success = bool(payload["success"])
                 records.append(
                     EvaluationRecord(
-                        record_id=f"{suite}-{task}-episode-{index:04d}",
-                        success=bool(payload["success"]),
+                        record_id=record_id,
+                        success=success,
                         steps=int(payload["steps"]),
                         elapsed_s=float(payload["elapsed_s"]),
                         metadata={
@@ -331,6 +392,7 @@ def _run_task_in_session(args: argparse.Namespace, item: WorkItem) -> WorkResult
                             "suite": suite,
                             "seed": int(payload["seed"]),
                             "episode_index": index,
+                            **_keep_video(args, videos, record_id, task, index, success),
                         },
                     )
                 )
@@ -420,7 +482,9 @@ class _RestartFailures:
         )
 
 
-def _run_task_single_process(args: argparse.Namespace, item: WorkItem) -> WorkResult:
+def _run_task_single_process(
+    args: argparse.Namespace, item: WorkItem, videos: EncodedVideos | None = None,
+) -> WorkResult:
     task = str(item.payload["task"])
     suite = str(item.payload["suite"])
     episode_start, episodes, _total_episodes = _item_window(item)
@@ -446,6 +510,7 @@ def _run_task_single_process(args: argparse.Namespace, item: WorkItem) -> WorkRe
         **_camera_env(args),
         "ROBOSCOPE_INFERENCE_SOCKET": str(args.policy_socket),
         "ROBOTWIN_SEED_CACHE_ENABLED": "1" if args.seed_cache_dir is not None else "0",
+        **_video_env(args),
         "ROBOSCOPE_PROFILING_MODULE": profiling.__file__,
         "ROBOSCOPE_PROTOCOL_MODULE": protocol.__file__,
         **task_env,
@@ -482,10 +547,12 @@ def _run_task_single_process(args: argparse.Namespace, item: WorkItem) -> WorkRe
                     continue
                 payload = json.loads(line[len(RECORD_PREFIX) :])
                 index = int(payload["episode_index"])
+                record_id = f"{suite}-{task}-episode-{index:04d}"
+                success = bool(payload["success"])
                 records.append(
                     EvaluationRecord(
-                        record_id=f"{suite}-{task}-episode-{index:04d}",
-                        success=bool(payload["success"]),
+                        record_id=record_id,
+                        success=success,
                         steps=int(payload["steps"]),
                         elapsed_s=float(payload["elapsed_s"]),
                         metadata={
@@ -493,6 +560,7 @@ def _run_task_single_process(args: argparse.Namespace, item: WorkItem) -> WorkRe
                             "suite": suite,
                             "seed": int(payload["seed"]),
                             "episode_index": index,
+                            **_keep_video(args, videos, record_id, task, index, success),
                         },
                     )
                 )
@@ -650,13 +718,14 @@ def main() -> None:
     args = parse_args()
     if args.poll_interval <= 0:
         raise ValueError("poll-interval must be positive")
+    videos = create_videos(args)
     try:
         WorkerLoop(
             worker_id=args.worker_id,
             queue_dir=args.queue_dir,
             state_dir=args.worker_state_dir,
             poll_interval_s=args.poll_interval,
-        ).run(lambda item: run_task(args, item))
+        ).run(lambda item: run_task(args, item, videos))
     finally:
         if _SESSION is not None:
             _SESSION.stop()

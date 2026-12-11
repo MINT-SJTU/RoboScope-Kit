@@ -1522,7 +1522,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--videos", choices=VIDEO_MODES, help="episodes that keep a video in <output-dir>/videos/: none "
-        "(default), all, failures or successes; a quick test records only when given; LIBERO benchmarks only",
+        "(default), all, failures or successes; a quick test records only when given; LIBERO, RoboTwin and "
+        "RoboCasa benchmarks",
     )
     evaluate.add_argument(
         "--max-videos", type=int, metavar="N", help="keep at most N videos across the run; needs --videos",

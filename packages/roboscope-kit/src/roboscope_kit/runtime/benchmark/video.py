@@ -20,6 +20,8 @@ import hashlib
 import os
 import queue
 import re
+import shutil
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -33,7 +35,10 @@ from roboscope_kit.benchmark_specs import BenchmarkName
 VIDEO_MODES = ("none", "all", "failures", "successes")
 VIDEOS_DIR = "videos"
 # Benchmarks whose Workers record with this module; --videos is refused for the others.
-VIDEO_BENCHMARKS = frozenset({BenchmarkName.LIBERO, BenchmarkName.LIBERO_PLUS, BenchmarkName.LIBERO_PRO})
+VIDEO_BENCHMARKS = frozenset({
+    BenchmarkName.LIBERO, BenchmarkName.LIBERO_PLUS, BenchmarkName.LIBERO_PRO,
+    BenchmarkName.ROBOTWIN, BenchmarkName.ROBOCASA, BenchmarkName.ROBOCASA365,
+})
 VIDEO_FPS = 10
 # Longest video file name, in bytes; leaves room under the common 255-byte file name limit.
 MAX_FILENAME_BYTES = 180
@@ -65,6 +70,12 @@ def check_video_request(benchmark: BenchmarkName, videos: str | None, max_videos
     if videos not in (None, "none") and benchmark not in VIDEO_BENCHMARKS:
         supported = ", ".join(sorted(item.value for item in VIDEO_BENCHMARKS))
         raise ValueError(f"--videos is not supported for {benchmark.value} yet; supported: {supported}")
+    recording = videos not in (None, "none")
+    if recording and benchmark is BenchmarkName.ROBOTWIN and shutil.which("ffmpeg") is None:
+        # RoboTwin's evaluator pipes its frames into the ffmpeg executable itself.
+        raise ValueError(
+            "RoboTwin --videos needs the ffmpeg executable on PATH (for example `apt-get install ffmpeg`)"
+        )
 
 
 def resolve_video_mode(videos: str | None, quick_test: bool, manifest_defaults: dict[str, Any]) -> str:
@@ -310,12 +321,60 @@ class AsyncVideoWriter:
             raise RuntimeError(f"video encoding failed: {self._error}") from self._error
 
 
+class EncodedVideos:
+    """Keep or drop the videos a simulator encodes itself, one Worker-private temporary file per episode.
+
+    RoboTwin's evaluator streams every episode into ffmpeg as it runs, and writes ``<file>.ok`` once ffmpeg
+    exited cleanly. Once the episode's outcome is known, :meth:`keep` renames a finished file into place when
+    the mode and ``max_videos`` keep it and deletes it otherwise; a file without its ``.ok`` (ffmpeg failed or
+    was cut off) is deleted with a warning, so ``videos/`` only holds complete, selected videos.
+    """
+
+    def __init__(
+        self, directory: Path, *, mode: str, max_videos: int | None = None, root: Path | None = None,
+    ) -> None:
+        validate_video_options(mode, max_videos)
+        self.directory = directory
+        # The simulator's encoder opens its temporary file here and does not create the directory.
+        directory.mkdir(parents=True, exist_ok=True)
+        self.root = root if root is not None else directory.parent
+        self.mode = mode
+        self.quota = VideoQuota(directory, max_videos) if max_videos is not None else None
+
+    def keep(self, record_id: str, task: str, success: bool, temporary: Path) -> str | None:
+        """Move the finished ``temporary`` video into place if the mode keeps it; its path under ``root``."""
+
+        finished = temporary.with_name(temporary.name + ".ok")
+        try:
+            if not temporary.exists() or not finished.exists():
+                print(f"video of {record_id} is missing or incomplete (its encoder failed); not kept",
+                      file=sys.stderr)
+                return None
+            if not wants_video(self.mode, success):
+                return None
+            if self.quota is not None and not self.quota.reserve():
+                return None
+            final = self.directory / video_filename(record_id, task, success)
+            os.replace(temporary, final)
+            return final.relative_to(self.root).as_posix()
+        finally:
+            temporary.unlink(missing_ok=True)
+            finished.unlink(missing_ok=True)
+
+    def discard(self, prefix: str) -> None:
+        """Delete the temporary videos (and ``.ok`` files) starting with ``prefix`` that no record claimed."""
+
+        for leftover in self.directory.glob(f"{prefix}*"):
+            leftover.unlink(missing_ok=True)
+
+
 __all__ = [
     "MAX_FILENAME_BYTES",
     "VIDEOS_DIR",
     "VIDEO_BENCHMARKS",
     "VIDEO_MODES",
     "AsyncVideoWriter",
+    "EncodedVideos",
     "FrameRecorder",
     "VideoQuota",
     "check_video_request",

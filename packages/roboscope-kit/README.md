@@ -182,9 +182,10 @@ before every run. Without `--runtime`, the runtime `roboscope build` registered 
 `$ROBOSCOPE_HOME/benchmarks/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
 scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
-For LIBERO, LIBERO+ and LIBERO-Pro, `--videos all|failures|successes` saves the chosen episodes as MP4 files
-in `<output-dir>/videos/` and `--max-videos N` caps how many; videos are off by default, also in a quick test,
-and other benchmarks refuse `--videos`. See the
+For LIBERO, LIBERO+, LIBERO-Pro, RoboTwin, RoboCasa GR-1 Tabletop and RoboCasa365,
+`--videos all|failures|successes` saves the chosen episodes as MP4 files in `<output-dir>/videos/` and
+`--max-videos N` caps how many; videos are off by default, also in a quick test, and other benchmarks refuse
+`--videos`. See the
 [LIBERO protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#episode-videos).
 For LIBERO, the experimental `--trace` and `--repeats N` flags record per-step privileged simulator state in
 `<output-dir>/trace/` and rerun each episode `N` times for failure attribution; other benchmarks refuse them
