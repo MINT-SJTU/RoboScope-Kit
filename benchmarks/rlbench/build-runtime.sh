@@ -157,6 +157,12 @@ fetch() {
     return 0
   fi
   mkdir -p "$(dirname -- "${target}")"
+  if [[ -n "${KIT_PYTHON:-}" ]]; then
+    "${KIT_PYTHON}" -m roboscope_kit.build_fetch get \
+      --url "${url}" --sha256 "${sha256}" --output "${target}" \
+      --label "$(basename -- "${target}")" --attempts 8 && return 0
+    return 1
+  fi
   for ((attempt = 1; attempt <= 8; attempt++)); do
     if [[ -f "${target}.part" ]] && printf '%s  %s\n' "${sha256}" "${target}.part" | sha256sum -c - >/dev/null 2>&1; then
       mv -- "${target}.part" "${target}"
@@ -387,11 +393,46 @@ finally:
 print("RLBench headless Xvfb/GLX render check passed")
 PY
 
-# PerAct test set: download or reuse each pinned zip, verify it, and extract it once.
+# PerAct test set: download missing pinned zips concurrently with resume, verify, and extract.
 HF_PERACT_TEST_BASE="${HF_ENDPOINT:-https://huggingface.co}"
 HF_PERACT_TEST_BASE="${HF_PERACT_TEST_BASE%/}/datasets/hqfang/rlbench-18-tasks/resolve/ddb141a10147929b3353881f73057b11931d3466/data/test"
 mkdir -p "${TEST_SET}"
 zip_dir="${RLBENCH_PERACT_TEST_ZIPS:-${DOWNLOADS}/peract-test}"
+mkdir -p "${zip_dir}"
+peract_batch="${DOWNLOADS}/peract-test-batch.json"
+"${KIT_PYTHON}" - "${TEST_SET_PINS}" "${TEST_SET}" "${zip_dir}" "${HF_PERACT_TEST_BASE}" "${HF_ENDPOINT:-}" "${peract_batch}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+pins_path, test_set, zip_dir, hf_base, hf_endpoint, out_path = sys.argv[1:7]
+jobs = []
+for raw in Path(pins_path).read_text(encoding="utf-8").splitlines():
+    stripped = raw.strip()
+    if not stripped or stripped.startswith("#"):
+        continue
+    task, drive_id, size_str, digest = stripped.split()
+    marker = Path(test_set) / task / ".zip-sha256"
+    if marker.is_file() and marker.read_text(encoding="utf-8").strip() == digest:
+        continue
+    drive_url = f"https://drive.usercontent.google.com/download?id={drive_id}&export=download&confirm=t"
+    hf_url = f"{hf_base}/{task}.zip"
+    urls = [hf_url, drive_url] if hf_endpoint else [drive_url, hf_url]
+    jobs.append({
+        "urls": urls,
+        "size": int(size_str),
+        "sha256": digest,
+        "output": str(Path(zip_dir) / f"{task}.zip"),
+        "label": f"{task}.zip",
+    })
+Path(out_path).write_text(json.dumps(jobs), encoding="utf-8")
+PY
+if [[ -s "${peract_batch}" ]] && grep -q '"urls"' "${peract_batch}"; then
+  "${KIT_PYTHON}" -m roboscope_kit.build_fetch stage assets running "Download RLBench PerAct test split (18 tasks)"
+  "${KIT_PYTHON}" -m roboscope_kit.build_fetch batch \
+    --manifest "${peract_batch}" --label "RLBench PerAct test zips"
+fi
+rm -f -- "${peract_batch}"
 while read -r task drive_id size sha256; do
   [[ -z "${task}" || "${task}" == \#* ]] && continue
   marker="${TEST_SET}/${task}/.zip-sha256"
@@ -399,13 +440,6 @@ while read -r task drive_id size sha256; do
     continue
   fi
   archive="${zip_dir}/${task}.zip"
-  drive_url="https://drive.usercontent.google.com/download?id=${drive_id}&export=download&confirm=t"
-  hf_url="${HF_PERACT_TEST_BASE}/${task}.zip"
-  if [[ -n "${HF_ENDPOINT:-}" ]]; then
-    fetch "${hf_url}" "${sha256}" "${archive}" || fetch "${drive_url}" "${sha256}" "${archive}"
-  else
-    fetch "${drive_url}" "${sha256}" "${archive}" || fetch "${hf_url}" "${sha256}" "${archive}"
-  fi
   [[ "$(stat -c %s -- "${archive}")" == "${size}" ]] || {
     echo "${archive} is not ${size} bytes" >&2
     exit 5

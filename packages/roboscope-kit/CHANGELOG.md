@@ -6,8 +6,13 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Added
 
+- `roboscope build` renders a live zero-dependency ANSI/Unicode progress dashboard on interactive TTYs (benchmark header, mirror/concurrency summary, stage checklist with elapsed timers, animated spinners, smooth per-file download progress bars with transfer speed, ETA, stream count, resume indicators, SHA-256 verification progress, and a rolling log tail, while saving the full raw output to `<install-dir>/.roboscope-build.log`). Non-TTY streams, CI, `NO_COLOR`, `TERM=dumb`, `--json`, and `-v`/`--verbose` cleanly fall back to plain output. `roboscope build --hosts` renders a live multi-host status dashboard on interactive TTYs.
+- Added `roboscope_kit.build_fetch`, a concurrent resumable HTTP downloader with multi-connection `Range` chunking (default 8 streams, configurable via `-j`/`--jobs 1..16` on `roboscope build` and forwarded with `--hosts`), chunk-level `.part` + `.part.meta.json` persistence, automatic fallback to single-stream `Range` resume when a server ignores byte ranges, SHA-256 verification, mirror fallback, and batch parallel file fetching.
+- Wired concurrent resumable downloads and live build progress into the asset-heavy benchmark build scripts (`robotwin`, `libero_plus`, `libero_pro`, `rlbench`, `robocasa`, `robocasa365`, `roboinf`, `maniskill`, and `robodojo`), upgrading `libero_pro` (320 task files), `rlbench` (18 PerAct task archives), `robocasa365` (6 archives), `robotwin` (3 archives), and `roboinf` (3 archives) from serial downloads to concurrent resumable batches.
+- `roboscope eval` renders a live zero-dependency ANSI/Unicode progress dashboard on interactive TTYs showing the benchmark/suite header, K/g configuration, stage checklist (Policy load, autotune candidate probing, Worker startup, episode evaluation), episode progress bar with ETA and resume indicator, live success rate, total steps, and throughput (`steps/s`). `roboscope eval ... --hosts` renders a live multi-host dashboard with an aggregate bar and per-shard progress bars. Non-TTY streams, CI, `--json`, `NO_COLOR`, and `TERM=dumb` keep plain text output unchanged.
+- `roboscope eval --videos none|all|failures|successes` and `--max-videos N` also work for RoboTwin, RoboCasa GR-1 Tabletop and RoboCasa365, with the LIBERO naming: `<output-dir>/videos/<record_id>--<success|failure>.mp4` and the video's path in the record's `metadata.video`. RoboTwin keeps its native head-camera ffmpeg recording (the `ffmpeg` executable must be on `PATH`, checked before the Policy loads) and RoboCasa GR-1 encodes the frames StarVLA's recorder used with PyAV as the episode runs; both write every episode to a temporary file and keep or delete it by the outcome and the cap, and a video whose encoder failed is never kept. RoboCasa365 encodes the frames its native recorder used on a background thread. RoboTwin central rendering still refuses videos before the Policy loads.
 - Honor a Policy's declared `observation_strides` on RoboDojo: `observe()` then receives every Nth control-step
-  observation, while rendering and video stay on every step. The default of 1 is unchanged. The XPolicyLab
+  observation, while rendering stays on every step. The default of 1 is unchanged. The XPolicyLab
   example gains `--observation-stride`.
 - Evaluate a RoboDojo layout again, up to three passes per shard, when the simulator abandons it after a PhysX
   break or an unstable reset. A fixed-layout shard used to come back short and cost the Worker its single
@@ -35,9 +40,9 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   its first frames while five or more others are starting can produce them with a colour cast. The manifest
   default `simulator_start_free_gpu_mib` (0, off) also holds a launch until the GPU has that much free memory
   for each simulator still starting.
-- Add the opt-in RoboDojo manifest defaults `deferred_batch_planner` and `compact_physx_buffers`, which lower a
-  simulator's GPU memory by about 3.1–3.5 GB without changing what it simulates or renders: cuRobo's batch
-  planner is built on its first use, which a joint-position Policy never makes, and PhysX's GPU buffers are
+- Add the RoboDojo manifest defaults `deferred_batch_planner` and `compact_physx_buffers` (on by default), which
+  lower a simulator's GPU memory by about 3.1–4.1 GB without changing what it simulates or renders: cuRobo's
+  planner is built lazily on first lookup, which a joint-position Policy never makes, and PhysX's GPU buffers are
   sized for one table. With compact buffers the simulator checks every physics step and stops with an error
   when a step needed more than a buffer holds.
 - Accept, in the PyRUA-Lean example, an episode that PyRUA ended at its tool-call budget (`call_budget`) or its
@@ -99,6 +104,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   previous pin, whose success checks and evaluation layouts differ.
 - RoboDojo episodes that raise inside the simulator count as failed episodes, as in RoboDojo's own evaluation;
   the record's metadata carries the error text.
+
+### Fixed
+
+- LIBERO, LIBERO-Plus and LIBERO-Pro: every episode starts from the same scene as in native serial evaluation, whichever Worker runs it and for every concurrency, shard, `--resume`, `--tasks`, `--episodes` and `--repeats`. Workers share the RNG state each reset leaves in `worker-state/libero-reset-history/` and restore it, replaying resets only for states no Worker has reached; episodes that needed this record `replayed_resets`, `reset_replay_s` and `reset_history_restored` in their metadata, and `result.json` totals them under `official_result.runtime_metrics`. Reduced and resumed LIBERO runs no longer warn that they may not reproduce the full evaluation's episodes.
 
 ## 0.13.0 - 2026-12-10
 

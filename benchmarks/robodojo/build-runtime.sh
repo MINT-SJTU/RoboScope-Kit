@@ -94,21 +94,13 @@ pin_submodule XPolicyLab c7479d6fb014b0a23dfc292ef214eb1990f27029
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL PYTHONPATH PYTHONHOME VIRTUAL_ENV || true
 installer="${INSTALL_ROOT}/miniforge-installer.sh"
 if [[ ! -x "${CONDA_ROOT}/bin/conda" ]]; then
-  miniforge_primary="${MINIFORGE_URL}"
+  miniforge_args=(--output "${installer}" --sha256 "${MINIFORGE_SHA256}" --label "Miniforge3.sh")
   if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" ]]; then
-    miniforge_primary="${ROBOSCOPE_GITHUB_MIRROR%/}/${MINIFORGE_URL}"
+    miniforge_args+=(--url "${ROBOSCOPE_GITHUB_MIRROR%/}/${MINIFORGE_URL}" --url "${MINIFORGE_URL}")
+  else
+    miniforge_args+=(--url "${MINIFORGE_URL}")
   fi
-  for ((attempt = 1; attempt <= 8; attempt++)); do
-    if [[ -f "${installer}" ]] && printf '%s  %s\n' "${MINIFORGE_SHA256}" "${installer}" | sha256sum -c - >/dev/null 2>&1; then
-      break
-    fi
-    fetch_url="${miniforge_primary}"
-    if (( attempt % 2 == 0 )); then
-      fetch_url="${MINIFORGE_URL}"
-    fi
-    curl -fLsS --retry 2 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-      -C - --output "${installer}" "${fetch_url}" || true
-  done
+  "${KIT_PYTHON}" -m roboscope_kit.build_fetch get "${miniforge_args[@]}"
   printf '%s  %s\n' "${MINIFORGE_SHA256}" "${installer}" | sha256sum -c -
   bash "${installer}" -b -p "${CONDA_ROOT}"
 fi

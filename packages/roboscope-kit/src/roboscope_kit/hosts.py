@@ -46,7 +46,7 @@ try:
 except ImportError:  # Windows has no fcntl; SSH host execution runs on POSIX.
     fcntl = None  # type: ignore[assignment]
 
-from roboscope_kit import cli
+from roboscope_kit import cli, eval_ui
 
 STATE_NAME = "hosts.json"
 STATE_SCHEMA_VERSION = 1
@@ -127,7 +127,18 @@ def alive(base):
 
 report = {}
 for name in names:
-    state = {"exit": None, "alive": False, "done": None, "total": None}
+    state = {
+        "exit": None,
+        "alive": False,
+        "done": None,
+        "total": None,
+        "episodes": None,
+        "total_episodes": None,
+        "successes": None,
+        "failures": None,
+        "total_steps": None,
+        "success_rate": None,
+    }
     base = os.path.join(root, name)
     state["exit"] = read_int(base + ".exit")
     if state["exit"] is None:
@@ -138,7 +149,10 @@ for name in names:
             state["exit"] = read_int(base + ".exit")
     try:
         with open(os.path.join(base, "manifest.json")) as handle:
-            state["total"] = len(json.load(handle)["items"])
+            manifest = json.load(handle)
+            state["total"] = len(manifest["items"])
+            if isinstance(manifest.get("total_records"), int):
+                state["total_episodes"] = manifest["total_records"]
     except (OSError, ValueError, KeyError, TypeError):
         pass
     try:
@@ -147,6 +161,15 @@ for name in names:
             if entry.startswith("item-") and entry.endswith(".json")
         )
     except OSError:
+        pass
+    try:
+        with open(os.path.join(base, "progress.json")) as handle:
+            progress = json.load(handle)
+        if isinstance(progress, dict):
+            for key in ("episodes", "total_episodes", "successes", "failures", "total_steps", "success_rate"):
+                if progress.get(key) is not None:
+                    state[key] = progress[key]
+    except (OSError, ValueError, KeyError, TypeError):
         pass
     report[name] = state
 print(json.dumps(report))
@@ -895,6 +918,11 @@ def apply_status(shard: dict[str, Any], status: dict[str, Any] | None) -> str:
         return shard.get("error") or "unreachable"
     if status is None:
         return "unreachable"
+    if status.get("total_episodes") is not None:
+        episodes = status.get("episodes") or 0
+        rate = status.get("success_rate")
+        rate_note = f" ({rate:.1%})" if isinstance(rate, (int, float)) and episodes > 0 else ""
+        return f"{episodes}/{status['total_episodes']} ep{rate_note}"
     if status["total"] is None:
         return "starting"
     return f"{status['done'] or 0}/{status['total']} items"
@@ -1149,45 +1177,97 @@ def wait_for_shards(
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     full_state: dict[str, Any] | None = None,
+    *,
+    benchmark: str | None = None,
+    suite: str | None = None,
+    as_json: bool = False,
 ) -> None:
     save_state = suite_state if full_state is None else full_state
+    use_rich = (
+        sleep is time.sleep
+        and benchmark is not None
+        and suite is not None
+        and eval_ui.is_rich_tty(plain=as_json)
+    )
+    dashboard = (
+        eval_ui.MultiHostEvalDashboard(benchmark or "", suite or "", suite_state["shards"], rich=True)
+        if use_rich
+        else None
+    )
     last_line = None
     last_report = 0.0
     unreachable_since: dict[int, float] = {}
     delay = min(5.0, POLL_SECONDS)
-    while True:
-        statuses = poll(suite_state["shards"])
-        now = monotonic()
-        parts: list[str] = []
-        for shard in suite_state["shards"]:
-            index = shard["index"]
-            status = statuses.get(index)
-            if shard["state"] == "running":
-                if status is not None:
-                    unreachable_since.pop(index, None)
-                    parts.append(f"shard {index} {shard['host']}: {apply_status(shard, status)}")
-                else:
-                    since = unreachable_since.setdefault(index, now)
-                    elapsed = now - since
-                    if elapsed >= UNREACHABLE_GRACE_SECONDS:
-                        shard["state"] = "unreachable"
-                        shard["error"] = f"host unreachable for {elapsed:.0f} s"
-                        parts.append(
-                            f"shard {index} {shard['host']}: unreachable (timed out after {elapsed:.0f} s)"
-                        )
+    try:
+        while True:
+            statuses = poll(suite_state["shards"])
+            now = monotonic()
+            parts: list[str] = []
+            for shard in suite_state["shards"]:
+                index = shard["index"]
+                status = statuses.get(index)
+                if shard["state"] == "running":
+                    if status is not None:
+                        unreachable_since.pop(index, None)
+                        label = apply_status(shard, status)
+                        parts.append(f"shard {index} {shard['host']}: {label}")
                     else:
-                        parts.append(f"shard {index} {shard['host']}: {apply_status(shard, None)}")
+                        since = unreachable_since.setdefault(index, now)
+                        elapsed = now - since
+                        if elapsed >= UNREACHABLE_GRACE_SECONDS:
+                            shard["state"] = "unreachable"
+                            shard["error"] = f"host unreachable for {elapsed:.0f} s"
+                            label = f"unreachable (timed out after {elapsed:.0f} s)"
+                            parts.append(f"shard {index} {shard['host']}: {label}")
+                        else:
+                            label = apply_status(shard, None)
+                            parts.append(f"shard {index} {shard['host']}: {label}")
+                else:
+                    label = apply_status(shard, status)
+                    parts.append(f"shard {index} {shard['host']}: {label}")
+                if dashboard is not None:
+                    st = status or {}
+                    ep_total = st.get("total_episodes")
+                    if ep_total is not None:
+                        done_val = int(st.get("episodes") or 0)
+                        total_val: int | None = int(ep_total)
+                        unit = "ep"
+                    else:
+                        done_val = int(st.get("done") or 0)
+                        total_val = int(st["total"]) if st.get("total") is not None else None
+                        unit = "items"
+                    dashboard.update_shard(
+                        index,
+                        done_val,
+                        total_val,
+                        label,
+                        unit=unit,
+                        successes=int(st["successes"]) if st.get("successes") is not None else None,
+                        failures=int(st["failures"]) if st.get("failures") is not None else None,
+                        total_steps=int(st["total_steps"]) if st.get("total_steps") is not None else None,
+                    )
+            write_state(output_dir, save_state)
+            if dashboard is not None:
+                dashboard.draw()
             else:
-                parts.append(f"shard {index} {shard['host']}: {apply_status(shard, status)}")
-        write_state(output_dir, save_state)
-        line = " | ".join(parts)
-        if line != last_line or now - last_report >= REPORT_SECONDS:
-            _log(line)
-            last_line, last_report = line, now
-        if all(shard["state"] != "running" for shard in suite_state["shards"]):
-            return
-        sleep(delay)
-        delay = min(delay * 2, POLL_SECONDS)
+                line = " | ".join(parts)
+                if line != last_line or now - last_report >= REPORT_SECONDS:
+                    _log(line)
+                    last_line, last_report = line, now
+            if all(shard["state"] != "running" for shard in suite_state["shards"]):
+                return
+            if dashboard is not None:
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    dashboard.draw()
+                    time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
+            else:
+                sleep(delay)
+            delay = min(delay * 2, POLL_SECONDS)
+    finally:
+        if dashboard is not None:
+            dashboard.draw()
+            dashboard.close()
 
 
 def _refresh_unreachable(suite_state: dict[str, Any], output_dir: Path, full_state: dict[str, Any]) -> None:
@@ -1354,7 +1434,14 @@ def _run_suite_shards(
             if args.detach:
                 return cli.EXIT_OK, follow_command(args, state_dir)
             if any(shard["state"] == "running" for shard in suite_state["shards"]):
-                wait_for_shards(suite_state, state_dir, full_state=full_state)
+                wait_for_shards(
+                    suite_state,
+                    state_dir,
+                    full_state=full_state,
+                    benchmark=s_plan["benchmark"],
+                    suite=s_plan["suite"],
+                    as_json=bool(getattr(args, "json", False)),
+                )
         except _Detach:
             write_state(state_dir, full_state)
             return 128 + getattr(signal, "SIGHUP", 1), None

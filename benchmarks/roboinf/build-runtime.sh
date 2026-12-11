@@ -97,9 +97,38 @@ elif [[ -L $assets ]]; then
 else
   # The three archives RoboTwin's own assets/_download.py fetches, at the revision the Kit's RoboTwin runtime pins.
   assets_url="${HF_ENDPOINT:-https://huggingface.co}/datasets/TianxingChen/RoboTwin2.0/resolve/3dc3b798668feb99ac61cc9086d84cbcc3d79186"
-  meter=-sS
-  [[ ! -t 2 ]] || meter=--progress-bar
   mkdir -p "$assets"
+  if [[ -z $reuse ]]; then
+    batch_file="$assets/.roboscope-assets-batch.json"
+    "$KIT_PYTHON" - "$assets" "$assets_url" "$batch_file" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+assets_dir, url_base, out_path = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+specs = [
+    ("background_texture", "54ede0fb5b783e0faa2bc98720d3affd6ca3bb9280b225b48c1aafaf31473070"),
+    ("embodiments", "85ffeff55a5066def5931224a85cfa3f8abaa1fbf779bd17789a7fb3f85bc789"),
+    ("objects", "6aa56b3cf1e1064f7c809308144da36b00815f8b137fef2d7e4de856f8becf27"),
+]
+jobs = []
+for archive, digest in specs:
+    if (assets_dir / f".{archive}.extracted").is_file():
+        continue
+    jobs.append({
+        "url": f"{url_base}/{archive}.zip",
+        "sha256": digest,
+        "output": str(assets_dir / f"{archive}.zip"),
+        "label": f"{archive}.zip",
+    })
+out_path.write_text(json.dumps(jobs), encoding="utf-8")
+PY
+    if [[ -s "$batch_file" ]] && grep -q '"url"' "$batch_file"; then
+      "$KIT_PYTHON" -m roboscope_kit.build_fetch stage assets running "Download & verify RoboInF assets"
+      "$KIT_PYTHON" -m roboscope_kit.build_fetch batch --manifest "$batch_file" --jobs 2
+    fi
+    rm -f -- "$batch_file"
+  fi
   while read -r archive size sha256; do
     [[ ! -f $assets/.$archive.extracted ]] || continue
     if [[ -n $reuse && -d $reuse/$archive ]]; then
@@ -114,11 +143,12 @@ else
       zip="$assets/$archive.zip"
       echo "$sha256  $zip" | sha256sum -c --status - 2>/dev/null || {
         echo "Downloading $archive.zip ($size GB)"
-        curl -fL "$meter" --retry 5 -C - "$assets_url/$archive.zip" -o "$zip"
+        "$KIT_PYTHON" -m roboscope_kit.build_fetch get \
+          --url "$assets_url/$archive.zip" --sha256 "$sha256" --output "$zip" --label "$archive.zip"
       }
       echo "$sha256  $zip" | sha256sum -c -
       unzip -q -o "$zip" -d "$assets"
-      rm -rf "$zip" "$assets/__MACOSX"
+      rm -rf "$zip" "$zip.part" "$zip.part.meta.json" "$assets/__MACOSX"
     fi
     touch "$assets/.$archive.extracted"
   done <<'ARCHIVES'

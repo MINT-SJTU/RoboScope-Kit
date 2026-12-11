@@ -182,9 +182,10 @@ before every run. Without `--runtime`, the runtime `roboscope build` registered 
 `$ROBOSCOPE_HOME/benchmarks/<benchmark>`.
 `--quick-test` runs a short real evaluation with one Worker and one Server; without it, the run is a full
 scored evaluation. [Suites, tasks and episodes](#suites-tasks-and-episodes) selects what to run.
-For LIBERO, LIBERO+ and LIBERO-Pro, `--videos all|failures|successes` saves the chosen episodes as MP4 files
-in `<output-dir>/videos/` and `--max-videos N` caps how many; videos are off by default, also in a quick test,
-and other benchmarks refuse `--videos`. See the
+For LIBERO, LIBERO+, LIBERO-Pro, RoboTwin, RoboCasa GR-1 Tabletop and RoboCasa365,
+`--videos all|failures|successes` saves the chosen episodes as MP4 files in `<output-dir>/videos/` and
+`--max-videos N` caps how many; videos are off by default, also in a quick test, and other benchmarks refuse
+`--videos`. See the
 [LIBERO protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#episode-videos).
 For LIBERO, the experimental `--trace` and `--repeats N` flags record per-step privileged simulator state in
 `<output-dir>/trace/` and rerun each episode `N` times for failure attribution; other benchmarks refuse them
@@ -230,7 +231,7 @@ seeds, initial states and instructions, and refuses more than the full evaluatio
 | LIBERO-Plus | 1 only, the full evaluation |
 | All others | `N` episodes of every selected task |
 
-In the LIBERO benchmarks and RLBench an episode also depends on the episodes its simulator ran before, and
+In LIBERO-Plus, LIBERO-Pro and RLBench an episode also depends on the episodes its simulator ran before, and
 RoboCasa GR-1 Tabletop does not seed its resets, so there a reduced run may not reproduce the full
 evaluation's episodes.
 
@@ -252,8 +253,8 @@ the interrupted one and starts those not reached.
 Items that were running start over, except in MetaWorld and RoboCasa365, which keep an interrupted task's
 finished episodes: the Worker replays their resets without the Policy and continues with the next episode,
 from the same state as an uninterrupted run. Every other benchmark seeds each item, so a resumed run
-evaluates the same episodes, except where noted above for reduced runs: in the LIBERO benchmarks, RLBench and
-RoboCasa GR-1 Tabletop `--resume` prints the same warning, and RLBench's formal mode, which evaluates the
+evaluates the same episodes, except where noted above for reduced runs: in LIBERO-Plus, LIBERO-Pro, RLBench
+and RoboCasa GR-1 Tabletop `--resume` prints the same warning, and RLBench's formal mode, which evaluates the
 whole suite as one item, starts over. `resume` in `result.json` lists each resume with its time and the items
 requeued and episodes kept.
 

@@ -308,7 +308,7 @@ def test_group_success_keeps_slots_stepping_and_uses_first_retained_value(
 
     environments = [Environment(slot) for slot in range(NATIVE_ENVS)]
     client = Client()
-    args = SimpleNamespace(save_videos=False, output_dir=tmp_path, worker_id=0, image_size=(256, 256))
+    args = SimpleNamespace(output_dir=tmp_path, worker_id=0, image_size=(256, 256))
     task = replace(TASKS_BY_NAME[TASKS[0]], horizon=24)
     monkeypatch.setattr(
         worker, "create_environment", lambda task, slot, image_size: environments[slot]

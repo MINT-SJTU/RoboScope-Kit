@@ -18,6 +18,7 @@ from roboscope_kit.runtime.benchmark.factories import (
 )
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
+from roboscope_kit.runtime.benchmark.video import resolve_video_mode
 
 from .adapter import ROBOTWIN_ALL_TASKS, RoboTwinBenchmarkAdapter, RoboTwinRuntimeConfig
 from .seed_protocol import protocol_suite, validate_seed_cache_generation
@@ -59,6 +60,7 @@ class RoboTwinBenchmarkFactory:
             selection.tasks,
             selection.episodes,
             protocol_run=not request.quick_test,
+            record_videos=True,
         )
         if not request.quick_test:
             # The generation always holds every task with every formal episode; a reduced run takes the
@@ -185,8 +187,13 @@ class RoboTwinBenchmarkFactory:
         episodes: int,
         *,
         protocol_run: bool,
+        record_videos: bool = False,
     ) -> RoboTwinBenchmarkAdapter:
         self.validate_suite(request.suite)
+        # Autotune probes never record: they measure the evaluation, not the video encoder.
+        video_mode = "none"
+        if record_videos:
+            video_mode = resolve_video_mode(request.videos, request.quick_test, manifest.defaults)
         # The Scanner cache is mandatory for a full evaluation run (it makes the
         # optimized skip-play_once path the only path). A quick-test is exempt: it
         # may run without a cache, falling back to the official expert play_once
@@ -228,7 +235,8 @@ class RoboTwinBenchmarkFactory:
                 episodes_per_task=episodes,
                 episode_shard_size=int(manifest.defaults["episode_shard_size"]),
                 seed=int(manifest.defaults.get("seed", 0)),
-                save_videos=bool(manifest.defaults.get("save_videos", False)) and not request.quick_test,
+                video_mode=video_mode,
+                max_videos=request.max_videos if video_mode != "none" else None,
                 cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),
                 render_mode=str(manifest.defaults.get("render_mode", "native")),
                 render_services_per_gpu=int(manifest.defaults.get("render_services_per_gpu", 2)),

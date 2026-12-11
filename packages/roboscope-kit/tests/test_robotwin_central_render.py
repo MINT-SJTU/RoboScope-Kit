@@ -133,7 +133,7 @@ def _wait_until(condition, timeout_s: float = 10.0) -> None:
         ({"render_services_per_gpu": 0}, "render_services_per_gpu"),
         ({"render_service_path": None}, "render_service_path"),
         ({"suite": "demo_randomized"}, "demo_clean"),
-        ({"save_videos": True}, "no videos"),
+        ({"video_mode": "all"}, "no videos"),
         ({"seed_cache_dir": None}, "seed cache"),
     ),
 )
@@ -148,7 +148,7 @@ def test_native_config_needs_none_of_the_central_settings() -> None:
         render_service_path=None,
         suite="demo_randomized",
         seed_cache_dir=None,
-        save_videos=True,
+        video_mode="all",
     )
 
     assert config.render_mode == "native"

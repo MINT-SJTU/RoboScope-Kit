@@ -138,13 +138,13 @@ if [[ ! -f "$PHYSX_LIBRARY" ]]; then
     install -d "$INSTALL_DIR/downloads"
     PHYSX_ARCHIVE="$INSTALL_DIR/downloads/physx-$PHYSX_VERSION-linux-so.zip"
     if [[ ! -f "$PHYSX_ARCHIVE" ]]; then
+      physx_fetch_args=(--output "$PHYSX_ARCHIVE" --label "physx-$PHYSX_VERSION-linux-so.zip")
       if [[ -n "${ROBOSCOPE_GITHUB_MIRROR:-}" ]]; then
-        curl --fail --location --retry 2 --output "$PHYSX_ARCHIVE.part" "${ROBOSCOPE_GITHUB_MIRROR%/}/$PHYSX_URL" || \
-          curl --fail --location --retry 3 --output "$PHYSX_ARCHIVE.part" "$PHYSX_URL"
+        physx_fetch_args+=(--url "${ROBOSCOPE_GITHUB_MIRROR%/}/$PHYSX_URL" --url "$PHYSX_URL")
       else
-        curl --fail --location --retry 3 --output "$PHYSX_ARCHIVE.part" "$PHYSX_URL"
+        physx_fetch_args+=(--url "$PHYSX_URL")
       fi
-      mv -- "$PHYSX_ARCHIVE.part" "$PHYSX_ARCHIVE"
+      "$KIT_PYTHON" -m roboscope_kit.build_fetch get "${physx_fetch_args[@]}"
     fi
     "$ENV_PYTHON" - "$PHYSX_ARCHIVE" "$PHYSX_LIBRARY" <<'PY'
 import shutil

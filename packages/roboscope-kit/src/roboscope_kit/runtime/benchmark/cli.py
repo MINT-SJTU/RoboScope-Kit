@@ -105,7 +105,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--videos",
         choices=VIDEO_MODES,
         help="episodes that keep a video in <output-dir>/videos/: none (default), all, failures or "
-        "successes; a quick test records only when given; LIBERO benchmarks only",
+        "successes; a quick test records only when given; LIBERO, RoboTwin and RoboCasa benchmarks",
     )
     parser.add_argument(
         "--max-videos",

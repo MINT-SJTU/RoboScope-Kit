@@ -15,6 +15,7 @@ from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest, neste
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
+from roboscope_kit.runtime.benchmark.video import resolve_video_mode
 
 from .adapter import RoboCasa365BenchmarkAdapter, RoboCasa365RuntimeConfig
 from .protocol import (
@@ -45,7 +46,9 @@ class RoboCasa365BenchmarkFactory:
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
     ) -> RoboCasa365BenchmarkAdapter:
         selection = self.selection(request, manifest)
-        return self._create(request, manifest, selection.tasks, selection.episodes, NATIVE_ENVS)
+        return self._create(
+            request, manifest, selection.tasks, selection.episodes, NATIVE_ENVS, record_videos=True,
+        )
 
     def selection(self, request: BenchmarkRunRequest, manifest: BenchmarkManifest) -> Selection:
         self.validate_suite(request.suite)
@@ -112,13 +115,17 @@ class RoboCasa365BenchmarkFactory:
 
     def _create(
         self, request: BenchmarkRunRequest, manifest: BenchmarkManifest,
-        tasks: tuple[str, ...], episodes: int, native_envs: int,
+        tasks: tuple[str, ...], episodes: int, native_envs: int, *, record_videos: bool = False,
     ) -> RoboCasa365BenchmarkAdapter:
         self._validate_manifest(manifest)
+        # Autotune probes never record: they measure the evaluation, not the video encoder.
+        video_mode = "none"
+        if record_videos:
+            video_mode = resolve_video_mode(request.videos, request.quick_test, manifest.defaults)
         return RoboCasa365BenchmarkAdapter(RoboCasa365RuntimeConfig(
             python=manifest.runtime_path("python"), benchmark_root=manifest.runtime_path("benchmark_root"),
             suite=request.suite, tasks=tasks, episodes_per_task=episodes, native_envs=native_envs,
             cpu_threads=int(manifest.defaults.get("client_cpu_threads", 1)),
-            save_videos=bool(manifest.defaults.get("save_videos", False)),
+            video_mode=video_mode, max_videos=request.max_videos if video_mode != "none" else None,
             slot_threads=manifest.defaults.get("slot_threads", True),
         ))

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, AsyncVideoWriter,
 
 from ..mujoco_egl import select_mujoco_egl_device
 from .camera import ChunkCameraGate
+from .reset_history import ResetHistory, property_samplers, reset_outcome, set_reset_count
 from .trace import LiberoEpisodeTracer
 
 LIBERO_DUMMY_ACTION = np.asarray([0.0] * 6 + [-1.0], dtype=np.float32)
@@ -42,6 +44,19 @@ class TaskRuntime:
     task_description: str
     initial_states: np.ndarray
     env: object
+    # Creates and seeds a fresh task environment, as create_task_runtime does.
+    make_env: Callable[[], object] | None = None
+    # The reset count of a seeded environment the next reset continues; native order runs episode e
+    # after e resets.
+    resets: int = 0
+    # RNG states after each reset count of this task, shared by the run's Workers (None: replay only).
+    history: ResetHistory | None = None
+    # Open/close and on/off samplers the task appends to its environment on every model load.
+    samplers_per_load: int = 0
+    # Whether restoring a recorded state was checked to reproduce a reset on this environment.
+    restore_checked: bool = False
+    # What the next reset must produce while a restore is being checked.
+    expected_outcome: str | None = None
 
 
 class PolicyActionQueue:
@@ -245,6 +260,7 @@ def create_task_runtime(
         (LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION),
         (LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION),
     ),
+    history_dir: Path | None = None,
 ) -> TaskRuntime:
     from libero.libero import get_libero_path
     from libero.libero.envs import OffScreenRenderEnv
@@ -252,29 +268,133 @@ def create_task_runtime(
     task = task_suite.get_task(task_id)
     task_bddl_file = Path(get_libero_path("bddl_files")) / task.problem_folder / task.bddl_file
     canonical = (LIBERO_ENV_RESOLUTION, LIBERO_ENV_RESOLUTION)
-    if all(size == canonical for size in image_sizes):
-        env = OffScreenRenderEnv(
-            bddl_file_name=str(task_bddl_file),
-            camera_heights=LIBERO_ENV_RESOLUTION,
-            camera_widths=LIBERO_ENV_RESOLUTION,
-        )
-    else:
-        env = OffScreenRenderEnv(
-            bddl_file_name=str(task_bddl_file),
-            camera_names=[camera for _feature, camera in LIBERO_CAMERAS],
-            camera_heights=[height for height, _width in image_sizes],
-            camera_widths=[width for _height, width in image_sizes],
-        )
-    env.seed(seed)
+
+    def make_env() -> object:
+        if all(size == canonical for size in image_sizes):
+            env = OffScreenRenderEnv(
+                bddl_file_name=str(task_bddl_file),
+                camera_heights=LIBERO_ENV_RESOLUTION,
+                camera_widths=LIBERO_ENV_RESOLUTION,
+            )
+        else:
+            env = OffScreenRenderEnv(
+                bddl_file_name=str(task_bddl_file),
+                camera_names=[camera for _feature, camera in LIBERO_CAMERAS],
+                camera_heights=[height for height, _width in image_sizes],
+                camera_widths=[width for _height, width in image_sizes],
+            )
+        env.seed(seed)
+        return env
+
+    env = make_env()
     # LIBERO-Pro keeps the original BDDL file names while its perturbed (:language ...) differs, so
     # its instruction is the one the environment parsed from the BDDL file, not Task.language.
     instruction = env.language_instruction if instruction_source == "bddl" else task.language
-    return TaskRuntime(
+    runtime = TaskRuntime(
         task_id=task_id,
         task_description=instruction,
         initial_states=task_suite.get_task_init_states(task_id),
         env=env,
+        make_env=make_env,
+        history=None if history_dir is None else ResetHistory(history_dir / f"seed-{seed}-task-{task_id}"),
+        # A new environment has loaded its model once.
+        samplers_per_load=len(property_samplers(env)),
     )
+    _record_reset_count(runtime)
+    return runtime
+
+
+def _record_reset_count(runtime: TaskRuntime) -> None:
+    if runtime.history is not None:
+        runtime.history.record(runtime.resets, np.random.get_state())
+
+
+# Seconds a Worker waits for another Worker's reset to record the state it needs before replaying it.
+HISTORY_WAIT_S = 10.0
+_process_checked_restore = False
+
+
+def _reset(runtime: TaskRuntime) -> None:
+    runtime.env.reset()
+    if runtime.expected_outcome is not None:
+        if reset_outcome(runtime.env) != runtime.expected_outcome:
+            raise RuntimeError(
+                f"restoring LIBERO's RNG state and reset count does not reproduce task {runtime.task_id}'s "
+                "reset; this LIBERO version keeps other reset state"
+            )
+        runtime.expected_outcome = None
+    runtime.resets += 1
+    _record_reset_count(runtime)
+
+
+def _restore(runtime: TaskRuntime, resets: int, state: tuple) -> None:
+    set_reset_count(runtime.env, resets, runtime.samplers_per_load)
+    np.random.set_state(state)
+    runtime.resets = resets
+
+
+def _restore_and_check(runtime: TaskRuntime, resets: int, state: tuple) -> None:
+    """Restore a recorded state; the first time in a Worker, and for every task with property samplers,
+    also check that it reproduces a reset: reset once, restore again, and let the next reset compare."""
+
+    global _process_checked_restore
+    _restore(runtime, resets, state)
+    if runtime.restore_checked or (_process_checked_restore and not runtime.samplers_per_load):
+        return
+    runtime.env.reset()
+    runtime.expected_outcome = reset_outcome(runtime.env)
+    _restore(runtime, resets, state)
+    runtime.restore_checked = True
+    _process_checked_restore = True
+
+
+def _recorded_state(runtime: TaskRuntime, episode_index: int) -> tuple[int, tuple] | None:
+    """The recorded state closest to ``episode_index``; one reset short, wait for the Worker making it."""
+
+    recorded = runtime.history.latest(episode_index)
+    deadline = time.monotonic() + HISTORY_WAIT_S
+    # Items of a task are claimed in episode order, so the state one reset short means another Worker
+    # has claimed the previous episode and is resetting for it.
+    while (
+        recorded is not None
+        and recorded[0] == episode_index - 1
+        and runtime.resets < episode_index - 1
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.05)
+        recorded = runtime.history.latest(episode_index)
+    return recorded
+
+
+def align_reset_history(runtime: TaskRuntime, episode_index: int) -> tuple[int, float, bool]:
+    """Give the task environment the reset history native order has before episode ``episode_index``.
+
+    Native evaluation runs episode ``e`` after ``e`` resets of a seeded environment (see
+    ``reset_history``). A Worker restores the state any Worker of the run recorded closest to that
+    point, then replays the resets still missing, recording each state it reaches. Without recorded
+    states, a Worker that has gone past the episode starts over from a new, seeded environment. Returns
+    the replayed resets, the seconds spent, and whether a recorded state was restored.
+    """
+
+    if runtime.resets == episode_index:
+        return 0, 0.0, False
+    started = time.perf_counter()
+    restored = False
+    recorded = None if runtime.history is None else _recorded_state(runtime, episode_index)
+    if recorded is not None and (runtime.resets > episode_index or recorded[0] > runtime.resets):
+        _restore_and_check(runtime, *recorded)
+        restored = True
+    if runtime.resets > episode_index:
+        if runtime.make_env is None:
+            raise RuntimeError("LIBERO task runtime cannot rebuild its environment")
+        runtime.env.close()
+        runtime.env = runtime.make_env()
+        runtime.resets = 0
+        runtime.restore_checked = False
+    replayed = episode_index - runtime.resets
+    for _ in range(replayed):
+        _reset(runtime)
+    return replayed, time.perf_counter() - started, restored
 
 
 def set_delta_control(env: object, use_delta: bool) -> None:
@@ -295,8 +415,14 @@ def run_episode(
     chunk_camera_rendering: bool = False,
     camera_counters: dict[str, int] | None = None,
     tracer: LiberoEpisodeTracer | None = None,
+    replay_counters: dict[str, float] | None = None,
 ) -> tuple[bool, int, float, list[np.ndarray]]:
     episode_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
+    replayed_resets, reset_replay_s, restored = align_reset_history(runtime, episode_index)
+    if replay_counters is not None:
+        replay_counters["replayed_resets"] += replayed_resets
+        replay_counters["reset_replay_s"] += reset_replay_s
+        replay_counters["restored_reset_histories"] += int(restored)
     policy.reset(
         EpisodeContext(
             episode_id=episode_id,
@@ -305,7 +431,7 @@ def run_episode(
         )
     )
     try:
-        runtime.env.reset()
+        _reset(runtime)
         observation = runtime.env.set_init_state(runtime.initial_states[episode_index])
         if tracer is not None:
             tracer.start(observation)
@@ -379,6 +505,7 @@ def run_chunk(
     started = time.perf_counter()
     inference_wait_before = policy.inference_wait_s
     camera_counters = {"camera_renders": 0, "camera_renders_skipped": 0}
+    replay_totals = {"replayed_resets": 0, "reset_replay_s": 0.0, "restored_reset_histories": 0}
     start_episode = int(item.payload["start_episode"])
     num_trials = int(item.payload["num_trials"])
     trace_dir = getattr(args, "trace_dir", None)
@@ -386,6 +513,9 @@ def run_chunk(
     tracer = LiberoEpisodeTracer(runtime.env) if trace_dir is not None else None
     for episode_index in range(start_episode, start_episode + num_trials):
         for attempt in range(repeats):
+            replay = {"replayed_resets": 0, "reset_replay_s": 0.0, "restored_reset_histories": 0}
+            if tracer is not None and tracer.control_env is not runtime.env:
+                tracer = LiberoEpisodeTracer(runtime.env)  # The environment was rebuilt.
             success, steps, elapsed_s, frames = run_episode(
                 runtime,
                 policy,
@@ -397,7 +527,10 @@ def run_chunk(
                 chunk_camera_rendering=args.chunk_camera_rendering,
                 camera_counters=camera_counters,
                 tracer=tracer,
+                replay_counters=replay,
             )
+            for name, value in replay.items():
+                replay_totals[name] += value
             record_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
             if repeats > 1:
                 record_id += f"-attempt-{attempt:02d}"
@@ -423,6 +556,10 @@ def run_chunk(
             }
             if repeats > 1:
                 record_metadata["attempt"] = attempt
+            if replay["reset_replay_s"]:
+                record_metadata["replayed_resets"] = replay["replayed_resets"]
+                record_metadata["reset_replay_s"] = replay["reset_replay_s"]
+                record_metadata["reset_history_restored"] = bool(replay["restored_reset_histories"])
             if videos is not None:
                 video = videos.submit(record_id, runtime.task_description, success, frames)
                 if video is not None:
@@ -451,6 +588,7 @@ def run_chunk(
             "policy_encoding": policy.encoding,
             "chunk_camera_rendering": args.chunk_camera_rendering and trace_dir is None,
             **camera_counters,
+            **replay_totals,
         },
     )
 
@@ -480,6 +618,7 @@ def main() -> None:
                 args.seed,
                 args.instruction_source,
                 image_sizes=(args.primary_size, args.wrist_size),
+                history_dir=args.worker_state_dir / "libero-reset-history",
             )
         return run_chunk(args, item, runtime, policy, videos)
 

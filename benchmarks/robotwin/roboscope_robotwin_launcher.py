@@ -444,7 +444,74 @@ def instrument_eval_source(path):
             source = source.replace(original, replacement)
     source = _inject_episode_end(source)
     source = _inject_camera_sizes(source)
+    source = _inject_video_temp(source)
     return _inject_seed_cache(source)
+
+
+_VIDEO_PIPE = '''
+
+class _RoboscopeVideoPipe:
+    """ffmpeg's stdin: once ffmpeg has died, frames are dropped instead of failing the episode."""
+
+    def __init__(self, pipe):
+        self.pipe = pipe
+        self.broken = False
+
+    def write(self, data):
+        if self.broken:
+            return 0
+        try:
+            return self.pipe.write(data)
+        except (BrokenPipeError, ValueError):
+            self.broken = True
+            return 0
+
+    def close(self):
+        try:
+            self.pipe.close()
+        except BrokenPipeError:
+            self.broken = True
+'''
+
+
+def _inject_video_temp(source):
+    """Encode each episode's video into the Kit Worker's temporary file (``ROBOTWIN_VIDEO_TEMP``).
+
+    The file is ``<ROBOTWIN_VIDEO_TEMP><task>-episode-<index>.mp4``, finished before the episode's record is
+    printed; ``<file>.ok`` follows only when ffmpeg exited with status 0 and took every frame. The Worker
+    then keeps or deletes the file by the episode's outcome, and never keeps one without its ``.ok``. A
+    dead ffmpeg costs the episode its video, not its result: writes to its closed pipe are dropped.
+    """
+
+    if not os.environ.get("ROBOTWIN_VIDEO_TEMP"):
+        return source
+    output = '                    f"{TASK_ENV.eval_video_path}/episode{TASK_ENV.test_num}.mp4",\n'
+    close = (
+        "        if TASK_ENV.eval_video_path is not None:\n"
+        "            TASK_ENV._del_eval_video_ffmpeg()\n"
+    )
+    attach = "            TASK_ENV._set_eval_video_ffmpeg(ffmpeg)\n"
+    evaluate = "\ndef eval_policy("
+    for original in (output, attach, close, evaluate):
+        if source.count(original) != 1:
+            raise RuntimeError(f"unexpected RoboTwin evaluator source near {original.strip()!r}")
+    # Defined ahead of eval_policy: the script calls main() before its end.
+    source = source.replace(evaluate, _VIDEO_PIPE + evaluate).replace(
+        attach, "            ffmpeg.stdin = _RoboscopeVideoPipe(ffmpeg.stdin)\n" + attach,
+    )
+    source = source.replace(
+        output,
+        '                    os.environ["ROBOTWIN_VIDEO_TEMP"]\n'
+        '                    + f"{task_name}-episode-{episode_start + TASK_ENV.test_num:04d}.mp4",\n',
+    )
+    return source.replace(
+        close,
+        "        if TASK_ENV.eval_video_path is not None:\n"
+        "            _roboscope_ffmpeg = TASK_ENV.eval_video_ffmpeg\n"
+        "            TASK_ENV._del_eval_video_ffmpeg()\n"
+        "            if _roboscope_ffmpeg.returncode == 0 and not _roboscope_ffmpeg.stdin.broken:\n"
+        '                open(_roboscope_ffmpeg.args[-1] + ".ok", "w").close()\n',
+    )
 
 
 def _inject_camera_sizes(source):
@@ -630,16 +697,18 @@ def _inject_seed_cache(source):
     return source
 
 
-def disable_video_logging():
+def set_video_logging(enabled):
+    """Set every task config's ``eval_video_log``: off, or on for a Worker that records videos."""
+
     original_load = yaml.load
 
-    def load_without_video(stream, *args, **kwargs):
+    def load_with_video_setting(stream, *args, **kwargs):
         value = original_load(stream, *args, **kwargs)
         if isinstance(value, dict) and "eval_video_log" in value:
-            value["eval_video_log"] = False
+            value["eval_video_log"] = enabled
         return value
 
-    yaml.load = load_without_video
+    yaml.load = load_with_video_setting
 
 
 def install_fast_control_loop():
@@ -1479,7 +1548,9 @@ def main():
     print(f"ROBOSCOPE_ROBOTWIN_ACTION_TYPE {action_type}", flush=True)
     install_model_client()
     if os.environ.get("ROBOTWIN_DISABLE_VIDEO") == "1":
-        disable_video_logging()
+        set_video_logging(False)
+    elif os.environ.get("ROBOTWIN_VIDEO_TEMP"):
+        set_video_logging(True)
     render_service = os.environ.get("ROBOTWIN_RENDER_SERVICE")
     if render_service:
         # Central rendering: this process simulates on the CPU and its render service on the GPU builds

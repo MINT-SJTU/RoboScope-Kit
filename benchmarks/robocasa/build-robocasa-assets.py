@@ -55,8 +55,33 @@ def candidate_urls_for(name, url):
     return [primary]
 
 
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+
 def download_file(cache, name, item):
     target = cache / name
+    # When invoked under `roboscope build` with live progress events enabled, call
+    # `KIT_PYTHON -m roboscope_kit.build_fetch` for multi-connection Range resume and live progress.
+    kit_python = os.environ.get("KIT_PYTHON", "").strip()
+    if (
+        kit_python
+        and os.environ.get("ROBOSCOPE_BUILD_EVENTS", "").strip()
+        and subprocess.run is _ORIG_SUBPROCESS_RUN
+    ):
+        cmd = [
+            kit_python, "-m", "roboscope_kit.build_fetch", "get",
+            "--output", str(target),
+            "--sha256", item["sha256"],
+            "--size", str(item["bytes"]),
+            "--label", name,
+            "--connections", "2",
+        ]
+        for url in candidate_urls_for(name, item["url"]):
+            cmd.extend(["--url", url])
+        _ORIG_SUBPROCESS_RUN(cmd, check=True)
+        verify_file(target, item)
+        print(f"Asset verified: {name}", flush=True)
+        return target
     if not target.exists():
         temporary = target.with_suffix(target.suffix + ".partial")
         # If a previous run finished writing `.partial` (or left an oversized corrupt
