@@ -57,9 +57,33 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   `simulator_cuda_mps`, on for RoboDojo), so the many small GPU PhysX kernels of simulators sharing a GPU run
   concurrently instead of time-slicing it. Each Worker gets the daemon's client environment, with
   `CUDA_VISIBLE_DEVICES` as the GPU's slot, and its simulators' MPS clients are terminated through the daemon
-  before the Worker is stopped; `result.json` records `cuda_mps.simulator_workers`. With a daemon started by
-  hand, eight RoboDojo Workers on one GPU ran the same 177,350 steps 1.72× faster (3,327 s against 5,723 s);
-  the Kit-integrated path has not been measured yet. Other benchmarks still attach only Policy replicas.
+  before the Worker is stopped; `result.json` records `cuda_mps.simulator_workers`. Measured with real
+  `Simate_beta` (`K=6, G=2`, 16 tasks × 2 episodes on RTX PRO 6000 96 GB), the Kit-integrated `--cuda-mps` path
+  sped up evaluation 1.43× end-to-end (2,095 s vs 3,006 s; 1.61× in-episode) with identical 7/32 successes. Other
+  benchmarks still attach only Policy replicas.
+- Enable RoboDojo's pixel- and physics-equivalent optimization stack by default in `benchmark-manifest.json` and
+  the runtime build:
+  - `roboscope.headless.exact.kit` (`--experience` when installed): preserves exact RTX/FSD/PhysX settings while
+    dropping the unused 1280 × 720 editor viewport and ~25 GUI/USD-listener extensions, cutting Vulkan↔CUDA MPS
+    preemption.
+  - Extend `deferred_batch_planner` (now on by default) to lazily construct each arm's `CuroboPlanner` on first
+    `ik_solver`/`planner` lookup, eliminating ~15 s startup graph warm-up and ~1.8 GB VRAM per simulator for
+    joint-position Policies while constructing identically on demand for end-effector Policies.
+  - Enable `compact_physx_buffers`, `unpaced_render`, and `control_state_reuse` by default (audited across all 54
+    tasks with <= 15.2% peak buffer utilization and zero overflows).
+  - Add `bbox-cache.patch` to cache static `oriented_bbox.vertices` in `LayoutManager.get_instance_bbox_vertices`
+    instead of deep-copying full object metadata dicts every control step.
+  - On strided intermediate steps (`observation_stride > 1`, `step % stride != 0`), call
+    `TASK_ENV.obs_manager.render_for_capture()` instead of `TASK_ENV.get_obs()`, keeping every-step RTX temporal
+    state without unused GPU→CPU readbacks, deep copies, or video encoding.
+  - Order RoboDojo `work_items()` by descending `TASK_STEP_LIMITS[task] * count` so long-horizon shards launch
+    first on cold runs (`--run-cache off`).
+  - Verified on `Simate_beta` across 126 episodes (all 42 `arx_x5` tasks × 3 layouts) on one RTX PRO 6000 96 GB:
+    5,695 s (94.9 min, 14.71 steps/s, 79.0 ep/h at `K=10, G=2 + MPS`) versus 11,168 s raw / 10,070 s hang-adjusted
+    at the strong `K=6, G=2` baseline (1.96× / 1.77×, exact McNemar *p* = 1.0000, open-loop step-50 pixel MAE
+    0.427/0.352/0.299 vs 0.438/0.349/0.300 baseline repeat, `j_max = 0.000000`). Within a 48 GB single-GPU budget
+    (12 long tasks), `K=5, G=1 + MPS` (43.0 GiB) beats baseline `K=3, G=1` (43.1 GiB) by 1.46× (942.9 s vs
+    1,371.7 s).
 
 ### Changed
 
