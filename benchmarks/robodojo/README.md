@@ -525,29 +525,81 @@ with RoboDojo `a2bf7a7e` (assets `7289160f`), Isaac Sim 5.1, and real
 
 #### Hardware PMU and pipeline profiling
 
-Nsight Systems Blackwell GB20x hardware PMU counters (`--gpu-metrics-set=gb20x`), per-stage timers, and `py-spy --native`
-at `K=6, G=2` with `--cuda-mps` showed that `nvidia-smi`'s 99% GPU utilization hid four concrete bottlenecks:
+Nsight Systems Blackwell GB20x hardware PMU counters (`--gpu-metrics-set=gb20x`, 35 s steady-state window),
+per-stage 10-step chunk timers, and `py-spy --native` showed that `nvidia-smi`'s 99% GPU utilization hid low true
+SM issue (<20%), low DRAM bandwidth (<10%), and 82.8% idle CPU:
 
-- **Vulkan RTX ↔ CUDA MPS preemption (`GR Active 95.6%`, `SMs Active 50.9%`, `SM Issue 17.4%`, `DRAM BW 7.8–9.1%`):**
-  CUDA MPS multiplexes PhysX and `Simate_beta` CUDA contexts, not Vulkan RTX. Every control step's Vulkan
-  `render_for_capture()` (`waitIdle=true`) preempted CUDA MPS, stretching both PhysX kernels and `Simate_beta`
-  GEMMs by ~1.8×. Worse, RoboDojo launched the full GUI `isaaclab.python.kit` under `--headless`, rendering an
-  unused 1280 × 720 editor viewport every step (doubling RTX pixels from 0.92M to 1.84M) alongside ~25 GUI
-  extensions. Stripping the editor viewport and GUI extensions in `roboscope.headless.exact.kit` cut `Simate_beta`
-  `act()` RPC latency by 27% at `K=6, G=2` without modifying `Simate_beta`.
+**GPU hardware PMU (35 s steady-state window):**
+
+| Metric (mean / med / p90) | `K=1, G=1` before | `K=6, G=2 + MPS` before | `K=6, G=2 + MPS` after (`headless.exact` + `bbox` + `csr`) |
+|---|---:|---:|---:|
+| **GR Active** (`nvidia-smi` view) | 53.2% / 59% / 100% | 95.6% / 99% / 100% | 93.1% / 99% / 100% |
+| **SMs Active** | 25.5% / 1% / 88% | 50.9% / — / — | **53.2% / 56% / 97%** |
+| **SM Issue** | 9.6% / 1% / 35% | 17.4% / 11% / — | **18.5% / 11% / 48%** |
+| **Compute Warps in Flight** | 9.7% / 1% / 32% | — | **23.6% / 16% / 67%** |
+| **Tensor Active** | 0.6% / 0% / 1% | 1.2% (FP32 SGEMMs) | — |
+| **DRAM Read / Write BW** | 4.0% / 4.4% | 7.8% / 9.1% | 7.6% / 9.0% |
+| **PCIe RX / TX** | 0.8% / 1.0% | 1.8% | — |
+| **CUDA kernel launch rate** | 37,501 /s | 61,170 /s | — |
+
+**CUDA kernel & sync inflation under multi-worker Vulkan↔CUDA MPS preemption (before `headless.exact`):**
+
+| Process & metric | `K=1, G=1` | `K=6, G=2 + MPS` (before) | Slowdown |
+|---|---:|---:|---:|
+| Sim PhysX `artiSolveInternalConstraints` | 25.6 µs | 42.7–46.4 µs | **1.8×** |
+| Sim PhysX mean kernel duration | 6.1 µs (874k / 35 s) | 8.4–13.4 µs | **1.8×** |
+| Policy `Simate_beta` GEMM `Kernel2` | 93.7 µs | 163.5–172.1 µs | **1.8×** |
+| Policy `sgemm_largek_lds64` | 143.2 µs | 143.6–342.6 µs | up to **2.4×** |
+| Policy `cudaStreamSynchronize` | 880 µs (5,399 / 35 s) | **2,794–2,864 µs** | **3.2×** |
+
+**10-step chunk stage breakdown (`K=6, G=2 + MPS`, same 3 tasks back-to-back):**
+
+| Task | Before: `take_act` / `render` / `act_rpc` (chunk) | After (`headless.exact`+`bbox`+`csr`): `take_act` / `render` / `act_rpc` (chunk) | Gain |
+|---|---|---|---|
+| `build_tower` | 162.1 / 77.5 / 959.0 ms (3,355 ms → 2.98 sps) | **107.1 / 58.5 / 671.7 ms** (2,331 ms → **4.29 sps**) | **1.44×** |
+| `classify_objects` | 175.9 / 78.9 / 946.5 ms (3,495 ms → 2.86 sps) | **153.5 / 66.1 / 803.7 ms** (3,002 ms → **3.33 sps**) | **1.16×** |
+| `cover_blocks` | 192.9 / 84.0 / 934.3 ms (3,703 ms → 2.69 sps) | **155.5 / 74.5 / 705.2 ms** (3,014 ms → **3.32 sps**) | **1.23×** |
+| **6-task aggregate share (after)** | — | **`10× take_act` 53.1% / `act_rpc` 25.2% / `10× render` 21.5%** | 19.7 sps steady |
+
+**Root causes identified and fixed:**
+
+- **Vulkan RTX ↔ CUDA MPS preemption & unused 1280 × 720 editor viewport:** CUDA MPS multiplexes PhysX and
+  `Simate_beta` CUDA contexts, not Vulkan RTX. Every control step's Vulkan `render_for_capture()` (`waitIdle=true`)
+  preempted CUDA MPS, stretching both PhysX kernels and `Simate_beta` GEMMs by ~1.8×. Under `--headless`, RoboDojo
+  still launched full GUI `isaaclab.python.kit`, rendering an unused 1280 × 720 editor viewport every step
+  (doubling RTX pixels from 0.92M to 1.84M) plus ~25 GUI/USD-listener extensions. Stripping them in
+  `roboscope.headless.exact.kit` sped up `build_tower` 1.44×, 6-task steady-state +22%, and cut `Simate_beta`
+  `act()` RPC latency by **27%** (959 → 672 ms) without modifying `Simate_beta`.
+- **`py-spy --native` CPU hotspots & per-step `take_action` breakdown:**
+  - *Startup (4 tasks, ~1,080 samples each):* **92.2%–93.6%** spent in
+    `RobotManager._setup_planner → CuroboPlanner GraphExecutor._initialize` (**88.3%–89.8%** leaf time in
+    `gc_collect_main`). Deferring `CuroboPlanner` construction via `_LazyPlannerMap` cut single-shard startup from
+    48.3 s to **26.6 s (-45%)** and simulator peak VRAM from ~9.6 GB to **5.48 GiB**.
+  - *In-episode `take_action` (late `cover_blocks`):* **41.4%** of simulator CPU spent in `deepcopy()` inside
+    `LayoutManager.get_instance_bbox_vertices`. Fixed by `bbox-cache.patch` (`+5.3%` on `cover_blocks`, `+9.6%` on
+    `build_tower` together with `control_state_reuse`).
+  - *Post-fix isolated `K=1` per-step `take_action` breakdown (200 steps, 10 substeps/step):*
+    `build_tower` `sim.step` 38.43 ms + `reward` 5.35 ms; `fill_egg_holder` 40.17 + 4.66 ms;
+    `cover_blocks` 40.41 + 4.12 ms; `fasten_screws` 39.71 + 2.38 ms (`is_end` 0.02 ms across all four; ~3.9 ms per
+    physics substep inside Isaac Sim/PhysX and USD/Fabric sync, with no remaining Python hot spot).
 - **Strided intermediate `get_obs()` overhead:** with `--observation-stride 10`, steps 1–9 are never delivered to
   the Policy, yet `get_obs()` ran `nanosleep` pacing, GPU→CPU readbacks, `deepcopy`, and 3-camera `ffmpeg`
   encoding on every step. Calling `obs_manager.render_for_capture()` on skipped steps with `unpaced_render` gave
-  1.16× at `K=1` while preserving every-step RTX temporal state. Skipping intermediate renders altogether shifted
-  pixels (Step 50 MAE 1.68–2.41, p99 11–26) and flipped `cover_blocks` to failure, so it was rejected.
-- **`LayoutManager.get_instance_bbox_vertices` `deepcopy` & eager cuRobo startup:** `py-spy` showed per-step
-  `deepcopy()` of full object metadata dicts taking up to 41% of simulator CPU on `cover_blocks`, and eager
-  `CuroboPlanner` construction spending ~15 s in `gc_collect_main` and ~1.8 GB VRAM per simulator on every shard
-  even though joint-position Policies never invoke IK.
+  **1.16×** at `K=1` (+9.1% from `unpaced_render`, +6.3% from render-only) while preserving every-step RTX temporal
+  state. Skipping intermediate renders altogether shifted pixels (Step 50 MAE 1.68–2.41, p99 11–26) and flipped
+  `cover_blocks` to failure, so it was rejected.
 - **Kit-integrated `--cuda-mps` on real `Simate_beta` (16 tasks × 2 episodes = 32 episodes, `K=6, G=2`):**
   enabling `--cuda-mps` with `simulator_cuda_mps` cut evaluation time from 3,006 s (8.11 steps/s, 38.3 ep/h) to
   2,095 s (11.55 steps/s, 55.0 ep/h) — **1.43×** end-to-end (**1.61×** in-episode), matching 7/32 (21.9%)
   successes with zero Worker failures.
+
+**Remaining hard bottlenecks under 100% pixel/physics equivalence:**
+1. **GPU PhysX + USD/Fabric sync (53.1%):** 10 substeps × ~216 small CUDA kernels per step inside Isaac Sim 5.1;
+   multi-table batching (`envs_per_worker > 1`) amortizes this but alters camera frames and unstable-layout checks.
+2. **Native 3-camera RTX Vulkan preemption (21.5% direct + CUDA stretch):** cannot be removed without replacing
+   the RTX renderer (e.g., SpatialRT) or skipping intermediate renders, both of which change rendered pixels.
+3. **`Simate_beta` FP32 inference & ~208 `cudaStreamSynchronize` calls per `act()` (25.2%):** external Policy
+   implementation, kept bit-for-bit untouched.
 
 #### Open-loop pixel and physics equivalence
 
