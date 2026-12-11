@@ -1,7 +1,7 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""RoboDojo: the episode loop, observation stride, layout retries/exclusions, start gate and headless experience."""
+"""RoboDojo episode loop, observation stride, layout retries, start gate, and headless experience."""
 
 from __future__ import annotations
 
