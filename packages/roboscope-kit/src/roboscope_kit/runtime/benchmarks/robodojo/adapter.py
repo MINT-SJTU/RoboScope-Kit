@@ -13,7 +13,7 @@ from typing import Any
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
 
-from .tasks import SUITES, TASK_EPISODES
+from .tasks import SUITES, TASK_EPISODES, TASK_STEP_LIMITS
 
 
 @dataclass(frozen=True)
@@ -26,11 +26,16 @@ class RoboDojoRuntimeConfig:
     episode_shard_size: int
     seed: int
     cpu_threads: int
-    async_video: bool = False
     unpaced_render: bool = False
     control_state_reuse: bool = False
     physics_threads: int | None = None
     observation_queue_size: int = 0
+    deferred_batch_planner: bool = False
+    compact_physx_buffers: bool = False
+    headless_experience: bool = False
+    simulator_start_slots: int = 2
+    simulator_start_free_gpu_mib: int = 0
+    simulator_cuda_mps: bool = False
 
     def __post_init__(self) -> None:
         if self.suite not in SUITES:
@@ -42,9 +47,15 @@ class RoboDojoRuntimeConfig:
         if self.episode_shard_size < 1 or self.cpu_threads < 1 or self.seed < 0:
             raise ValueError("RoboDojo shard size and CPU threads must be positive; seed must be nonnegative")
         if any(type(value) is not bool for value in (
-            self.async_video, self.unpaced_render, self.control_state_reuse,
+            self.unpaced_render, self.control_state_reuse, self.deferred_batch_planner,
+            self.compact_physx_buffers, self.headless_experience, self.simulator_cuda_mps,
         )):
             raise ValueError("RoboDojo runtime switches must be booleans")
+        for name in ("simulator_start_slots", "simulator_start_free_gpu_mib"):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 0:
+                raise ValueError(f"RoboDojo {name} must be a nonnegative integer")
+        if self.simulator_start_free_gpu_mib and not self.simulator_start_slots:
+            raise ValueError("RoboDojo simulator_start_free_gpu_mib requires simulator_start_slots")
         if self.physics_threads is not None and (
             type(self.physics_threads) is not int or self.physics_threads not in (1, 4, 8)
         ):
@@ -60,22 +71,31 @@ class RoboDojoBenchmarkAdapter:
     def __init__(self, config: RoboDojoRuntimeConfig) -> None:
         self.config = config
 
+    @property
+    def simulator_cuda_mps(self) -> bool:
+        """Whether ``--cuda-mps`` also runs this run's simulators under the MPS session."""
+        return self.config.simulator_cuda_mps
+
     def work_items(self) -> Sequence[WorkItem]:
-        items: list[WorkItem] = []
+        shards: list[tuple[int, int, str, int, int]] = []
         shard_size = self.config.episode_shard_size
         for start in range(0, max(self.config.episodes.values()), shard_size):
             for task in self.config.tasks:
                 count = min(shard_size, self.config.episodes[task] - start)
                 if count <= 0:
                     continue
-                item_id = f"{self.config.suite}-{task}-layouts-{start:04d}-{start + count:04d}"
-                items.append(WorkItem(
-                    ordinal=len(items),
-                    item_id=item_id,
-                    group_id=item_id,
-                    payload={"task": task, "seed": self.config.seed, "start": start, "count": count},
-                    expected_results=count,
-                ))
+                shards.append((-TASK_STEP_LIMITS.get(task, 0) * count, start, task, count, start))
+        shards.sort()
+        items: list[WorkItem] = []
+        for _, _, task, count, start in shards:
+            item_id = f"{self.config.suite}-{task}-layouts-{start:04d}-{start + count:04d}"
+            items.append(WorkItem(
+                ordinal=len(items),
+                item_id=item_id,
+                group_id=item_id,
+                payload={"task": task, "seed": self.config.seed, "start": start, "count": count},
+                expected_results=count,
+            ))
         return tuple(items)
 
     def worker_process(self, context: WorkerContext) -> ProcessSpec:
@@ -90,6 +110,7 @@ class RoboDojoBenchmarkAdapter:
                 "--policy-socket", str(context.replica_socket),
                 "--action-representation", context.execution_contract.action_representation,
                 "--observation-queue-size", str(self.config.observation_queue_size),
+                "--observation-stride", str(context.execution_contract.observation_stride),
                 *(("--step-observation-updates",)
                   if context.execution_contract.step_observation_updates else ()),
                 "--benchmark-python", str(self.config.python),
@@ -97,11 +118,15 @@ class RoboDojoBenchmarkAdapter:
                 "--queue-dir", str(context.queue_dir),
                 "--worker-state-dir", str(context.state_dir),
                 "--output-dir", str(context.output_dir),
-                *(("--async-video",) if self.config.async_video else ()),
                 *(("--unpaced-render",) if self.config.unpaced_render else ()),
                 *(("--control-state-reuse",) if self.config.control_state_reuse else ()),
                 *(("--physics-threads", str(self.config.physics_threads))
                   if self.config.physics_threads is not None else ()),
+                *(("--deferred-batch-planner",) if self.config.deferred_batch_planner else ()),
+                *(("--compact-physx-buffers",) if self.config.compact_physx_buffers else ()),
+                *(("--headless-experience",) if self.config.headless_experience else ()),
+                "--simulator-start-slots", str(self.config.simulator_start_slots),
+                "--simulator-start-free-gpu-mib", str(self.config.simulator_start_free_gpu_mib),
                 *(
                     argument
                     for feature, (height, width) in sorted(context.execution_contract.image_sizes.items())
@@ -110,6 +135,9 @@ class RoboDojoBenchmarkAdapter:
             ),
             cwd=self.config.benchmark_root,
             env={
+                # The Worker passes this on to its simulator; under CUDA MPS the runtime replaces it with
+                # the GPU's slot in the MPS session.
+                "CUDA_VISIBLE_DEVICES": context.gpu_device,
                 "OMP_NUM_THREADS": threads,
                 "MKL_NUM_THREADS": threads,
                 "OPENBLAS_NUM_THREADS": threads,
@@ -146,11 +174,16 @@ class RoboDojoBenchmarkAdapter:
             "episode_shard_size": self.config.episode_shard_size,
             "seed": self.config.seed,
             "runtime_options": {
-                "async_video": self.config.async_video,
                 "unpaced_render": self.config.unpaced_render,
                 "control_state_reuse": self.config.control_state_reuse,
                 "physics_threads": self.config.physics_threads,
                 "observation_queue_size": self.config.observation_queue_size,
+                "deferred_batch_planner": self.config.deferred_batch_planner,
+                "compact_physx_buffers": self.config.compact_physx_buffers,
+                "headless_experience": self.config.headless_experience,
+                "simulator_start_slots": self.config.simulator_start_slots,
+                "simulator_start_free_gpu_mib": self.config.simulator_start_free_gpu_mib,
+                "simulator_cuda_mps": self.config.simulator_cuda_mps,
             },
             "bound_hint": "gpu_infer",
         }

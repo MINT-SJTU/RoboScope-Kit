@@ -66,13 +66,20 @@ class EvaluationRecord:
 
 @dataclass(frozen=True)
 class WorkResult:
-    """Terminal output for one :class:`WorkItem`."""
+    """Terminal output for one :class:`WorkItem`.
+
+    ``excluded`` names the item's episodes the benchmark's own evaluator does not count (RoboDojo
+    skips a layout it finds unstable at reset), each as a dict with a ``record_id`` and a ``reason``.
+    They are neither successes nor failures; with them, an item accounts for its episodes with
+    fewer records.
+    """
 
     item_id: str
     group_id: str
     worker_id: int
     records: tuple[EvaluationRecord, ...]
     metadata: dict[str, Any] = field(default_factory=dict)
+    excluded: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.item_id:
@@ -81,23 +88,44 @@ class WorkResult:
             raise ValueError("group_id cannot be empty")
         if self.worker_id < 0:
             raise ValueError("worker_id must be non-negative")
+        for episode in self.excluded:
+            if (not isinstance(episode, dict) or not isinstance(episode.get("record_id"), str)
+                    or not episode["record_id"] or not isinstance(episode.get("reason"), str)
+                    or not episode["reason"]):
+                raise ValueError("an excluded episode needs a record_id and a reason")
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload["records"] = [record.to_dict() for record in self.records]
+        if self.excluded:
+            payload["excluded"] = [dict(episode) for episode in self.excluded]
+        else:
+            del payload["excluded"]
         return payload
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> WorkResult:
         values = dict(payload)
         values["records"] = tuple(EvaluationRecord.from_dict(record) for record in values["records"])
+        values["excluded"] = tuple(dict(episode) for episode in values.get("excluded", ()))
         return cls(**values)
 
 
+def accounted_episodes(results: Sequence[WorkResult]) -> int:
+    """Episodes the results account for: their terminal records and their excluded episodes."""
+
+    return sum(len(result.records) + len(result.excluded) for result in results)
+
+
+def excluded_episodes(results: Sequence[WorkResult]) -> list[dict[str, Any]]:
+    return [dict(episode) for result in results for episode in result.excluded]
+
+
 def validate_terminal_accounting(results: Sequence[WorkResult], expected: int) -> None:
-    """Require exactly one terminal record for every expected episode."""
+    """Require exactly one terminal record or excluded episode for every expected episode."""
 
     record_ids = [record.record_id for result in results for record in result.records]
+    record_ids += [episode["record_id"] for result in results for episode in result.excluded]
     if len(record_ids) != expected:
         raise RuntimeError(f"expected {expected} terminal records, received {len(record_ids)}")
     if len(record_ids) != len(set(record_ids)):

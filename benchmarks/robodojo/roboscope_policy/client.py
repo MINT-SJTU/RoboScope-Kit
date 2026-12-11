@@ -24,6 +24,8 @@ class WsModelClient:
             raise ValueError("RoboDojo observation queue size must be between 0 and 10")
         self.pending = deque()
         self.executor = ThreadPoolExecutor(max_workers=1) if self.queue_size else None
+        # The Worker holds a simulator start slot until this simulator has rendered its first observation.
+        self.first_observation = os.environ.get("ROBOSCOPE_ROBODOJO_FIRST_OBSERVATION")
 
     def call(self, func_name=None, obs=None, **_kwargs):
         if func_name != "reset" or obs is not None:
@@ -33,16 +35,23 @@ class WsModelClient:
     def begin_episode(self, task, layout_id):
         self.end_episode()
         episode_id = f"robodojo-{uuid.uuid4()}"
+        metadata = {"layout_id": layout_id}
+        if run_id := os.environ.get("ROBODOJO_RUN_ID"):
+            metadata["robodojo_run_id"] = run_id
         with PolicyClient(self.socket_path, timeout_s=900) as client:
             client.reset(EpisodeContext(
                 episode_id=episode_id,
                 task_id=task,
-                metadata={"layout_id": layout_id},
+                metadata=metadata,
             ))
         self.episode_id = episode_id
         return episode_id
 
     def act(self, observation):
+        if self.first_observation:
+            with open(self.first_observation, "w", encoding="utf-8"):
+                pass
+            self.first_observation = None
         self._flush()
         with PolicyClient(self.socket_path, timeout_s=900) as client:
             return client.act(observation).actions

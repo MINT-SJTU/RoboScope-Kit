@@ -70,6 +70,7 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
     for shard in ordered:
         validate_shard_accounting(shard)
     standard = _merge_standard(ordered, shard_meta["full_total_records"])
+    excluded = [episode for shard in ordered for episode in shard.get("excluded", ())]
     if identity["benchmark"] == "rlbench":
         raise ValueError("RLBench shard merging is unavailable until policy identity can be verified")
     official = _merge_official(identity["benchmark"], [shard["official_result"] for shard in ordered])
@@ -95,6 +96,7 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
         **({"selection": ordered[0]["selection"]} if "selection" in ordered[0] else {}),
         **({"policy_io": ordered[0]["policy_io"]} if ordered[0].get("policy_io") is not None else {}),
         "result": standard,
+        **({"excluded": excluded} if excluded else {}),
         "official_result": official,
         "shards": [_shard_summary(shard) for shard in ordered],
         "validation": {
@@ -107,7 +109,9 @@ def merge_shard_results(shard_results: Sequence[Mapping[str, Any]]) -> dict[str,
 def _merge_standard(shards: Sequence[Mapping[str, Any]], full_total: int) -> dict[str, Any]:
     results = [shard["result"] for shard in shards]
     episodes = sum(result["episodes"] for result in results)
-    if episodes != full_total or sum(result["total_episodes"] for result in results) != full_total:
+    excluded = sum(result.get("excluded_episodes", 0) for result in results)
+    if (episodes + excluded != full_total
+            or sum(result["total_episodes"] for result in results) != full_total):
         raise ValueError(
             f"shards report {episodes} records against a {full_total}-record workload; "
             "the partition is not complete"
@@ -128,6 +132,7 @@ def _merge_standard(shards: Sequence[Mapping[str, Any]], full_total: int) -> dic
         "total_episodes": full_total,
         "success_rate": successes / scored if scored else None,
         "completed_items": sum(result["completed_items"] for result in results),
+        **({"excluded_episodes": excluded} if excluded else {}),
     }
     if explicit_scores:
         standard.update(success_evaluated_episodes=scored, return_evaluated_episodes=episodes - scored)

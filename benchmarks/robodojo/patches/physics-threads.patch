@@ -1,15 +1,15 @@
 --- a/env/camera_manager/capture/render_sync.py
 +++ b/env/camera_manager/capture/render_sync.py
-@@ -29,6 +29,8 @@
+@@ -27,6 +27,8 @@
  
- from typing import Optional
+ from __future__ import annotations
  
 +from roboscope_physics_threads import configure, verify
 +
  _DISPATCHER_PATH = "/Render/PostProcess/SDGPipeline/PostProcessDispatcher"
  
  # Kit settings that make each app update wait for its own rendered frame.
-@@ -53,6 +55,7 @@
+@@ -51,6 +53,7 @@
      Must run before ``AppLauncher(args)``; the update-order setting is read at
      startup and cannot be changed afterwards.
      """
@@ -17,7 +17,7 @@
      current = getattr(args, "kit_args", None) or ""
      missing = [
          f"--{key}={value}"
-@@ -71,6 +74,7 @@
+@@ -69,6 +72,7 @@
          settings = carb.settings.get_settings()
      except Exception:
          return False

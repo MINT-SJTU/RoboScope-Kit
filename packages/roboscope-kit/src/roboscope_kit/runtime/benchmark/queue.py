@@ -154,10 +154,12 @@ class WorkQueue:
 
     def complete(self, claimed: ClaimedWork, result: WorkResult) -> None:
         self._validate_result(claimed.item, result)
-        if len(result.records) != claimed.item.expected_results:
+        # An episode the benchmark's evaluator excluded accounts for itself without a record.
+        if len(result.records) + len(result.excluded) != claimed.item.expected_results:
             raise ValueError(
                 f"work item {claimed.item.item_id} expected {claimed.item.expected_results} "
                 f"records, received {len(result.records)}"
+                + (f" and {len(result.excluded)} excluded episodes" if result.excluded else "")
             )
         completed_path = self.completed_dir / item_filename(claimed.item)
         if completed_path.exists():
@@ -171,7 +173,7 @@ class WorkQueue:
 
     def publish_partial(self, item: WorkItem, result: WorkResult) -> None:
         self._validate_result(item, result)
-        if not 0 < len(result.records) <= item.expected_results:
+        if result.excluded or not 0 < len(result.records) <= item.expected_results:
             raise ValueError(
                 f"partial work result for {item.item_id} must contain between 1 and "
                 f"{item.expected_results} records"

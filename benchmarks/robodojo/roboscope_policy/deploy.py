@@ -84,6 +84,7 @@ def eval_one_episode(TASK_ENV, model_client):
     layout_id = int(TASK_ENV.env_seeds[0])
     representation = os.environ["ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION"]
     step_updates = os.environ.get("ROBOSCOPE_ROBODOJO_STEP_UPDATES") == "1"
+    stride = int(os.environ.get("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", "1"))
     episode_id = model_client.begin_episode(task, layout_id)
     started = time.monotonic()
     try:
@@ -100,10 +101,18 @@ def eval_one_episode(TASK_ENV, model_client):
                 if TASK_ENV.is_episode_end():
                     break
                 if step_updates and index + 1 < len(actions):
-                    observation = _observation(
-                        episode_id, int(TASK_ENV.take_action_cnt[0]), TASK_ENV.get_obs()
-                    )
-                    model_client.observe(observation)
+                    step = int(TASK_ENV.take_action_cnt[0])
+                    if step % stride == 0:
+                        observation = _observation(episode_id, step, TASK_ENV.get_obs())
+                        model_client.observe(observation)
+                    else:
+                        # Keep every-step RTX rendering so temporal state matches upstream,
+                        # without reading back unused images, deep-copying or encoding video.
+                        obs_manager = getattr(TASK_ENV, "obs_manager", None)
+                        if obs_manager is not None and hasattr(obs_manager, "render_for_capture"):
+                            obs_manager.render_for_capture()
+                        else:
+                            TASK_ENV.get_obs()
     except BaseException as primary:
         try:
             model_client.end_episode()

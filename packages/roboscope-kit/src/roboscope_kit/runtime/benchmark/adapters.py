@@ -101,5 +101,8 @@ class BenchmarkAdapter(Protocol):
     # subset of the workload. Sharded runs call it instead of ``aggregate``; see ``shard_reduce``.
     # Optional: ``close()`` stops processes that the adapter started for its Workers; the runtime calls
     # it after every pass, once the Workers have stopped.
+    # Optional: ``simulator_cuda_mps`` true declares that the Workers' simulators may run under the run's
+    # CUDA MPS session (``--cuda-mps``): each Worker then gets the session's client environment, in which
+    # ``CUDA_VISIBLE_DEVICES`` is the GPU's slot, and must pass that variable on to its simulators.
 
     def metadata(self) -> dict[str, Any]: ...

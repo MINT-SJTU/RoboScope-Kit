@@ -17,7 +17,7 @@ from roboscope_kit.runtime.benchmark.selection import Selection, select
 from .adapter import RoboDojoBenchmarkAdapter, RoboDojoRuntimeConfig
 from .tasks import SUITES, TASK_EPISODES
 
-SOURCE_REVISION = "f57e1633ffed59761bc8e568cfe7530c4b33381c"
+SOURCE_REVISION = "a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
 
 
 class RoboDojoBenchmarkFactory:
@@ -94,9 +94,14 @@ class RoboDojoBenchmarkFactory:
             episode_shard_size=shard_size,
             seed=int(manifest.defaults.get("seed", 1)),
             cpu_threads=int(manifest.defaults.get("client_cpu_threads", 2)),
-            async_video=manifest.defaults.get("async_video", False),
             unpaced_render=manifest.defaults.get("unpaced_render", False),
             control_state_reuse=manifest.defaults.get("control_state_reuse", False),
             physics_threads=manifest.defaults.get("physics_threads"),
             observation_queue_size=manifest.defaults.get("observation_queue_size", 0),
+            deferred_batch_planner=manifest.defaults.get("deferred_batch_planner", False),
+            compact_physx_buffers=manifest.defaults.get("compact_physx_buffers", False),
+            headless_experience=manifest.defaults.get("headless_experience", False),
+            simulator_start_slots=manifest.defaults.get("simulator_start_slots", 2),
+            simulator_start_free_gpu_mib=manifest.defaults.get("simulator_start_free_gpu_mib", 0),
+            simulator_cuda_mps=manifest.defaults.get("simulator_cuda_mps", False),
         ))
