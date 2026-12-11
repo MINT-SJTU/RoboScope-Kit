@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 # Benchmarks that currently support experimental --trace / --repeats diagnostics.
-TRACE_BENCHMARKS = frozenset({BenchmarkName.LIBERO})
+TRACE_BENCHMARKS = frozenset({BenchmarkName.LIBERO, BenchmarkName.LIBERO_PRO_2})
 
 
 def check_trace_request(benchmark: BenchmarkName, trace: bool, repeats: int | None) -> None:

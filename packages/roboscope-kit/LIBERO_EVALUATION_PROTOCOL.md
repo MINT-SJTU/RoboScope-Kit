@@ -1,13 +1,14 @@
 # LIBERO Evaluation Protocol
 
-This document defines the SDK-native RoboScope LIBERO, LIBERO+, and LIBERO-Pro evaluation contract. The kit's benchmark
+This document defines the SDK-native RoboScope LIBERO, LIBERO+, LIBERO-Pro, and LIBERO-Pro2.0 evaluation contract. The kit's benchmark
 runtime owns benchmark enumeration, simulator processes, concurrency, recovery, and result aggregation.
 User inference code owns only the public `Policy` lifecycle and model-specific preprocessing and
 postprocessing.
 
 The current protocol identifiers are:
 
-- benchmark specification: `libero-v1` (LIBERO+: `libero-plus-v1`; LIBERO-Pro: `libero-pro-v1`);
+- benchmark specification: `libero-v1` (LIBERO+: `libero-plus-v1`; LIBERO-Pro: `libero-pro-v1`; LIBERO-Pro2.0:
+  `libero-pro-2-v1`);
 - action representations: `libero.delta-eef-v1` (default) and `libero.absolute-eef-v1`;
 - SDK-native evaluator transport: `roboscope-policy-v1`.
 
@@ -697,7 +698,167 @@ episode 18.3 s. A clean build takes about 21 minutes on a slow shared link, almo
 
 On the shared RTX 4090 48 GB (2 × Xeon Platinum 8470Q host, Kit and Policy pinned to cores 0–63), the three `libero_10` suites ran at K=8/g=2: `libero_10_swap` 102 steps/s (2,541 s), `libero_10_lan` 131 steps/s (1,039 s), `libero_10_task` 147 steps/s (1,717 s). Two bf16 replicas held about 8.5 GB each. The GPU was busy with other jobs at the same time (device utilization near 100%, inference wait about 70% of episode time), so these numbers are not comparable with the RTX 3080 runs; `result.json`'s GPU memory and utilization cover the whole device, other jobs included. Limit the Policy's CPU threads on many-core hosts: in two short K=6/g=2 runs on this host, the Policy without `OMP_NUM_THREADS` kept about 12 cores busy per process and the run reached about 15 steps/s; with `OMP_NUM_THREADS=8` it reached 86 steps/s. The other jobs' load was not controlled between the two runs.
 
-## 12. Other benchmarks
+## 12. LIBERO-Pro2.0
+
+LIBERO-Pro2.0 (`roboscope eval libero_pro_2`, protocol `libero-pro-2-v1`) evaluates the held-out test split of
+[LIBERO-Pro2.0](https://github.com/LIBERO-Pro-Team/LIBERO-Pro2.0) (arXiv:2610.24587): 22 static and 20 runtime
+perturbations of eight held-out LIBERO tasks. It has its own worker
+(`roboscope_kit.runtime.benchmarks.libero_pro_2.worker`) that reproduces one session of the upstream evaluation
+service per episode. Sections 2–4 and 6–9 apply, with the differences below.
+
+### Pinned inputs
+
+| Input | Pin |
+| --- | --- |
+| Simulator, perturbations, tasks, assets | `LIBERO-Pro-Team/LIBERO-Pro2.0` at `4e77e7649b9b946fe6e1c15603fc2e6b502da259` (2026-12-02, head of main): `simulator-source/` (the LIBERO fork that applies every perturbation and checks success, MIT), the 40 initial-state files, and `assets/` (1,688 BDDL files, `task_manifest.json`, `benchmark_split_v1.json`) |
+| Git LFS assets | 76 third-party perturbation meshes and textures, each checked against [`lfs-files.sha256`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro_2/lfs-files.sha256) |
+| Task manifest and split | SHA-256 `989f61c5…c90bf` and `ea28c262…62335`; every BDDL file is checked against the SHA-256 the manifest records |
+| Interpreter and packages | the LIBERO-Pro environment of section 11: CPython 3.11.18, `robosuite==1.4.0`, `mujoco==3.2.3`, `bddl==1.0.1`, `numpy==1.24.4`, `torch==2.5.1+cpu` |
+
+Upstream's reference environment is CPython 3.8.10 with `numpy==1.22.4` and the same MuJoCo, robosuite and bddl.
+The Hugging Face evaluation bundle `zhouxueyang/LIBERO-Pro2.0-Eval` packages the older snapshot `4046dc47`
+(2026-10-23); the pinned commit carries upstream's later fixes to perturbation geometry and initial states, and
+every one of its BDDL files differs from the bundle's. Its runtime cases are numbered D01–D20 as in the paper.
+
+Licenses: `simulator-source/` keeps LIBERO's MIT license; the perturbation assets are Apache-2.0, MIT,
+LGPL-2.1 (YCB object models, with the YCB attribution terms) and CC BY 4.0 (RoboCasa fixtures), listed in
+`simulator-source/libero/libero/assets/perturbation_assets/THIRD_PARTY_NOTICES.md`. The upstream evaluation
+service (`libero_remote`) carries no license grant; the Kit neither redistributes nor imports it, and runs it
+only as the native reference below. The training dataset (CC BY-NC 4.0) is not used.
+
+### Scope
+
+The four suites are the four LIBERO suites. Each runs every case of its two held-out base tasks
+(`benchmark_split_v1.json` test: Spatial 0/8, Object 1/8, Goal 3/6, LIBERO-10 5/8) that upstream published:
+BASE, S01–S22 and D01–D20, except Spatial 0 and 8 S04, Goal 3 S05, and LIBERO-10 8 S04 and D06, which upstream
+filtered out as invalid. That is 84, 86, 85 and 84 instances, 339 in total. An instance is named
+`<base task id>-<case>`, for example `8-D03`, and `--tasks` selects instances by that name.
+
+Every instance runs 30 episodes from initial state 0, episode *i* with environment and perturbation seed
+142 + *i*: the schedule of upstream's documented held-out evaluation
+(`run_grouped_eval.py plan --split test --group all --seed 142 --num-seeds 30 --init-state-ids 0`), 10,170
+episodes in total. The step limit is the suite's LIBERO horizon (Spatial 220, Object 280, Goal 300, LIBERO-10
+520). `result.json` reports each instance and the `base`, `static` and `dynamic` groups; a group's rate pools its
+episodes, while the paper averages the rates of suite-perturbation entries (see the baseline below).
+
+### Episode
+
+Each episode builds a new `OffScreenRenderEnv` for the instance's BDDL file with the agent-view and wrist cameras
+at 256 × 256, then, as the upstream service's `environment/libero.py` does: seed, perturbation seed, reset, the
+base task's initial state 0, ten no-op settle steps that do not trigger a persistent D03 obstacle, perturbation
+seed again, the start of the perturbation rollout, and the controller mode the Policy negotiated
+(`libero.delta-eef-v1` relative or `libero.absolute-eef-v1` absolute OSC_POSE). The simulator applies every
+static perturbation at reset and every runtime perturbation during the episode: frame drops and freezes,
+latency spikes, action delays, dropped or repeated commands, stale action chunks, grasp failures, object drops,
+joint displacements and restated instructions. The worker reads the instruction
+after every step and sends the current one with the next observation.
+
+An episode ends when the environment reports done, the BDDL goal holds, or after the step limit, as in
+upstream's service (`libero_remote/environment/libero.py` lines 134–139) and runner
+(`libero_remote/runner/scheduled.py` line 122). As upstream, the action is cast to `float32` and must be
+finite and lie within the controller's bounds (relative: the action space; absolute: ±2 m, ±π rad;
+`environment/libero.py` lines 245–262): an action outside them is never clipped. Upstream's runner then
+abandons the episode, which the scheduler marks failed with no retry and leaves out of the success rate
+(`runner/agent.py` lines 194–197, `scheduler/store.py` lines 355–378, `benchmark.py` line 287). The Kit's
+worker stops with an error naming the action; the runtime retries the episode in a new Worker, and stops the
+run if it fails again, so a run never scores such an episode.
+
+`--trace` writes, per episode, a digest of both images, the proprioceptive state, the instruction and the
+action at every step to `trace/<record>.json`.
+
+### Correctness baseline
+
+Recorded on 2026-12-11 on one AutoDL RTX 4090 48 GB (driver 595.71.05, 20-core CPU quota) with the runtime built
+by this section's script from an empty directory, the
+[LeRobot X-VLA Policy](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/xvla/README.md#libero-pro20)
+(`lerobot/xvla-libero` at `12e8783`, LeRobot 0.6.1, absolute control), and the full scope: 339 instances × 30
+episodes = 10,170 episodes per side.
+
+The native reference is upstream's own evaluator at the same commit, on the same machine: its service in its
+reference environment (CPython 3.8.10, `deploy/customer-conda`), the held-out plan
+`run_grouped_eval.py submit --split test --group all --seed 142 --num-seeds 30 --init-state-ids 0
+--control-mode absolute` per suite, and `scripts/run_policy.py` with eight runners. Each runner loads the same
+checkpoint through upstream's reference `XVLAPolicyAdapter` (`libero_remote/runner/xvla.py`), wrapped by
+[`native_adapter.py`](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/examples/xvla/libero_pro_2/native_adapter.py)
+to seed the model with the episode seed (as upstream's adapter contract asks) and to log each step. The Kit ran
+at K=12/g=4 with `--trace`. Both sides cover every expected episode exactly once, with no failed or retried
+episode.
+
+| Suite | Episodes | Kit success | Native success | Paired outcomes that differ (Kit only / native only) | McNemar p |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `libero_spatial` | 2,520 | 1,673 (66.4%) | 1,666 (66.1%) | 69 (38 / 31) | 0.47 |
+| `libero_object` | 2,580 | 1,653 (64.1%) | 1,656 (64.2%) | 45 (21 / 24) | 0.77 |
+| `libero_goal` | 2,550 | 1,496 (58.7%) | 1,508 (59.1%) | 116 (52 / 64) | 0.31 |
+| `libero_10` | 2,520 | 1,588 (63.0%) | 1,580 (62.7%) | 92 (50 / 42) | 0.47 |
+| All | 10,170 | 6,410 (63.0%) | 6,410 (63.0%) | 322 (161 / 161) | 1.00 |
+
+In the paper's aggregation (the mean success rate of suite–perturbation entries, each the 60 episodes of one
+perturbation on a suite's two held-out tasks), as `compare_native.py` prints it:
+
+| Profile | Base | Cond. | Env. | Obs. | Exec. | Robot | Lang. | Avg. |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Static, Kit | 96.2 | 43.9 | 84.2 | 35.7 | 75.0 | 51.0 | 94.6 | 60.2 |
+| Static, native | 96.7 | 43.1 | 83.9 | 35.6 | 75.0 | 51.9 | 95.0 | 59.8 |
+| Runtime, Kit | 96.2 | 44.5 | 46.8 | 92.3 | 64.4 | 71.1 | 95.4 | 63.9 |
+| Runtime, native | 96.7 | 45.3 | 47.1 | 91.8 | 64.9 | 71.4 | 95.8 | 64.3 |
+
+The per-instance table, every paired episode and its first divergence are in `cmp-all/comparison.json` of the
+[raw records](https://github.com/suica/RoboScope-Kit/blob/5292ec6164c8e24cf7c8620d4e0f1e396edc7809/libero-pro-2-evidence.tar.gz?raw=true)
+(SHA-256 `35dab121c3dd27885f17345764b1c24f6eb170475d21e74e2f000139bd06c4be`), with the Kit's records and
+`result.json`, the native exports and runner logs, and the run scripts.
+
+What the step traces show:
+
+- The first observation is identical on both sides in 10,168 of 10,170 episodes (both camera images and the
+  proprioceptive state); the other two differ only in the rendered image, with the same state.
+- No episode is identical step for step. In 5,930 episodes the first action already differs, by at most
+  3.8 × 10⁻⁴ (median 1.8 × 10⁻⁵): X-VLA's GPU inference with `cudnn.benchmark` and TF32, which upstream's
+  adapter enables, is not bitwise reproducible across processes. In the other 4,240 the actions agree until the
+  state differs first, by at most 2.4 × 10⁻⁷ (median 3 × 10⁻⁹) within 58 steps, or the image first (40): the
+  Kit's simulator runs CPython 3.11 with NumPy 1.24, upstream's CPython 3.8 with NumPy 1.22.
+- Such differences grow over an episode, so some outcomes flip; the flips are symmetric overall and in every
+  suite.
+
+Repeatability, on `libero_spatial` (2,520 episodes), run twice on each side on the same machine:
+
+| Pair | Successes | Paired outcomes that differ (first / second) |
+| --- | --- | ---: |
+| Kit run 1 / Kit run 2 | 1,673 / 1,668 | 43 (24 / 19) |
+| Native run 1 / native run 2 | 1,666 / 1,673 | 41 (17 / 24) |
+| Kit / native, the four pairings | 1,668–1,673 / 1,666–1,673 | 69, 70, 80 and 83 |
+
+Rerunning either evaluator flips about 1.7% of the episodes; the Kit against the native evaluator flips 2.7–3.3%,
+in both directions alike. The extra flips are consistent with the simulator's floating-point differences
+between the two interpreter stacks adding to GPU nondeterminism; the success counts agree within each side's
+own rerun variation.
+
+### Performance
+
+| Suite | Kit evaluation (K=12/g=4) | Kit steps/s | Native, 8 runners |
+| --- | ---: | ---: | ---: |
+| `libero_spatial` | 1,668 s | 215 | 4,724 s |
+| `libero_object` | 1,935 s | 265 | 5,768 s |
+| `libero_goal` | 1,922 s | 275 | 6,468 s |
+| `libero_10` | 3,036 s | 306 | 8,970 s |
+
+The Policy loads in 59 s per suite; building the runtime from an empty directory took 18 minutes. Every episode
+builds its own environment (about 2 s), as an upstream session does. The native service needs
+`ulimit -n` above its default of 1,024: it leaks two file descriptors per session and refuses new sessions
+after about 500 episodes.
+
+### Limits
+
+- Only the held-out test split is a protocol. The training split's 1,349 instances are upstream's training
+  distribution; the paper reports none of them.
+- Outcomes are not bitwise reproducible, on either side (see above); compare runs by success rate, not
+  episode by episode.
+- An action outside the controller's bounds stops the run (see Episode); upstream instead records the episode
+  as failed and leaves it out of the success rate.
+- The paper's numbers come from an earlier upstream revision and an unpublished schedule. The X-VLA rows of
+  its Tables 1 and 2 (Base 95.0, static average 61.2, runtime average 66.0) are a reference, not an acceptance
+  target.
+
+## 13. Other benchmarks
 
 CALVIN, MetaWorld, and robomimic have their own protocol documents. RoboTwin, RoboCasa GR-1 Tabletop, CALVIN, MetaWorld,
 and robomimic use the

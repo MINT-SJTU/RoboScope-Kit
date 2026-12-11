@@ -220,6 +220,7 @@ BENCHMARK_MIRROR_CHANNELS: dict[BenchmarkName, tuple[str, ...]] = {
     BenchmarkName.LIBERO: ("pypi", "pytorch", "conda", "github"),
     BenchmarkName.LIBERO_PLUS: ("pypi", "pytorch", "conda", "github", "huggingface"),
     BenchmarkName.LIBERO_PRO: ("pypi", "pytorch", "conda", "github", "huggingface"),
+    BenchmarkName.LIBERO_PRO_2: ("pypi", "pytorch", "conda", "github"),
     BenchmarkName.MANISKILL: ("pypi", "python_standalone", "github"),
     BenchmarkName.METAWORLD: ("pypi", "python_standalone"),
     BenchmarkName.RLBENCH: ("pypi", "python_standalone", "conda", "github", "huggingface"),

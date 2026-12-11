@@ -92,7 +92,7 @@ def test_videos_are_refused_for_benchmarks_without_video_modes(benchmark):
     refusal = runtime_cli.check_request(_runtime_argv(benchmark, "--videos", "failures"))
     assert refusal == (
         f"--videos is not supported for {benchmark} yet; supported: "
-        "libero, libero_plus, libero_pro, robocasa, robocasa365, robotwin"
+        "libero, libero_plus, libero_pro, libero_pro_2, robocasa, robocasa365, robotwin"
     )
     # "none" asks for nothing, so every benchmark accepts it.
     assert "--videos" not in (runtime_cli.check_request(_runtime_argv(benchmark, "--videos", "none")) or "")

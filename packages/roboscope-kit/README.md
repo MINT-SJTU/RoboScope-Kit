@@ -504,6 +504,7 @@ dependencies of the PyPI package; the benchmark manifest points the runtime at t
 | LIBERO | SDK-native adapter and persistent LIBERO worker | Pinned LIBERO environment, simulator source, dataset, and initial states |
 | LIBERO-Plus | SDK-native adapter reusing the LIBERO worker | Pinned LIBERO-Plus environment, simulator source, dataset, and initial states |
 | LIBERO-Pro | SDK-native adapter reusing the LIBERO worker, with the perturbed BDDL instruction and the base suite's horizon | Pinned LIBERO-Pro environment (CPython 3.11), simulator source and assets, and the released perturbed BDDL and initial-state files |
+| LIBERO-Pro2.0 | SDK-native adapter and worker that run one upstream evaluation session per episode, with the simulator's static and runtime perturbations | Pinned LIBERO-Pro2.0 simulator, perturbation assets, task manifest and held-out split (CPython 3.11) |
 | RoboTwin | SDK-native adapter and worker calling the pinned RoboTwin launcher | RoboTwin environment and source, deploy policy, checkpoint assets, and validated seed cache |
 | RoboDojo | SDK-native adapter and worker calling the pinned RoboDojo simulator | Isaac Sim environment, RoboDojo source and evaluation assets |
 | RoboInF | SDK-native adapter and worker running the released RoboInF case loop, with live physics scoring and a Kit-managed GR00T example | Pinned SAPIEN environment with CuRobo, the RoboInF judge and bundled RoboTwin source, the separately licensed RoboTwin assets, and the released case tables |
