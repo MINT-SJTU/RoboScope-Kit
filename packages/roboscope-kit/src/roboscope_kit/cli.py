@@ -75,6 +75,7 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.LIBERO: 10,
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
+    BenchmarkName.LIBERO_PRO_2: 10,
     BenchmarkName.MANISKILL: 15,
     BenchmarkName.METAWORLD: 2,
     BenchmarkName.RLBENCH: 40,

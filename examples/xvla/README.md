@@ -122,3 +122,25 @@ calvin and libero_plus work the same way (libero_plus uses `checkpoints/libero`)
   and does not turn the suite into a small sample; for example, LIBERO+ still expands to 10030 variants.
 - Pass criteria: CLI exit code 0, `result.json` generated under `--output-dir`, and no terminal failure in `errors.jsonl`
 - Metrics are compared with the upstream paper/community X-VLA entries under the same protocol
+
+## LIBERO-Pro2.0
+
+[`xvla_lerobot_policy.py`](xvla_lerobot_policy.py) runs `lerobot/xvla-libero` with LeRobot's X-VLA, the model path
+of LIBERO-Pro2.0's reference xVLA runner, on `libero_pro_2` (absolute end-effector actions, 30-action chunks, noise
+seeded per episode). Its environment is Python 3.12 with `lerobot[xvla]==0.6.1` (the last release whose LIBERO
+processor takes the runner's `robot_state` input) and `roboscope-kit`:
+
+```bash
+hf download lerobot/xvla-libero --revision 12e8783e996944f5c97e490d37d4c145484ed70a --local-dir ckpt/xvla-libero
+hf download facebook/bart-large --revision cb48c1365bd826bd521f650dc2e0940aee54720c \
+    --include "*.json" "merges.txt" --local-dir ckpt/bart-large
+export XVLA_LEROBOT_MODEL=$PWD/ckpt/xvla-libero XVLA_LEROBOT_TOKENIZER=$PWD/ckpt/bart-large
+roboscope eval libero_pro_2 --checkpoint ckpt/xvla-libero --runtime <libero_pro_2 install> \
+    --policy "OMP_NUM_THREADS=2 python examples/xvla/xvla_lerobot_policy.py"
+```
+
+`model.safetensors` at that revision has SHA-256 `2a0e2944…49ab`. [`libero_pro_2/`](libero_pro_2) runs the same
+model through upstream's own evaluator (its service and `scripts/run_policy.py`, with
+[`native_adapter.py`](libero_pro_2/native_adapter.py)) and pairs the two runs episode by episode with
+[`compare_native.py`](libero_pro_2/compare_native.py); the results are in the
+[protocol](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#12-libero-pro20).
