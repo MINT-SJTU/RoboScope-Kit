@@ -739,7 +739,7 @@ class BenchmarkAutotuneController:
     ) -> None:
         candidate["elapsed_s"] = max(0.0, self.clock() - started_s)
         candidate["progress"] = {
-            "completed_episodes": int(progress["episodes"]),
+            "completed_episodes": int(progress["episodes"]) + int(progress.get("excluded_episodes", 0)),
             "expected_episodes": int(progress["total_episodes"]),
             "successes": int(progress["successes"]),
             "failures": int(progress["failures"]),
@@ -1062,7 +1062,8 @@ def _concurrency_health(k: int, output: dict[str, Any]) -> dict[str, Any]:
         ),
         "worker_failures": len(recovery["worker_failures"]),
         "oom_events": int(recovery["oom_events"]),
-        "completed_episodes": int(result["episodes"]),
+        # Episodes the benchmark's evaluator excluded complete the probe without a record.
+        "completed_episodes": int(result["episodes"]) + int(result.get("excluded_episodes", 0)),
         "expected_episodes": int(result["total_episodes"]),
         "successes": int(result["successes"]),
         "success_rate": float(result["success_rate"]) if result["success_rate"] is not None else None,

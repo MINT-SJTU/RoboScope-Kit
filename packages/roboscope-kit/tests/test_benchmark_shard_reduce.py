@@ -477,3 +477,47 @@ def test_shards_must_share_the_policy_execution_contract() -> None:
     del documents[2]["policy_io"]
     with pytest.raises(ValueError, match="different Policy execution contracts"):
         merge_shard_results(documents)
+
+
+def test_shards_with_excluded_episodes_merge_to_the_evaluated_rate() -> None:
+    from types import SimpleNamespace as Config
+
+    from roboscope_kit.runtime.benchmarks.robodojo.adapter import RoboDojoBenchmarkAdapter
+
+    adapter = RoboDojoBenchmarkAdapter.__new__(RoboDojoBenchmarkAdapter)
+    adapter.config = Config(tasks=("deposit_coin",))
+
+    def shard(index: int, layouts: list[int], excluded: list[int]) -> dict[str, Any]:
+        records = tuple(
+            EvaluationRecord(
+                f"deposit_coin-1-{layout:04d}", layout == 0, 5, 1.0, {"score": float(layout == 0)}
+            )
+            for layout in layouts
+        )
+        result = WorkResult(
+            f"item-{index}", f"item-{index}", 0, records, {"task": "deposit_coin"},
+            excluded=tuple(
+                {"record_id": f"deposit_coin-1-{layout:04d}", "task": "deposit_coin", "layout_id": layout,
+                 "reason": "not_evaluated_by_robodojo"}
+                for layout in excluded
+            ),
+        )
+        return {
+            "sdk_version": 1,
+            "shard": shard_info(index, 2, 6, 500, True, BUILD),
+            "benchmark": {"adapter": "RoboDojoBenchmarkAdapter", "benchmark": "robodojo", "suite": "arx_x5",
+                          "protocol": "robodojo-v1"},
+            "result": aggregate_standard_results([result], 3),
+            **({"excluded": list(result.excluded)} if result.excluded else {}),
+            "official_result": adapter.aggregate([result]),
+        }
+
+    documents = [shard(0, [0, 2], [1]), shard(1, [3, 4, 5], [])]
+    merged = merge_shard_results(documents)
+
+    assert (merged["result"]["episodes"], merged["result"]["excluded_episodes"]) == (5, 1)
+    assert merged["result"]["success_rate"] == 0.2
+    assert [episode["layout_id"] for episode in merged["excluded"]] == [1]
+    documents[0]["excluded"] = []
+    with pytest.raises(ValueError, match="excluded episode count"):
+        merge_shard_results(documents)

@@ -1,0 +1,433 @@
+# Copyright 2026 RoboScope Team
+# SPDX-License-Identifier: Apache-2.0
+
+"""RoboDojo: the episode loop, observation stride, layout retries/exclusions, start gate and headless experience."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from types import ModuleType
+
+import numpy as np
+import pytest
+
+from roboscope_kit import Observation
+
+REPO_ROOT = Path(__file__).parents[3]
+
+
+def _load(relative_path: str) -> ModuleType:
+    path = REPO_ROOT / relative_path
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _TaskEnv:
+    task_name = "align_blocks"
+    env_seeds = (0,)
+
+    def __init__(self, steps: int) -> None:
+        self.steps = steps
+        self.take_action_cnt = [0]
+        self.rendered = 0
+
+    def is_episode_end(self) -> bool:
+        return self.take_action_cnt[0] >= self.steps
+
+    def take_action(self, action: dict) -> None:
+        self.take_action_cnt[0] += 1
+
+    def get_obs(self) -> dict:
+        self.rendered += 1
+        image = np.zeros((2, 2, 3), dtype=np.uint8)
+        arm = {
+            f"{side}_{name}": np.zeros(size, dtype=np.float32)
+            for side in ("left", "right")
+            for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+        }
+        return {
+            "vision": {
+                name: {"color": image}
+                for name in ("cam_head", "cam_left_wrist", "cam_right_wrist")
+            },
+            "state": arm,
+            "instruction": "",
+        }
+
+
+class _ModelClient:
+    episode_id = ""
+
+    def __init__(self, chunk: int) -> None:
+        self.chunk = chunk
+        self.acted: list[int] = []
+        self.observed: list[int] = []
+
+    def begin_episode(self, task: str, layout_id: int) -> str:
+        self.episode_id = f"{task}-{layout_id}"
+        return self.episode_id
+
+    def end_episode(self) -> None:
+        self.episode_id = ""
+
+    def act(self, observation: Observation) -> np.ndarray:
+        self.acted.append(observation.step)
+        return np.zeros((self.chunk, 14), dtype=np.float32)
+
+    def observe(self, observation: Observation) -> None:
+        self.observed.append(observation.step)
+
+
+def _run_episode(
+    monkeypatch: pytest.MonkeyPatch, stride: str | None, chunk: int
+) -> tuple[_TaskEnv, _ModelClient]:
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "1")
+    if stride is None:
+        monkeypatch.delenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", raising=False)
+    else:
+        monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", stride)
+    env, client = _TaskEnv(steps=2 * chunk), _ModelClient(chunk)
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode(env, client)
+    return env, client
+
+
+def test_default_stride_delivers_every_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    env, client = _run_episode(monkeypatch, None, chunk=4)
+
+    assert client.acted == [0, 4]
+    assert client.observed == [1, 2, 3, 5, 6, 7]
+    assert env.rendered == 8
+
+
+def test_stride_skips_delivery_but_renders_every_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    env, client = _run_episode(monkeypatch, "2", chunk=4)
+
+    assert client.acted == [0, 4]
+    assert client.observed == [2, 6]
+    assert env.rendered == 8
+
+
+def test_chunk_sized_stride_leaves_only_act_observations(monkeypatch: pytest.MonkeyPatch) -> None:
+    env, client = _run_episode(monkeypatch, "4", chunk=4)
+
+    assert client.acted == [0, 4]
+    assert client.observed == []
+    assert env.rendered == 8
+
+
+def test_stride_renders_via_obs_manager_without_readback_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ObsManager:
+        def __init__(self) -> None:
+            self.renders = 0
+
+        def render_for_capture(self) -> None:
+            self.renders += 1
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", "4")
+    env, client = _TaskEnv(steps=8), _ModelClient(chunk=4)
+    env.obs_manager = _ObsManager()
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode(env, client)
+
+    assert client.acted == [0, 4]
+    assert client.observed == []
+    assert env.rendered == 2
+    assert env.obs_manager.renders == 6
+
+
+def test_xpolicylab_stride_rescales_history_interval() -> None:
+    interval = _load("examples/xpolicylab/xpolicylab_policy.py")._strided_history_interval
+
+    assert interval({"exec_chunk_size": 10, "history_interval": 20}, 10) == 2
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"exec_chunk_size": 10, "history_interval": 25},
+        {"exec_chunk_size": 12, "history_interval": 20},
+        {"history_interval": 20},
+    ],
+)
+def test_xpolicylab_stride_refuses_a_model_that_reads_skipped_observations(config: dict) -> None:
+    interval = _load("examples/xpolicylab/xpolicylab_policy.py")._strided_history_interval
+
+    with pytest.raises(ValueError, match="observation-stride 10"):
+        interval(config, 10)
+
+
+_FAKE_EVALUATOR = '''
+import json, os, sys
+from pathlib import Path
+
+calls = Path(os.environ["FAKE_CALLS"])
+calls.write_text(calls.read_text() + os.environ["ROBODOJO_LAYOUT_IDS"] + "\\n")
+drops = json.loads(os.environ["FAKE_DROPS"])
+call = len(calls.read_text().splitlines()) - 1
+dropped = drops[call] if call < len(drops) else []
+dropped = dropped if isinstance(dropped, list) else [dropped]
+layouts = [x for x in json.loads(os.environ["ROBODOJO_LAYOUT_IDS"]) if x not in dropped]
+if not layouts:
+    sys.exit(0)  # Like RoboDojo, exit 0 without a result file when no layout was evaluated.
+task = sys.argv[sys.argv.index("--task_name") + 1]
+out = Path("eval_result/RoboDojo", task, "RoboScopeKit/arx_x5/1_roboscope", os.environ["ROBODOJO_RUN_ID"])
+out.mkdir(parents=True)
+details = {
+    str(i): {"layout_id": x, "success": False, "score": 0.0, "roboscope_steps": 5, "roboscope_elapsed_s": 1.0}
+    for i, x in enumerate(layouts)
+}
+(out / "_result.json").write_text(json.dumps({"eval_time": len(details), "details": details}))
+'''
+
+
+def _run_shard(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    drops: list,
+    *,
+    headless_experience: bool = False,
+):
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    root = tmp_path / "RoboDojo"
+    (root / "src/eval_client").mkdir(parents=True)
+    (root / "src/eval_client/main.py").write_text(_FAKE_EVALUATOR)
+    calls = tmp_path / "calls"
+    calls.write_text("")
+    monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", "YES")
+    monkeypatch.setenv("FAKE_CALLS", str(calls))
+    monkeypatch.setenv("FAKE_DROPS", json.dumps(drops))
+    args = argparse.Namespace(
+        worker_id=0, gpu_id="0", policy_socket=tmp_path / "policy.sock",
+        action_representation="robodojo.x5-joint-v1", benchmark_python=Path(sys.executable),
+        benchmark_root=root, output_dir=tmp_path / "out", unpaced_render=False,
+        control_state_reuse=False, physics_threads=None, step_observation_updates=True,
+        observation_stride=1, observation_queue_size=0, camera_size=[],
+        headless_experience=headless_experience,
+    )
+    item = WorkItem(
+        ordinal=0, item_id="arx_x5-align_blocks-layouts-0000-0003", group_id="g",
+        payload={"task": "align_blocks", "seed": 1, "start": 0, "count": 3}, expected_results=3,
+    )
+    return lambda: worker.run_item(args, item), calls
+
+
+def test_shard_evaluates_abandoned_layouts_again(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    run, calls = _run_shard(monkeypatch, tmp_path, drops=[1])
+
+    result = run()
+
+    assert [record.metadata["layout_id"] for record in result.records] == [0, 1, 2]
+    assert calls.read_text().splitlines() == ["[0, 1, 2]", "[1]"]
+    assert len(result.metadata["result_paths"]) == 2
+
+
+def test_simulator_inherits_the_cuda_mps_client_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    run, _ = _run_shard(monkeypatch, tmp_path, drops=[])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    monkeypatch.setenv("CUDA_MPS_PIPE_DIRECTORY", str(tmp_path / "mps"))
+    seen, evaluate = [], worker._run_evaluator
+
+    def record(command, root, env, *rest):
+        seen.append((env["CUDA_VISIBLE_DEVICES"], env["CUDA_MPS_PIPE_DIRECTORY"]))
+        return evaluate(command, root, env, *rest)
+
+    monkeypatch.setattr(worker, "_run_evaluator", record)
+    run()
+    assert seen == [("1", str(tmp_path / "mps"))]
+
+
+def test_shard_excludes_a_layout_robodojo_never_evaluates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmark.queue import WorkQueue
+
+    run, calls = _run_shard(monkeypatch, tmp_path, drops=[2, 2, 2])
+
+    result = run()
+
+    assert calls.read_text().splitlines() == ["[0, 1, 2]", "[2]", "[2]"]
+    assert [record.metadata["layout_id"] for record in result.records] == [0, 1]
+    assert len(result.metadata["result_paths"]) == 1
+    assert result.metadata["excluded_layouts"] == [2]
+    assert result.excluded == ({
+        "record_id": "align_blocks-1-0002", "task": "align_blocks", "layout_id": 2,
+        "reason": "not_evaluated_by_robodojo",
+    },)
+    queue = WorkQueue(tmp_path / "queue")
+    item = WorkItem(
+        ordinal=0, item_id=result.item_id, group_id="g",
+        payload={"task": "align_blocks", "seed": 1, "start": 0, "count": 3}, expected_results=3,
+    )
+    queue.initialize([item])
+    claimed = queue.claim(0)
+    assert claimed is not None
+    queue.complete(claimed, result)
+    assert queue.completed_results() == [result]
+
+
+def test_shard_completes_when_every_layout_is_excluded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run, calls = _run_shard(monkeypatch, tmp_path, drops=[[0, 1, 2]] * 3)
+
+    result = run()
+
+    assert calls.read_text().splitlines() == ["[0, 1, 2]"] * 3
+    assert result.records == ()
+    assert result.metadata["result_paths"] == []
+    assert [episode["layout_id"] for episode in result.excluded] == [0, 1, 2]
+
+
+def test_shard_stops_a_simulator_that_reports_a_vulkan_oom(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmark.processes import OOM_PATTERNS
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    run, _calls = _run_shard(monkeypatch, tmp_path, drops=[])
+    child = tmp_path / "child.pid"
+    (tmp_path / "RoboDojo/src/eval_client/main.py").write_text(
+        "import subprocess, sys, time\n"
+        "print('[Error] [gpu.foundation] VkResult: ERROR_OUT_OF_DEVICE_MEMORY', flush=True)\n"
+        f"open({str(child)!r}, 'w').write(str(subprocess.Popen(['sleep', '60']).pid))\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(worker, "OOM_POLL_S", 0.1)
+
+    with pytest.raises(RuntimeError, match="ran out of GPU memory") as raised:
+        run()
+
+    assert any(pattern.search(str(raised.value).lower()) for pattern in OOM_PATTERNS)
+    pid = int(child.read_text())
+    with pytest.raises(ProcessLookupError):
+        for _ in range(50):
+            os.kill(pid, 0)
+            time.sleep(0.05)
+
+
+def test_start_gate_holds_a_simulator_until_a_slot_and_gpu_memory_are_free(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    monkeypatch.setattr(worker, "START_POLL_S", 0.02)
+    monkeypatch.setattr(worker, "START_MEMORY_POLL_S", 0.02)
+    free = [100]
+    monkeypatch.setattr(worker, "gpu_free_mib", lambda _gpu_id: free[0])
+
+    first = worker.StartGate(tmp_path / "one", 1)
+    second = worker.StartGate(tmp_path / "one", 1, free_gpu_mib=500)
+    first.acquire()
+    waiting = threading.Thread(target=second.acquire)
+    waiting.start()
+    waiting.join(timeout=0.3)
+    assert waiting.is_alive() and not second.held
+    first.release()
+    waiting.join(timeout=0.3)
+    assert waiting.is_alive() and second.held
+    free[0] = 500
+    waiting.join(timeout=5)
+    assert not waiting.is_alive()
+    second.release()
+
+    gates = [worker.StartGate(tmp_path / "two", 2, free_gpu_mib=500) for _ in range(2)]
+    threads = [threading.Thread(target=gate.acquire) for gate in gates]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=0.3)
+    assert sorted(thread.is_alive() for thread in threads) == [False, True]
+    free[0] = 1000
+    for thread in threads:
+        thread.join(timeout=5)
+    assert not any(thread.is_alive() for thread in threads)
+    for gate in gates:
+        gate.release()
+
+
+def test_start_gate_scopes_directories_per_gpu(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    gpu0 = worker._gpu_slot_dir(tmp_path, "0")
+    gpu1 = worker._gpu_slot_dir(tmp_path, "1")
+    assert gpu0 != gpu1
+    first = worker.StartGate(gpu0, 1, gpu_id="0")
+    second = worker.StartGate(gpu1, 1, gpu_id="1")
+    first.acquire()
+    try:
+        second.acquire()
+        assert second.held
+    finally:
+        second.release()
+        first.release()
+
+
+def test_work_items_order_longer_horizon_tasks_first() -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo.adapter import (
+        RoboDojoBenchmarkAdapter,
+        RoboDojoRuntimeConfig,
+    )
+    from roboscope_kit.runtime.benchmarks.robodojo.tasks import TASK_EPISODES, TASK_STEP_LIMITS
+
+    assert set(TASK_STEP_LIMITS) == set(TASK_EPISODES)
+    adapter = RoboDojoBenchmarkAdapter(RoboDojoRuntimeConfig(
+        python=Path("/py"),
+        benchmark_root=Path("/rd"),
+        suite="arx_x5",
+        tasks=("align_blocks", "fasten_screws", "cover_blocks"),
+        episodes={"align_blocks": 5, "fasten_screws": 5, "cover_blocks": 5},
+        episode_shard_size=5,
+        seed=1,
+        cpu_threads=2,
+    ))
+    assert [item.payload["task"] for item in adapter.work_items()] == [
+        "fasten_screws",
+        "cover_blocks",
+        "align_blocks",
+    ]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_worker_honors_headless_experience_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, enabled: bool
+) -> None:
+    run, _calls = _run_shard(monkeypatch, tmp_path, drops=[], headless_experience=enabled)
+    experience = tmp_path / "RoboDojo/third_party/IsaacLab/apps/roboscope.headless.exact.kit"
+    experience.parent.mkdir(parents=True, exist_ok=True)
+    experience.write_text("", encoding="utf-8")
+    argv_log = tmp_path / "argv.json"
+    main_py = tmp_path / "RoboDojo/src/eval_client/main.py"
+    main_py.write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        f"Path({str(argv_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        + _FAKE_EVALUATOR,
+        encoding="utf-8",
+    )
+
+    run()
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    if enabled:
+        assert "--experience" in argv
+        assert argv[argv.index("--experience") + 1] == str(experience)
+    else:
+        assert "--experience" not in argv

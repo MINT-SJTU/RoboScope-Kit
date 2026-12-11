@@ -41,7 +41,7 @@ from .orchestrator import aggregate_standard_results
 from .output import reserve_output_directory
 from .queue import WorkQueue, atomic_json
 from .registry import benchmark_factory
-from .schema import WorkItem, WorkResult, validate_terminal_accounting
+from .schema import WorkItem, WorkResult, excluded_episodes, validate_terminal_accounting
 from .selection import parse_tasks
 from .shard_validation import validate_shard_accounting, validate_shard_identity, validate_shard_set
 from .sharding import plan_shard, shard_build
@@ -187,6 +187,7 @@ def merge_shards(
     )
     official = adapter.aggregate(ordered)
     standard = aggregate_standard_results(ordered, total_records)
+    excluded = excluded_episodes(ordered)
     shard_summaries = [
         _shard_summary(shard_dir, shard_manifest, shard_result, shard_results)
         for (shard_dir, shard_manifest, shard_result), shard_results in zip(
@@ -212,11 +213,12 @@ def merge_shards(
             else {}
         ),
         "result": standard,
+        **({"excluded": excluded} if excluded else {}),
         "official_result": official,
         "shards": shard_summaries,
         "validation": {
             "total_records": total_records,
-            "unique_record_ids": len({r.record_id for item in ordered for r in item.records})
+            "unique_record_ids": len({r.record_id for item in ordered for r in item.records}) + len(excluded)
             == total_records,
             "coverage": "complete",
         },
@@ -340,7 +342,8 @@ def _validate_item_results(
         raise ValueError(f"{shard_dir}: completed items do not match this shard's items exactly once")
     for result in results:
         item = by_id[result.item_id]
-        if result.group_id != item.group_id or len(result.records) != item.expected_results:
+        if (result.group_id != item.group_id
+                or len(result.records) + len(result.excluded) != item.expected_results):
             raise ValueError(f"{shard_dir}: item {item.item_id} has incorrect group or record count")
 
 
