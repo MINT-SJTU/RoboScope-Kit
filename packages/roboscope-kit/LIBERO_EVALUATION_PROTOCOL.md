@@ -196,7 +196,8 @@ task `0`, or the first of `--tasks`, only. For every selected task, episodes use
 
 The environment seed is the manifest's `seed`, `7`. It is applied once when a worker creates a task
 environment; a worker reuses that environment for consecutive episodes of the same task. User Policy code
-does not select the benchmark seed.
+does not select the benchmark seed. The manifest's `render_backend` (`egl` or `osmesa`) selects MuJoCo
+rendering; with `egl`, each worker renders on its assigned GPU.
 
 Episode `e` of a task starts from the same scene as in native serial evaluation, which seeds one new
 environment per task and runs episodes `0..N-1` in order, whichever Worker runs it and for every `K`,
@@ -208,20 +209,18 @@ its lifetime (`bddl_base_domain.py`; LIBERO-Plus and LIBERO-Pro share it). So ep
 state of a seeded environment that has done exactly `e` resets: the global RNG state and that list's
 length. Policy steps draw nothing from the global RNG.
 
-The Workers of a run record the RNG state before every reset of every task in the run's
-`worker-state/libero-reset-history/`, and a Worker that reaches a recorded state checks that it is
-identical. Before episode `e` a Worker restores the recorded state closest to `e`, sets the sampler list
-to the length `e` resets give, and replays the resets still missing, recording each state it reaches.
-Each reset of the native order is therefore computed about once per run. When the state a Worker needs
-is the one another Worker is resetting for right now, it waits up to 10 seconds for it; it replays only
-when no Worker has reached the state, for example in the first item of a resumed or sharded run. The first
-time a Worker restores a state, and the first time for every task with open/close or on/off samplers, it
-checks on that task's environment that restoring reproduces a reset exactly (one extra reset), and stops
-with an error otherwise. An
-episode whose start needed this records `replayed_resets`, `reset_replay_s` and `reset_history_restored`
-in its `metadata`; `official_result.runtime_metrics` in `result.json` totals `replayed_resets`,
-`reset_replay_s` and `restored_reset_histories` for the run. The manifest's `render_backend` (`egl` or `osmesa`) selects MuJoCo
-rendering; with `egl`, each worker renders on its assigned GPU.
+The Workers of a run record the RNG state that every reset of every task leaves, which is the state the next
+reset starts from, in the run's `worker-state/libero-reset-history/`, and a Worker that reaches a recorded
+state checks that it is identical. Before episode `e` a Worker restores the recorded state closest to `e`,
+sets the sampler list to the length `e` resets give, and replays the resets still missing, recording each
+state it reaches. Each reset of the native order is therefore computed about once per run. When the state a
+Worker needs is the one another Worker is resetting for right now, it waits up to 10 seconds for it; it
+replays only when no Worker has reached the state, for example in the first item of a resumed or sharded
+run. The first time a Worker restores a state, and the first time for every task with open/close or on/off
+samplers, it checks on that task's environment that restoring reproduces a reset exactly (one extra reset),
+and stops with an error otherwise. An episode whose start needed this records `replayed_resets`,
+`reset_replay_s` and `reset_history_restored` in its `metadata`; `official_result.runtime_metrics` in
+`result.json` totals `replayed_resets`, `reset_replay_s` and `restored_reset_histories` for the run.
 
 For task `t` and episode index `e`:
 

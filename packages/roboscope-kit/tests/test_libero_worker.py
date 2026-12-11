@@ -387,6 +387,19 @@ def test_a_worker_waits_for_the_reset_another_worker_is_making(
     assert tuple(second.runtime.env.sim.model.body_pos) == _native_scenes(4)[3]
 
 
+def test_recording_a_different_rng_state_for_a_recorded_reset_count_fails(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmarks.libero.reset_history import ResetHistory
+
+    history = ResetHistory(tmp_path)
+    first = np.random.RandomState(7).get_state()
+    second = np.random.RandomState(8).get_state()
+    history.record(3, first)
+    history.record(3, first)  # The same state again is fine.
+    with pytest.raises(RuntimeError, match="differs between Workers after 3 resets"):
+        history.record(3, second)
+    assert history.latest(5)[0] == 3
+
+
 def test_restoring_refuses_a_reset_that_depends_on_unrecorded_state(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:

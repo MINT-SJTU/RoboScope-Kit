@@ -12,7 +12,8 @@ starts with reset ``e + 1`` of a seeded environment that has done ``e`` resets.
 
 Before reset ``k + 1`` that history is fully described by the global RNG state and the length of the
 sampler list, which is ``m * (k + 1)`` for a task whose BDDL file declares ``m`` such samplers. Workers of
-one run share the RNG state before every reset of every task in the run's state directory, so each reset
+one run record the RNG state every reset of every task leaves, which is the state the next reset starts
+from, in the run's state directory, so each reset
 of the native order is computed once per run: a Worker restores the state it needs, and replays resets
 only for states no Worker has reached yet.
 """
@@ -66,7 +67,7 @@ def rng_bytes(state: RngState) -> bytes:
 
 
 class ResetHistory:
-    """Global RNG states before each reset of one task, shared by the Workers of a run.
+    """The global RNG state after each reset count of one task, shared by the Workers of a run.
 
     ``directory`` holds one file per reset count ``k``: the RNG state a seeded environment has after
     ``k`` resets. Files are written atomically and never change; a Worker that reaches a state another

@@ -49,7 +49,7 @@ class TaskRuntime:
     # The reset count of a seeded environment the next reset continues; native order runs episode e
     # after e resets.
     resets: int = 0
-    # RNG states before each reset of this task, shared by the run's Workers (None: replay only).
+    # RNG states after each reset count of this task, shared by the run's Workers (None: replay only).
     history: ResetHistory | None = None
     # Open/close and on/off samplers the task appends to its environment on every model load.
     samplers_per_load: int = 0
