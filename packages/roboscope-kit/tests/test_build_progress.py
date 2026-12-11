@@ -427,6 +427,7 @@ echo "Finished fake build"
                     concurrency_summary="8 streams",
                     stream=pty_stream,
                 )
+            reader_thread.join(timeout=2.0)
         finally:
             os.close(master_fd)
             reader_thread.join(timeout=2.0)

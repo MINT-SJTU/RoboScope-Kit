@@ -181,6 +181,7 @@ def test_eval_toy_in_real_pty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
                 "--replicas", "1",
                 "--episodes", "2",
             ])
+        reader_thread.join(timeout=2.0)
     finally:
         os.close(master_fd)
         reader_thread.join(timeout=2.0)
