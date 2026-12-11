@@ -8,20 +8,28 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from contextlib import suppress
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence  # noqa: UP035 - this alias is evaluated by Python 3.8
 
 from .adapters import BenchmarkAdapter, InferenceAdapter, WorkerContext
 from .autotune import ProbeCapacityReached, ProbeLimits, ProbeTimedOut
-from .cuda_mps import CudaMpsSession
+from .cuda_mps import CudaMpsError, CudaMpsSession
 from .nsys import profiled_process
 from .processes import InferencePool, ManagedProcess, ProcessFailureKind, start_process
 from .queue import WorkQueue, atomic_json
 from .resources import GpuSampler, cpu_quota, cpu_window, gpu_window, host_memory_limit, read_cpu_stat
 from .resume import ResumeRefused, read_json, resumed_items, utc_now
 from .run_cache import longest_first
-from .schema import EvaluationRecord, WorkItem, WorkResult, validate_terminal_accounting
+from .schema import (
+    EvaluationRecord,
+    WorkItem,
+    WorkResult,
+    accounted_episodes,
+    excluded_episodes,
+    validate_terminal_accounting,
+)
 from .sharding import (
     DEFAULT_EPISODES_PER_SHARD,
     plan_shard,
@@ -94,8 +102,10 @@ def aggregate_standard_results(results: Sequence[WorkResult], total_records: int
     successes = sum(record.success for record in scored)
     return_count = len(records) - len(scored)
     total_steps = sum(record.steps for record in records)
+    # Episodes the benchmark's evaluator excluded count toward completion, not toward the rate.
+    excluded = accounted_episodes(results) - len(records)
     return {
-        "state": "complete" if len(records) == total_records else "running",
+        "state": "complete" if len(records) + excluded == total_records else "running",
         "episodes": len(records),
         "successes": successes,
         "failures": len(scored) - successes,
@@ -103,6 +113,7 @@ def aggregate_standard_results(results: Sequence[WorkResult], total_records: int
         "total_episodes": total_records,
         "success_rate": successes / len(scored) if scored else None if return_count else 0.0,
         "completed_items": len(results),
+        **({"excluded_episodes": excluded} if excluded else {}),
         **({"success_evaluated_episodes": len(scored), "return_evaluated_episodes": return_count}
            if return_count else {}),
     }
@@ -372,6 +383,7 @@ class ParallelBenchmarkRuntime:
         if steady is not None:
             standard["steady_steps_per_s"] = steady["steps_per_s"]
             standard["steady_window"] = steady
+        excluded = excluded_episodes(results)
         output = {
             "sdk_version": 1,
             "runtime": asdict(self.config),
@@ -394,6 +406,8 @@ class ParallelBenchmarkRuntime:
             "policy_io": policy_io,
             "benchmark": benchmark_metadata,
             "result": standard,
+            # The episodes the benchmark's evaluator did not count, each with its reason.
+            **({"excluded": excluded} if excluded else {}),
             "official_result": aggregate,
             "resources": {
                 "elapsed_s": elapsed_s,
@@ -488,6 +502,11 @@ class ParallelBenchmarkRuntime:
         state_path.unlink(missing_ok=True)
         attempt = self.worker_attempts[worker_id]
         spec = self.benchmark.worker_process(context)
+        cuda_mps = self._worker_cuda_mps()
+        if cuda_mps is not None:
+            # The Worker's simulators inherit this environment and become clients of the run's session.
+            spec = replace(spec, env={**spec.env, **cuda_mps.client_env(context.gpu_slot)})
+            cuda_mps.simulator_workers = True
         if self.config.profile:
             report = self.config.output_dir / "profile" / f"worker-{worker_id:03d}-attempt-{attempt:03d}"
             spec = profiled_process(spec, report)
@@ -526,7 +545,7 @@ class ParallelBenchmarkRuntime:
             self._check_processes(events_path, total_records)
             observable_results, completed_ids = self.queue.observe()
             self._record_completions(completed_ids)
-            record_count = sum(len(result.records) for result in observable_results)
+            record_count = accounted_episodes(observable_results)
             if record_count != reported:
                 progress = aggregate_standard_results(observable_results, total_records)
                 atomic_json(self.config.output_dir / "progress.json", progress)
@@ -716,7 +735,7 @@ class ParallelBenchmarkRuntime:
 
     def _probe_health(self, total_records: int) -> dict[str, int]:
         observable_results = self.queue.observable_results()
-        completed_records = sum(len(result.records) for result in observable_results)
+        completed_records = accounted_episodes(observable_results)
         return {
             "requested_workers": self.config.concurrency,
             "initial_workers": sum(self.initial_workers_per_gpu.values()),
@@ -851,8 +870,24 @@ class ParallelBenchmarkRuntime:
             payload["detail"] = detail
         return payload
 
-    def _remove_worker(self, worker_id: int, managed: ManagedProcess) -> int:
+    def _worker_cuda_mps(self) -> CudaMpsSession | None:
+        """The run's CUDA MPS session when this benchmark runs its simulators under it."""
+        if not getattr(self.benchmark, "simulator_cuda_mps", False):
+            return None
+        # Autotune probes share the pool, and with it the session, without passing the session itself.
+        return getattr(self.server_pool, "cuda_mps", None)
+
+    def _stop_worker(self, managed: ManagedProcess) -> None:
+        cuda_mps = self._worker_cuda_mps()
+        if cuda_mps is not None:
+            # The simulator may still have GPU work; remove it through the daemon before it is signalled.
+            # The group is killed either way, and CudaMpsSession.stop() handles a daemon that fails here.
+            with suppress(CudaMpsError):
+                cuda_mps.terminate_clients(managed.process.pid)
         managed.stop()
+
+    def _remove_worker(self, worker_id: int, managed: ManagedProcess) -> int:
+        self._stop_worker(managed)
         requeued = self.queue.requeue_worker(worker_id)
         self.workers.pop(worker_id)
         return requeued
@@ -957,7 +992,7 @@ class ParallelBenchmarkRuntime:
 
     def _stop_workers(self) -> None:
         for worker_id in sorted(self.workers, reverse=True):
-            self.workers[worker_id].stop()
+            self._stop_worker(self.workers[worker_id])
         self.workers.clear()
 
     def _clear_worker_state(self) -> None:
