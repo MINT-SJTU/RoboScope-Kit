@@ -231,11 +231,13 @@ apply_once() {
 }
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/layout-shards.patch"
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/policy-bridge.patch"
-for name in unpaced-render physics-threads control-state camera-sizes deferred-batch-planner \
+for name in unpaced-render physics-threads control-state bbox-cache camera-sizes deferred-batch-planner \
     compact-physx-buffers; do
   apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/${name}.patch"
 done
 apply_once "${SOURCE_ROOT}/third_party/IsaacLab" "${BUILDER_DIR}/patches/isaaclab-deps.patch" 3
+install -m 0644 "${BUILDER_DIR}/roboscope.headless.exact.kit" \
+  "${SOURCE_ROOT}/third_party/IsaacLab/apps/roboscope.headless.exact.kit"
 install -d "${SOURCE_ROOT}/XPolicyLab/policy/RoboScopeKit"
 for file in __init__.py client.py deploy.py deploy.yml; do
   install -m 0644 "${BUILDER_DIR}/roboscope_policy/${file}" "${SOURCE_ROOT}/XPolicyLab/policy/RoboScopeKit/${file}"

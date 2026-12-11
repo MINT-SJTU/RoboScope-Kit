@@ -392,3 +392,73 @@ def test_start_gate_holds_a_simulator_until_a_slot_and_gpu_memory_are_free(
     assert not any(thread.is_alive() for thread in threads)
     for gate in gates:
         gate.release()
+
+
+def test_stride_renders_via_obs_manager_without_readback_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ObsManager:
+        def __init__(self) -> None:
+            self.renders = 0
+
+        def render_for_capture(self) -> None:
+            self.renders += 1
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", "4")
+    env, client = _TaskEnv(steps=8), _ModelClient(chunk=4)
+    env.obs_manager = _ObsManager()
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode(env, client)
+
+    assert client.acted == [0, 4]
+    assert client.observed == []
+    assert env.rendered == 2
+    assert env.obs_manager.renders == 6
+
+
+def test_work_items_order_longer_horizon_tasks_first() -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo.adapter import (
+        RoboDojoBenchmarkAdapter,
+        RoboDojoRuntimeConfig,
+    )
+    from roboscope_kit.runtime.benchmarks.robodojo.tasks import TASK_EPISODES, TASK_STEP_LIMITS
+
+    assert set(TASK_STEP_LIMITS) == set(TASK_EPISODES)
+    adapter = RoboDojoBenchmarkAdapter(RoboDojoRuntimeConfig(
+        python=Path("/py"),
+        benchmark_root=Path("/rd"),
+        suite="arx_x5",
+        tasks=("align_blocks", "fasten_screws", "cover_blocks"),
+        episodes={"align_blocks": 5, "fasten_screws": 5, "cover_blocks": 5},
+        episode_shard_size=5,
+        seed=1,
+        cpu_threads=2,
+    ))
+    assert [item.payload["task"] for item in adapter.work_items()] == [
+        "fasten_screws",
+        "cover_blocks",
+        "align_blocks",
+    ]
+
+
+def test_worker_uses_headless_experience_file_when_present(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    run, _calls = _run_shard(monkeypatch, tmp_path, drops=[])
+    experience = tmp_path / "RoboDojo/third_party/IsaacLab/apps/roboscope.headless.exact.kit"
+    experience.parent.mkdir(parents=True, exist_ok=True)
+    experience.write_text("", encoding="utf-8")
+    argv_log = tmp_path / "argv.json"
+    main_py = tmp_path / "RoboDojo/src/eval_client/main.py"
+    main_py.write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        f"Path({str(argv_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        + _FAKE_EVALUATOR,
+        encoding="utf-8",
+    )
+
+    run()
+    argv = json.loads(argv_log.read_text(encoding="utf-8"))
+    assert "--experience" in argv
+    assert argv[argv.index("--experience") + 1] == str(experience)

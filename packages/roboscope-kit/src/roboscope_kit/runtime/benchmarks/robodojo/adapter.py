@@ -13,7 +13,7 @@ from typing import Any
 
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
 
-from .tasks import SUITES, TASK_EPISODES
+from .tasks import SUITES, TASK_EPISODES, TASK_STEP_LIMITS
 
 
 @dataclass(frozen=True)
@@ -82,21 +82,25 @@ class RoboDojoBenchmarkAdapter:
         return self.config.simulator_cuda_mps
 
     def work_items(self) -> Sequence[WorkItem]:
-        items: list[WorkItem] = []
+        shards: list[tuple[int, int, str, int, int]] = []
         shard_size = self.config.episode_shard_size
         for start in range(0, max(self.config.episodes.values()), shard_size):
             for task in self.config.tasks:
                 count = min(shard_size, self.config.episodes[task] - start)
                 if count <= 0:
                     continue
-                item_id = f"{self.config.suite}-{task}-layouts-{start:04d}-{start + count:04d}"
-                items.append(WorkItem(
-                    ordinal=len(items),
-                    item_id=item_id,
-                    group_id=item_id,
-                    payload={"task": task, "seed": self.config.seed, "start": start, "count": count},
-                    expected_results=count,
-                ))
+                shards.append((-TASK_STEP_LIMITS.get(task, 0) * count, start, task, count, start))
+        shards.sort()
+        items: list[WorkItem] = []
+        for _, _, task, count, start in shards:
+            item_id = f"{self.config.suite}-{task}-layouts-{start:04d}-{start + count:04d}"
+            items.append(WorkItem(
+                ordinal=len(items),
+                item_id=item_id,
+                group_id=item_id,
+                payload={"task": task, "seed": self.config.seed, "start": start, "count": count},
+                expected_results=count,
+            ))
         return tuple(items)
 
     def worker_process(self, context: WorkerContext) -> ProcessSpec:

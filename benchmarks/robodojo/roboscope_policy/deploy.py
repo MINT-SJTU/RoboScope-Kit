@@ -198,12 +198,18 @@ def eval_one_episode(TASK_ENV, model_client):
                 if TASK_ENV.is_episode_end():
                     break
                 if step_updates and index + 1 < len(actions):
-                    # get_obs() also renders and writes the video frame, so it runs on every
-                    # step; the stride only skips delivering the observation to the Policy.
-                    raw = TASK_ENV.get_obs()
                     step = int(TASK_ENV.take_action_cnt[0])
                     if step % stride == 0:
+                        raw = TASK_ENV.get_obs()
                         model_client.observe(_observation(episode_id, step, raw))
+                    else:
+                        # Keep every-step RTX rendering so temporal state matches upstream,
+                        # without reading back unused images, deep-copying or encoding video.
+                        obs_manager = getattr(TASK_ENV, "obs_manager", None)
+                        if obs_manager is not None and hasattr(obs_manager, "render_for_capture"):
+                            obs_manager.render_for_capture()
+                        else:
+                            TASK_ENV.get_obs()
     except BaseException as primary:
         try:
             _close_episode(TASK_ENV, model_client, episode_id, interactive)

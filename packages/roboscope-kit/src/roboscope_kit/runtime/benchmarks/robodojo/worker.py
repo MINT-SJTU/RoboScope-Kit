@@ -473,6 +473,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     )
     env = _omniverse_proxy_env(env)
     _note_first_ov_launch()
+    headless_experience = root / "third_party/IsaacLab/apps/roboscope.headless.exact.kit"
     command = [
         str(args.benchmark_python), "-u", str(root / "src/eval_client/main.py"),
         "--task_name", task, "--env_cfg_type", "arx_x5", "--num_envs", "1",
@@ -481,6 +482,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "--device_id", "0", "--policy_name", "RoboScopeKit", "--port", "1",
         "--protocol", "ws", "--policy_server_url", "ws://localhost:1",
         "--additional_info", "roboscope", "--seed", str(seed), "--host", "localhost", "--headless",
+        *(("--experience", str(headless_experience)) if headless_experience.is_file() else ()),
     ]
     # RoboDojo skips a layout it finds unstable at reset and abandons one whose physics breaks; with no
     # spare seeds in a fixed shard, it returns without them. Evaluate the missing layouts again, which

@@ -121,3 +121,85 @@
      def _pad_to_batch_size(self, goal_tool_poses, current_state):
          """Pad goal/current to exactly ``self._batch_max_size``.
  
+--- a/env/robot_manager/robot_manager.py
++++ b/env/robot_manager/robot_manager.py
+@@ -20,6 +20,29 @@
+ 
+ # Disabled unless explicitly requested for a matched runtime comparison.
+ _CONTROL_STATE_REUSE = os.environ.get("ROBODOJO_CONTROL_STATE_REUSE") == "1"
++_DEFERRED_PLANNER = os.environ.get("ROBODOJO_DEFERRED_BATCH_PLANNER") == "1"
++
++
++class _LazyPlannerMap(dict):
++    """Construct each arm's CuroboPlanner on first lookup so joint-space runs skip cuRobo startup and VRAM."""
++
++    def __init__(self, build):
++        super().__init__()
++        self._pending = {}
++        self._build = build
++
++    def register(self, name, robot):
++        if name not in self and name not in self._pending:
++            self._pending[name] = robot
++
++    def __contains__(self, key):
++        return super().__contains__(key) or key in self._pending
++
++    def __getitem__(self, key):
++        if not super().__contains__(key) and key in self._pending:
++            robot = self._pending.pop(key)
++            super().__setitem__(key, self._build(robot))
++        return super().__getitem__(key)
+ 
+ 
+ class RobotManager:
+@@ -44,8 +67,12 @@
+         self.robot_key = []
+         self.target_arm_nums = 0
+         self.use_scene_cfg = []
+-        self.planner = dict()
+-        self.ik_solver = dict()
++        if _DEFERRED_PLANNER:
++            self.planner = _LazyPlannerMap(self._build_planner)
++            self.ik_solver = self.planner
++        else:
++            self.planner = dict()
++            self.ik_solver = dict()
+         self.robot_origin_endpose = None
+         self.robot_init_joint = [dict() for _ in range(self.num_envs)]
+         for idx, cfg in enumerate(self.robots_cfg):
+@@ -565,18 +592,24 @@
+         ensure_usd_path(scene_cfg)
+         return scene_cfg
+ 
++    def _build_planner(self, robot):
++        root_pose = deepcopy(robot.entity_origin_pose)
++        return CuroboPlanner(
++            robot_origin_pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
++            active_joints_name=robot.arm_joints_name,
++            all_joints=robot.arm_joints_name,
++            dt=self.dt,
++            yml_path=robot.curobo_yml_path,
++            table_height=0.74 - root_pose[2],
++        )
++
+     def _setup_planner(self, robot):
+         if robot.robot_type == "arm":
+-            root_pose = deepcopy(robot.entity_origin_pose)
+-            self.planner[robot.robot_name] = CuroboPlanner(
+-                robot_origin_pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+-                active_joints_name=robot.arm_joints_name,
+-                all_joints=robot.arm_joints_name,
+-                dt=self.dt,
+-                yml_path=robot.curobo_yml_path,
+-                table_height=0.74 - root_pose[2],
+-            )
+-            self.ik_solver[robot.robot_name] = self.planner[robot.robot_name]
++            if _DEFERRED_PLANNER:
++                self.planner.register(robot.robot_name, robot)
++            else:
++                self.planner[robot.robot_name] = self._build_planner(robot)
++                self.ik_solver[robot.robot_name] = self.planner[robot.robot_name]
+ 
+     def _set_robot_obs_name(self):
+         if self.target_arm_nums == 1:
