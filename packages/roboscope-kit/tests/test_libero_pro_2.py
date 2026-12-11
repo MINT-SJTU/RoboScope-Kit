@@ -232,3 +232,6 @@ def test_shard_merge_sums_instance_rows(tmp_path: Path) -> None:
     rows = {row["task"]: row for row in merged["tasks"]}
     assert (rows["5-BASE"]["episodes"], rows["5-BASE"]["successes"]) == (2, 1)
     assert (rows["8-D20"]["episodes"], rows["8-D20"]["successes"]) == (2, 2)
+    assert merged["groups"]["base"] == {"instances": 1, "episodes": 2, "successes": 1, "success_rate": 0.5}
+    assert merged["groups"]["dynamic"] == {"instances": 1, "episodes": 2, "successes": 2, "success_rate": 1.0}
+    assert merged["groups"]["static"]["episodes"] == 0

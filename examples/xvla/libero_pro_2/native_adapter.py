@@ -37,24 +37,15 @@ def observation_trace(observation: dict[str, Any]) -> dict[str, Any]:
     digest = hashlib.sha256()
     for key in IMAGE_KEYS:
         digest.update(np.ascontiguousarray(observation[key], dtype=np.uint8))
-    state = np.concatenate(
-        [
-            np.asarray(observation[key], dtype=np.float32).reshape(-1)
-            for key in STATE_KEYS
-        ]
-    )
+    state = np.concatenate([np.asarray(observation[key], dtype=np.float32).reshape(-1) for key in STATE_KEYS])
     return {"images": digest.hexdigest()[:16], "state": state.tolist()}
 
 
 class NativeXvlaAdapter:
-    def __init__(
-        self, model_path: str, tokenizer_path: str, trace_dir: str, device: str = "cuda"
-    ) -> None:
+    def __init__(self, model_path: str, tokenizer_path: str, trace_dir: str, device: str = "cuda") -> None:
         from libero_remote.runner.xvla import XVLAPolicyAdapter
 
-        self.policy = XVLAPolicyAdapter.load(
-            model_path, device=device, tokenizer_path=tokenizer_path
-        )
+        self.policy = XVLAPolicyAdapter.load(model_path, device=device, tokenizer_path=tokenizer_path)
         self.trace_dir = Path(trace_dir)
         self.trace_dir.mkdir(parents=True, exist_ok=True)
         self.trace: list[dict[str, Any]] = []
@@ -81,9 +72,7 @@ class NativeXvlaAdapter:
 
     def act(self, observation: dict[str, Any]) -> np.ndarray:
         instruction = str(observation["instruction"])
-        action = np.asarray(
-            self.policy.select_action(observation, instruction), dtype=np.float32
-        )
+        action = np.asarray(self.policy.select_action(observation, instruction), dtype=np.float32)
         self.trace.append(
             {
                 "step": int(observation["step_index"]),
@@ -102,9 +91,7 @@ class NativeXvlaAdapter:
             return
         episode = self.episode
         name = f"{episode['suite']}-{episode['task_id']}-{episode['case_id']}-{episode['seed']}"
-        (self.trace_dir / f"{name}.json").write_text(
-            json.dumps({**self.episode, "trace": self.trace})
-        )
+        (self.trace_dir / f"{name}.json").write_text(json.dumps({**self.episode, "trace": self.trace}))
         self.episode = {}
 
 

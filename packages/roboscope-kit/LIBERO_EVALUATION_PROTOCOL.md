@@ -738,7 +738,8 @@ Every instance runs 30 episodes from initial state 0, episode *i* with environme
 142 + *i*: the schedule of upstream's documented held-out evaluation
 (`run_grouped_eval.py plan --split test --group all --seed 142 --num-seeds 30 --init-state-ids 0`), 10,170
 episodes in total. The step limit is the suite's LIBERO horizon (Spatial 220, Object 280, Goal 300, LIBERO-10
-520). `result.json` reports each instance and the `base`, `static` and `dynamic` groups.
+520). `result.json` reports each instance and the `base`, `static` and `dynamic` groups; a group's rate pools its
+episodes, while the paper averages the rates of suite-perturbation entries (see the baseline below).
 
 ### Episode
 
@@ -752,9 +753,15 @@ latency spikes, action delays, dropped or repeated commands, stale action chunks
 joint displacements and restated instructions. The worker reads the instruction
 after every step and sends the current one with the next observation.
 
-An episode ends when the BDDL goal holds or after the step limit. As upstream, the action is cast to
-`float32` and must lie within the controller's bounds (relative: the action space; absolute: ±2 m, ±π rad);
-an action outside them stops the run with an error instead of being clipped.
+An episode ends when the environment reports done, the BDDL goal holds, or after the step limit, as in
+upstream's service (`libero_remote/environment/libero.py` lines 134–139) and runner
+(`libero_remote/runner/scheduled.py` line 122). As upstream, the action is cast to `float32` and must be
+finite and lie within the controller's bounds (relative: the action space; absolute: ±2 m, ±π rad;
+`environment/libero.py` lines 245–262): an action outside them is never clipped. Upstream's runner then
+abandons the episode, which the scheduler marks failed with no retry and leaves out of the success rate
+(`runner/agent.py` lines 194–197, `scheduler/store.py` lines 355–378, `benchmark.py` line 287). The Kit's
+worker stops with an error naming the action; the runtime retries the episode in a new Worker, and stops the
+run if it fails again, so a run never scores such an episode.
 
 `--trace` writes, per episode, a digest of both images, the proprioceptive state, the instruction and the
 action at every step to `trace/<record>.json`.
@@ -785,13 +792,14 @@ episode.
 | `libero_10` | 2,520 | 1,588 (63.0%) | 1,580 (62.7%) | 92 (50 / 42) | 0.47 |
 | All | 10,170 | 6,410 (63.0%) | 6,410 (63.0%) | 322 (161 / 161) | 1.00 |
 
-In the paper's aggregation (mean success over suite–perturbation entries of 60 episodes):
+In the paper's aggregation (the mean success rate of suite–perturbation entries, each the 60 episodes of one
+perturbation on a suite's two held-out tasks), as `compare_native.py` prints it:
 
 | Profile | Base | Cond. | Env. | Obs. | Exec. | Robot | Lang. | Avg. |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Static, Kit | 96.3 | 43.9 | 84.2 | 35.7 | 75.0 | 51.0 | 94.6 | 60.2 |
+| Static, Kit | 96.2 | 43.9 | 84.2 | 35.7 | 75.0 | 51.0 | 94.6 | 60.2 |
 | Static, native | 96.7 | 43.1 | 83.9 | 35.6 | 75.0 | 51.9 | 95.0 | 59.8 |
-| Runtime, Kit | 96.3 | 44.5 | 46.8 | 92.3 | 64.4 | 71.1 | 95.4 | 63.9 |
+| Runtime, Kit | 96.2 | 44.5 | 46.8 | 92.3 | 64.4 | 71.1 | 95.4 | 63.9 |
 | Runtime, native | 96.7 | 45.3 | 47.1 | 91.8 | 64.9 | 71.4 | 95.8 | 64.3 |
 
 The per-instance table, every paired episode and its first divergence are in the comparison report linked from
@@ -842,6 +850,8 @@ after about 500 episodes.
   distribution; the paper reports none of them.
 - Outcomes are not bitwise reproducible, on either side (see above); compare runs by success rate, not
   episode by episode.
+- An action outside the controller's bounds stops the run (see Episode); upstream instead records the episode
+  as failed and leaves it out of the success rate.
 - The paper's numbers come from an earlier upstream revision and an unpublished schedule. The X-VLA rows of
   its Tables 1 and 2 (Base 95.0, static average 61.2, runtime average 66.0) are a reference, not an acceptance
   target.

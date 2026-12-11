@@ -8,7 +8,7 @@ tasks of four suites, and splits them by base task (``assets/benchmark_split_v1.
 eight held-out base tasks, two per suite, forms the test split the LIBERO-Pro2.0 paper reports. A case is
 ``BASE`` (no perturbation), a static perturbation ``S01``-``S22`` applied at reset, or a runtime
 perturbation ``D01``-``D20`` applied during the episode. Upstream published every case for every
-held-out task except the four listed in ``MISSING_CASES``, which gives 339 instances.
+held-out task except the five listed in ``MISSING_CASES``, which gives 339 instances.
 
 Each instance runs ``EPISODES_PER_INSTANCE`` episodes from initial state ``INIT_STATE_ID``, episode ``i``
 with environment and perturbation seed ``FIRST_SEED + i``: the schedule of upstream's documented
