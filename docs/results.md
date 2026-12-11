@@ -80,6 +80,23 @@ layout, 6 episodes succeed only in Kit and 6 only upstream (McNemar *p* = 1.0). 
 
 Run records: [`robodojo-simate-acceptance-20261106`](https://github.com/suica/evostudio-kit-tech-report/tree/main/data/results/robodojo-simate-acceptance-20261106).
 
+On one 96 GB RTX PRO 6000 Blackwell with pinned RoboDojo `a2bf7a7e` and
+[`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) (`--observation-stride 10`, `--run-cache off`),
+the pixel- and physics-equivalent optimization stack (`roboscope.headless.exact.kit`, lazy `CuroboPlanner`,
+`compact_physx_buffers`, `bbox-cache.patch`, `unpaced_render`, `control_state_reuse`, strided `render_for_capture()`,
+horizon-first sharding, and `--cuda-mps`) at `K10/g2` versus the strong pre-#102 `K6/g2` Kit baseline on the same
+126 episodes (125 evaluated, 1 excluded `deposit_coin-1-0001` in both runs; 114/125 exact agreement, 5 optimized-only
+vs 6 baseline-only, exact McNemar *p* = 1.0000; from
+[`benchmarks/robodojo/README.md`](../benchmarks/robodojo/README.md#2026-12-11-simate_beta-end-to-end-profiling-and-100-equivalent-optimization-stack)):
+
+| Metric | Kit optimized (`K10/g2 + MPS`) | Kit baseline (`K6/g2`, raw / hang-adj.) |
+| --- | ---: | ---: |
+| Successes | 30/125 (24.0%) | 31/125 (24.8%) |
+| Mean score | 0.311 | 0.323 |
+| Evaluation time | **94.9 min (5,695 s)** | 186.1 min (11,168 s) / 167.8 min (10,070 s) |
+| Throughput | **14.71 steps/s (79.0 ep/h)** | 7.61 / 8.44 steps/s (40.3 / 44.7 ep/h) |
+| Peak GPU memory | 90.7 GiB (0 Worker failures) | 87.3 GiB (1 Vulkan hang on `imitate_sorting_sequence`) |
+
 ## RoboInF
 
 16 episodes (one case of each of the eight tasks in `test` and `test_random`) on one 80 GB A100 with

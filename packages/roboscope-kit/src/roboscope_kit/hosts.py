@@ -1392,7 +1392,8 @@ def _format_single_suite_line(
     )
     return (
         f"{cli.PROG} eval {target} on {count} hosts: {value['successes']}/{value['episodes']} episodes "
-        f"succeeded{rate_text}{partial_note}, wall {value['wall_s']:.0f} s; merged result in "
+        f"succeeded{rate_text}{cli.excluded_text(value)}{partial_note}, wall {value['wall_s']:.0f} s; "
+        "merged result in "
         f"{result_dir / 'result.json'}"
     )
 

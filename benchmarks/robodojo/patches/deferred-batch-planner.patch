@@ -1,0 +1,205 @@
+--- a/env/planner_manager/curobo_planner.py
++++ b/env/planner_manager/curobo_planner.py
+@@ -21,6 +21,10 @@
+ from env.global_configs import BATCH_NUM
+ from utils.transformer import calculate_target_pose
+ 
++# Disabled unless requested. The batch planner holds about 2 GB of GPU memory per arm pair from startup;
++# when requested, it is built, warmed up and prewarmed the same way on its first use instead.
++_DEFERRED_BATCH_PLANNER = os.environ.get("ROBODOJO_DEFERRED_BATCH_PLANNER") == "1"
++
+ _curobo_runtime.cuda_graph_reset = True
+ 
+ 
+@@ -78,8 +82,8 @@
+ 
+         self.motion_planner = MotionPlanner(self._build_motion_planner_cfg(1))
+         self.motion_planner.warmup(enable_graph=self.use_graph_planner, num_warmup_iterations=5)
+-        self.motion_planner_batch = BatchMotionPlanner(self._build_motion_planner_cfg(self._batch_max_size))
+-        self.motion_planner_batch.warmup(enable_graph=self.use_graph_planner, num_warmup_iterations=5)
++        if not _DEFERRED_BATCH_PLANNER:
++            self._build_batch_planner()
+ 
+         planner_joint_names = list(self.motion_planner.joint_names)
+         if planner_joint_names != self.cspace_joint_names:
+@@ -101,7 +105,8 @@
+ 
+         # Pre-compute pad-slot tensors for BatchMotionPlanner.plan_pose
+         # (TrajOpt requires inputs at exactly max_batch_size).
+-        self._build_batch_pad_templates()
++        if not _DEFERRED_BATCH_PLANNER:
++            self._build_batch_pad_templates()
+ 
+         if self.use_cuda_graph:
+             self._prewarm_alternate_modes()
+@@ -112,8 +117,8 @@
+                 self.ik_solver.destroy()
+             if hasattr(self, "motion_planner"):
+                 self.motion_planner.destroy()
+-            if hasattr(self, "motion_planner_batch"):
+-                self.motion_planner_batch.destroy()
++            if "_motion_planner_batch" in self.__dict__:
++                self._motion_planner_batch.destroy()
+         except Exception:
+             pass
+ 
+@@ -553,6 +558,19 @@
+             max_goalset=1,
+         )
+ 
++    def _build_batch_planner(self):
++        self._motion_planner_batch = BatchMotionPlanner(self._build_motion_planner_cfg(self._batch_max_size))
++        self._motion_planner_batch.warmup(enable_graph=self.use_graph_planner, num_warmup_iterations=5)
++
++    @property
++    def motion_planner_batch(self):
++        if "_motion_planner_batch" not in self.__dict__:
++            self._build_batch_planner()
++            self._build_batch_pad_templates()
++            if self.use_cuda_graph:
++                self._prewarm_batch_planner()
++        return self._motion_planner_batch
++
+     def _build_batch_pad_templates(self):
+         """Pre-compute pad-slot tensors for ``BatchMotionPlanner.plan_pose``.
+ 
+@@ -605,6 +623,30 @@
+         except Exception:
+             pass
+ 
++        if not _DEFERRED_BATCH_PLANNER:
++            self._prewarm_batch_planner()
++
++        try:
++            ik_retract = self.ik_solver.default_joint_state.clone().unsqueeze(0)
++            ik_js = JointState.from_position(
++                ik_retract.position,
++                joint_names=list(self.ik_solver.joint_names),
++            )
++            ik_kin = self.ik_solver.compute_kinematics(ik_js)
++            ik_goal = GoalToolPose.from_poses(
++                ik_kin.tool_poses.to_dict(),
++                ordered_tool_frames=list(self.ik_solver.tool_frames),
++                num_goalset=1,
++            )
++            self.ik_solver.solve_pose(
++                goal_tool_poses=ik_goal,
++                current_state=ik_js,
++                return_seeds=1,
++            )
++        except Exception:
++            pass
++
++    def _prewarm_batch_planner(self):
+         try:
+             batch_position = self.motion_planner_batch.default_joint_state.position.view(1, -1).repeat(
+                 self._batch_max_size, 1
+@@ -628,26 +670,6 @@
+         except Exception:
+             pass
+ 
+-        try:
+-            ik_retract = self.ik_solver.default_joint_state.clone().unsqueeze(0)
+-            ik_js = JointState.from_position(
+-                ik_retract.position,
+-                joint_names=list(self.ik_solver.joint_names),
+-            )
+-            ik_kin = self.ik_solver.compute_kinematics(ik_js)
+-            ik_goal = GoalToolPose.from_poses(
+-                ik_kin.tool_poses.to_dict(),
+-                ordered_tool_frames=list(self.ik_solver.tool_frames),
+-                num_goalset=1,
+-            )
+-            self.ik_solver.solve_pose(
+-                goal_tool_poses=ik_goal,
+-                current_state=ik_js,
+-                return_seeds=1,
+-            )
+-        except Exception:
+-            pass
+-
+     def _pad_to_batch_size(self, goal_tool_poses, current_state):
+         """Pad goal/current to exactly ``self._batch_max_size``.
+ 
+--- a/env/robot_manager/robot_manager.py
++++ b/env/robot_manager/robot_manager.py
+@@ -20,6 +20,29 @@
+ 
+ # Disabled unless explicitly requested for a matched runtime comparison.
+ _CONTROL_STATE_REUSE = os.environ.get("ROBODOJO_CONTROL_STATE_REUSE") == "1"
++_DEFERRED_PLANNER = os.environ.get("ROBODOJO_DEFERRED_BATCH_PLANNER") == "1"
++
++
++class _LazyPlannerMap(dict):
++    """Construct each arm's CuroboPlanner on first lookup so joint-space runs skip cuRobo startup and VRAM."""
++
++    def __init__(self, build):
++        super().__init__()
++        self._pending = {}
++        self._build = build
++
++    def register(self, name, robot):
++        if name not in self and name not in self._pending:
++            self._pending[name] = robot
++
++    def __contains__(self, key):
++        return super().__contains__(key) or key in self._pending
++
++    def __getitem__(self, key):
++        if not super().__contains__(key) and key in self._pending:
++            robot = self._pending.pop(key)
++            super().__setitem__(key, self._build(robot))
++        return super().__getitem__(key)
+ 
+ 
+ class RobotManager:
+@@ -44,8 +67,12 @@
+         self.robot_key = []
+         self.target_arm_nums = 0
+         self.use_scene_cfg = []
+-        self.planner = dict()
+-        self.ik_solver = dict()
++        if _DEFERRED_PLANNER:
++            self.planner = _LazyPlannerMap(self._build_planner)
++            self.ik_solver = self.planner
++        else:
++            self.planner = dict()
++            self.ik_solver = dict()
+         self.robot_origin_endpose = None
+         self.robot_init_joint = [dict() for _ in range(self.num_envs)]
+         for idx, cfg in enumerate(self.robots_cfg):
+@@ -565,18 +592,24 @@
+         ensure_usd_path(scene_cfg)
+         return scene_cfg
+ 
++    def _build_planner(self, robot):
++        root_pose = deepcopy(robot.entity_origin_pose)
++        return CuroboPlanner(
++            robot_origin_pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
++            active_joints_name=robot.arm_joints_name,
++            all_joints=robot.arm_joints_name,
++            dt=self.dt,
++            yml_path=robot.curobo_yml_path,
++            table_height=0.74 - root_pose[2],
++        )
++
+     def _setup_planner(self, robot):
+         if robot.robot_type == "arm":
+-            root_pose = deepcopy(robot.entity_origin_pose)
+-            self.planner[robot.robot_name] = CuroboPlanner(
+-                robot_origin_pose=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+-                active_joints_name=robot.arm_joints_name,
+-                all_joints=robot.arm_joints_name,
+-                dt=self.dt,
+-                yml_path=robot.curobo_yml_path,
+-                table_height=0.74 - root_pose[2],
+-            )
+-            self.ik_solver[robot.robot_name] = self.planner[robot.robot_name]
++            if _DEFERRED_PLANNER:
++                self.planner.register(robot.robot_name, robot)
++            else:
++                self.planner[robot.robot_name] = self._build_planner(robot)
++                self.ik_solver[robot.robot_name] = self.planner[robot.robot_name]
+ 
+     def _set_robot_obs_name(self):
+         if self.target_arm_nums == 1:

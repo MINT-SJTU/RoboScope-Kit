@@ -24,15 +24,21 @@
     "probe_task_count": 3,
     "ready_timeout_s": 300,
     "async_video": false,
-    "unpaced_render": false,
-    "control_state_reuse": false,
+    "unpaced_render": true,
+    "control_state_reuse": true,
     "physics_threads": null,
     "observation_queue_size": 0,
+    "envs_per_worker": 1,
+    "deferred_batch_planner": true,
+    "compact_physx_buffers": true,
+    "simulator_start_slots": 2,
+    "simulator_start_free_gpu_mib": 0,
+    "simulator_cuda_mps": true,
     "negotiated_camera_sizes": true
   },
   "benchmark_protocols": {
     "robodojo": {
-      "source_revision": "f57e1633ffed59761bc8e568cfe7530c4b33381c",
+      "source_revision": "a2bf7a7e640eea2d9df9e8d8b967c809d079ad13",
       "tasks": {
         "align_blocks": 50,
         "arrange_largest_number": 25,

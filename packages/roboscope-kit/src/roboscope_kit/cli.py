@@ -683,6 +683,7 @@ def eval_summary(
             "episodes": standard.get("episodes"),
             "successes": standard.get("successes"),
             "success_rate": standard.get("success_rate"),
+            **({"excluded_episodes": excluded} if (excluded := standard.get("excluded_episodes")) else {}),
             "evaluation_s": (result.get("phase_timings") or {}).get("evaluation_s"),
             "autotune": result.get("autotune"),
         })
@@ -698,6 +699,13 @@ def eval_summary(
                     "a smaller --concurrency"
                 )
     return summary
+
+
+def excluded_text(summary: dict) -> str:
+    """Episodes the benchmark's own evaluator did not count, which the success rate leaves out."""
+
+    count = summary.get("excluded_episodes")
+    return f", {count} excluded by the benchmark's evaluator" if count else ""
 
 
 def format_eval_summary(summary: dict) -> str:
@@ -720,7 +728,8 @@ def format_eval_summary(summary: dict) -> str:
         warning = f"\n{PROG} eval {target}: {summary['warning']}" if "warning" in summary else ""
         return (
             f"{PROG} eval {target}: {summary['successes']}/{summary['episodes']} episodes succeeded"
-            f"{rate_text}{partial}{timing}, wall {summary['wall_s']:.0f} s; results in "
+            f"{rate_text}{excluded_text(summary)}{partial}{timing}, wall {summary['wall_s']:.0f} s; "
+            "results in "
             f"{summary['output_dir']}{warning}"
         )
     # The last line of a recorded error is the exception itself, after any Worker traceback.
@@ -1061,10 +1070,12 @@ def total_counts(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
     episodes = sum(item["episodes"] for item in finished)
     successes = sum(item["successes"] or 0 for item in finished)
     scored = episodes and all(item.get("success_rate") is not None for item in finished)
+    excluded = sum(item.get("excluded_episodes", 0) for item in summaries if item["exit_code"] == EXIT_OK)
     return {
         "episodes": episodes,
         "successes": successes,
         "success_rate": successes / episodes if scored else None,
+        **({"excluded_episodes": excluded} if excluded else {}),
     }
 
 
@@ -1076,6 +1087,7 @@ def format_total(total: dict[str, Any], count: int) -> str:
         f"{PROG} eval {total['benchmark']}: {done} of {count} suites finished, "
         f"{total['successes']}/{total['episodes']} episodes succeeded"
         + (f" ({rate:.1%})" if rate is not None else "")
+        + excluded_text(total)
         + (f" [{kind}: {', '.join(total['partial'])}]" if "partial" in total else "")
         + f", wall {total['wall_s']:.0f} s; results in {total['output_dir']}"
     )
@@ -1560,7 +1572,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-cache", choices=CACHE_MODES, help="use (default), refresh or off: reuse this host's earlier "
         "K/g search and task times",
     )
-    evaluate.add_argument("--cuda-mps", action="store_true", help="run Policy replicas under CUDA MPS")
+    evaluate.add_argument(
+        "--cuda-mps", action="store_true",
+        help="run Policy replicas, and the simulators of benchmarks that support it (RoboDojo), "
+        "under CUDA MPS",
+    )
     evaluate.add_argument(
         "--profile", action="store_true", help="capture each Worker's first episode with Nsight Systems; "
         "needs --quick-test or --concurrency and --replicas",

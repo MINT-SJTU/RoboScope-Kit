@@ -154,11 +154,12 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 
 ### RoboDojo
 
-126 episodes (42 `arx_x5` tasks × 3 layouts) on one RTX 4090, matching upstream success rate (20.6%, McNemar *p* = 1.0):
+126 episodes (42 `arx_x5` tasks × 3 layouts), matching baseline success rate (McNemar *p* = 1.0):
 
 | Model | Configuration | Baseline | Kit | Speedup | Details |
 | --- | --- | ---: | ---: | ---: | :---: |
-| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
+| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX 4090 48 GB, `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
+| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K10/G2 + MPS` | 186.1 min raw / 167.8 min adj. (Kit `K6/G2`) | **94.9 min** | **1.96×** (1.77× adj.) | [📊](docs/results.md#robodojo) |
 
 ### RoboInF
 

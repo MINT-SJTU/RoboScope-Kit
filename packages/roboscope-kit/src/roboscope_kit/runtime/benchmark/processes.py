@@ -43,6 +43,8 @@ OOM_PATTERNS = (
     re.compile(r"(?im)^.*runtimeerror:\s*cannot create buffer\s*$"),
     re.compile(r"(?im)^.*failed to allocate device memory.*$"),
     re.compile(r"(?im)^.*mps backend out of memory.*$"),
+    # Vulkan, as Isaac Sim reports it.
+    re.compile(r"(?im)^.*error_out_of_device_memory.*$"),
     # PhysX GPU (SAPIEN) logs only the allocator's source path when a device allocation fails;
     # the simulation then stops with CUDA error 700 (illegal address), not "out of memory".
     re.compile(r"(?im)^.*\[critical\].*pxgcudamemoryallocator\.cpp(?::\d+)?(?:\s.*)?$"),

@@ -421,6 +421,9 @@ RoboTwin accepts a positive observation stride. The default is 1, so every new a
 observation. Randomized lighting, the viewer, video logging, and point-cloud observations always render
 every step, whatever stride you declare.
 
+RoboDojo accepts a positive observation stride too. It applies to `step_observation_updates`: `observe()`
+receives every Nth control-step observation, and `act()` still receives the first observation of each chunk.
+Rendering and video always run on every step.
 ### Camera image sizes
 
 A Policy may list the camera sizes it accepts as `(height, width)`, most preferred first. The runtime
@@ -487,6 +490,20 @@ For RoboDojo, a Policy that needs observations between actions in a chunk can de
 The observation passed to `act()` starts each chunk; `observe()` receives the intermediate steps in order.
 Updates are synchronous by default. The RoboDojo manifest can opt into an experimental bounded queue;
 updates are drained before the next `act()` and before ending the episode.
+
+An interactive RoboDojo Policy can declare `interactive_benchmarks=("robodojo",)` and return
+`EpisodeControl("wait")` or `EpisodeControl("finish")` from `act()` or `poll(episode_id)`; import
+`EpisodeControl` from `roboscope_kit.policy`. The runtime polls without sending a duplicate observation
+or advancing the simulator while it waits. On finish it asks RoboDojo to judge the current scene and
+passes its verdict to `episode_outcome(episode_id, outcome)` before `end_episode()`. Native state and
+camera metadata accompany the canonical image features in `Observation.metadata["robodojo_native"]`.
+Interactive policies use `act()` and `poll()`, not `act_batch()`. They require one environment per Worker
+and cannot also declare `step_observation_updates`. See the experimental
+[PyRUA-Lean example](https://github.com/MINT-SJTU/RoboScope-Kit/tree/main/examples/pyrua), which can
+share one local SAM3 service across Policy replicas.
+
+A Policy can set `max_workers_per_replica` to bound the number of Workers sharing one replica; this is
+separate from the maximum inference batch size.
 
 ### Input preprocessing
 
@@ -582,21 +599,25 @@ shard merging.
 ## CUDA MPS (opt-in)
 
 `--cuda-mps` runs the Policy replicas under NVIDIA CUDA MPS, so replicas sharing a GPU run their kernels
-concurrently instead of taking turns. It is off by default. With it, the runtime:
+concurrently instead of taking turns. A benchmark whose manifest sets `simulator_cuda_mps` (RoboDojo) also runs
+its simulators under it. It is off by default. With it, the runtime:
 
 - starts a private `nvidia-cuda-mps-control` daemon for the visible GPUs with 100% active-thread access, and
   refuses to start if another MPS daemon or server is already running;
-- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client
-  (simulator Workers are not attached);
+- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client;
+- with `simulator_cuda_mps`, gives each Worker the daemon's client environment, which its simulators inherit,
+  and stops their MPS clients through the daemon before stopping the Worker; a simulator connects only once it
+  starts, so its attachment is not checked;
 - runs autotune and the scored pass in the same mode, so `K`/`g` are tuned for MPS;
 - stops a replica's MPS clients through the daemon before stopping or rebuilding it, and shuts the daemon
   down when the run ends;
 - writes daemon logs to `<output-dir>/cuda-mps/` and records the session under `cuda_mps` in `result.json`
-  (`{"enabled": false}` when off).
+  (`{"enabled": false}` when off), with `simulator_workers` telling whether Workers were attached.
 
 The GPU must be in Default or Exclusive-Process compute mode, and the host must provide
-`nvidia-cuda-mps-control`. Replicas pick their GPU by ordinal within the daemon's devices, so a Policy must
-not change `CUDA_VISIBLE_DEVICES`.
+`nvidia-cuda-mps-control`. Replicas and attached simulators pick their GPU by ordinal within the daemon's
+devices, so a Policy must not change `CUDA_VISIBLE_DEVICES`. Under MPS, a fatal GPU error in one client can
+affect the other clients on the same GPU, simulators included.
 
 ## RoboTwin Policy transport
 
@@ -672,7 +693,8 @@ runtime assets (including RoboTwin's seed cache). For MetaWorld, the merge reads
 each shard recorded in its `evaluation-config.json` and requires every shard to match.
 
 The merged `result.json` contains only counts (successes, episodes, steps) plus each shard's provenance and
-`result.json` SHA-256. Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
+`result.json` SHA-256, and the shards' `excluded` episodes, which a benchmark's own evaluator did not count
+(RoboDojo). Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
 cross-instance speedup against the whole job's wall-clock time.
 
 Where neither the benchmark runtime nor the record trees are available, merge from the shard `result.json`

@@ -11,6 +11,99 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - Wired concurrent resumable downloads and live build progress into the asset-heavy benchmark build scripts (`robotwin`, `libero_plus`, `libero_pro`, `rlbench`, `robocasa`, `robocasa365`, `roboinf`, `maniskill`, and `robodojo`), upgrading `libero_pro` (320 task files), `rlbench` (18 PerAct task archives), `robocasa365` (6 archives), `robotwin` (3 archives), and `roboinf` (3 archives) from serial downloads to concurrent resumable batches.
 - `roboscope eval` renders a live zero-dependency ANSI/Unicode progress dashboard on interactive TTYs showing the benchmark/suite header, K/g configuration, stage checklist (Policy load, autotune candidate probing, Worker startup, episode evaluation), episode progress bar with ETA and resume indicator, live success rate, total steps, and throughput (`steps/s`). `roboscope eval ... --hosts` renders a live multi-host dashboard with an aggregate bar and per-shard progress bars. Non-TTY streams, CI, `--json`, `NO_COLOR`, and `TERM=dumb` keep plain text output unchanged.
 - `roboscope eval --videos none|all|failures|successes` and `--max-videos N` also work for RoboTwin, RoboCasa GR-1 Tabletop and RoboCasa365, with the LIBERO naming: `<output-dir>/videos/<record_id>--<success|failure>.mp4` and the video's path in the record's `metadata.video`. RoboTwin keeps its native head-camera ffmpeg recording (the `ffmpeg` executable must be on `PATH`, checked before the Policy loads) and RoboCasa GR-1 encodes the frames StarVLA's recorder used with PyAV as the episode runs; both write every episode to a temporary file and keep or delete it by the outcome and the cap, and a video whose encoder failed is never kept. RoboCasa365 encodes the frames its native recorder used on a background thread. RoboTwin central rendering still refuses videos before the Policy loads.
+- Honor a Policy's declared `observation_strides` on RoboDojo: `observe()` then receives every Nth control-step
+  observation, while rendering stays on every step. The default of 1 is unchanged. The XPolicyLab
+  example gains `--observation-stride`.
+- Evaluate a RoboDojo layout again, up to three passes per shard, when the simulator abandons it after a PhysX
+  break or an unstable reset. A fixed-layout shard used to come back short and cost the Worker its single
+  restart; a second such shard stopped the whole run. Each native log now keeps every attempt of its work item.
+- Stop a RoboDojo simulator that reports a Vulkan `ERROR_OUT_OF_DEVICE_MEMORY`, which otherwise waits in an
+  error dialog and hangs the run, and classify the Worker failure as an OOM, so the GPU's concurrency is
+  lowered and the shard requeued. Autotune now rejects such a probe as `worker_oom` instead of waiting for
+  its timeout.
+- Experimental: add the RoboDojo manifest default `envs_per_worker`, which runs several lockstep environments
+  in one simulator, one Kit episode each. The default of 1 is unchanged. A retry keeps the shard's environment
+  count by filling the batch with layouts already evaluated and discarding their new results; the last of the
+  three passes runs only the layouts still missing. Each episode records the environment count it ran with as
+  `evaluator_num_envs`.
+- Add an opt-in interactive RoboDojo Policy contract (`interactive_benchmarks`, `EpisodeControl`, `poll()` and
+  `episode_outcome()`) for waiting without simulation steps, ending an episode early, preserving native
+  observation metadata, and receiving the simulator's verdict. An interactive Policy runs one environment per
+  Worker; a batch request is rejected before the Policy is invoked, and the server stays ready.
+- Add the `max_workers_per_replica` Policy capability, which bounds the number of Workers sharing one replica.
+- Experimental: add `examples/pyrua/`, a PyRUA-Lean Policy example that uses the upstream RoboDojo agent and
+  tool bridge. It records the native RoboDojo run ID with each episode, so retries remain distinguishable,
+  allows the agent up to twelve minutes to finish after the simulator's verdict, and can share one local SAM3
+  service across Policy replicas.
+- Start RoboDojo simulators through shared start slots (manifest default `simulator_start_slots`, 2): at most
+  that many are between their launch and 15 s after their first observation, because a simulator that renders
+  its first frames while five or more others are starting can produce them with a colour cast. The manifest
+  default `simulator_start_free_gpu_mib` (0, off) also holds a launch until the GPU has that much free memory
+  for each simulator still starting.
+- Add the RoboDojo manifest defaults `deferred_batch_planner` and `compact_physx_buffers` (on by default), which
+  lower a simulator's GPU memory by about 3.1–4.1 GB without changing what it simulates or renders: cuRobo's
+  planner is built lazily on first lookup, which a joint-position Policy never makes, and PhysX's GPU buffers are
+  sized for one table. With compact buffers the simulator checks every physics step and stops with an error
+  when a step needed more than a buffer holds.
+- Accept, in the PyRUA-Lean example, an episode that PyRUA ended at its tool-call budget (`call_budget`) or its
+  time budget (`timeout`) as a played episode with the simulator's verdict. The example used to treat both as a
+  failed Policy, which cost the Worker its single restart and reran the shard.
+- The PyRUA shared-SAM3 wrapper makes the service's first two requests when the Policy loads, so that the
+  service takes its working GPU memory before the simulators start.
+- Let the RoboDojo builder create a separate environment over a verified existing runtime
+  (`ROBODOJO_BASE_RUNTIME`) when disk space prevents a full independent installation; it records the reused
+  dependency provenance.
+- Add `examples/latency-policy/`, a synthetic Policy for measuring how a latency-bound workload scales with
+  concurrent episodes on RoboDojo.
+
+### Performance
+
+- `--cuda-mps` also runs RoboDojo's simulators under the run's MPS daemon (manifest default
+  `simulator_cuda_mps`, on for RoboDojo), so the many small GPU PhysX kernels of simulators sharing a GPU run
+  concurrently instead of time-slicing it. Each Worker gets the daemon's client environment, with
+  `CUDA_VISIBLE_DEVICES` as the GPU's slot, and its simulators' MPS clients are terminated through the daemon
+  before the Worker is stopped; `result.json` records `cuda_mps.simulator_workers`. Measured with real
+  `Simate_beta` (`K=6, G=2`, 16 tasks × 2 episodes on RTX PRO 6000 96 GB), the Kit-integrated `--cuda-mps` path
+  sped up evaluation 1.43× end-to-end (2,095 s vs 3,006 s; 1.61× in-episode) with identical 7/32 successes. Other
+  benchmarks still attach only Policy replicas.
+- Enable RoboDojo's pixel- and physics-equivalent optimization stack by default in `benchmark-manifest.json` and
+  the runtime build:
+  - `roboscope.headless.exact.kit` (`--experience` when installed): preserves exact RTX/FSD/PhysX settings while
+    dropping the unused 1280 × 720 editor viewport and ~25 GUI/USD-listener extensions, cutting Vulkan↔CUDA MPS
+    preemption.
+  - Extend `deferred_batch_planner` (now on by default) to lazily construct each arm's `CuroboPlanner` on first
+    `ik_solver`/`planner` lookup, eliminating ~15 s startup graph warm-up and ~1.8 GB VRAM per simulator for
+    joint-position Policies while constructing identically on demand for end-effector Policies.
+  - Enable `compact_physx_buffers`, `unpaced_render`, and `control_state_reuse` by default (audited across all 54
+    tasks with <= 15.2% peak buffer utilization and zero overflows).
+  - Add `bbox-cache.patch` to cache static `oriented_bbox.vertices` in `LayoutManager.get_instance_bbox_vertices`
+    instead of deep-copying full object metadata dicts every control step.
+  - On strided intermediate steps (`observation_stride > 1`, `step % stride != 0`), call
+    `TASK_ENV.obs_manager.render_for_capture()` instead of `TASK_ENV.get_obs()`, keeping every-step RTX temporal
+    state without unused GPU→CPU readbacks, deep copies, or video encoding.
+  - Order RoboDojo `work_items()` by descending `TASK_STEP_LIMITS[task] * count` so long-horizon shards launch
+    first on cold runs (`--run-cache off`).
+  - Verified on `Simate_beta` across 126 episodes (all 42 `arx_x5` tasks × 3 layouts) on one RTX PRO 6000 96 GB:
+    5,695 s (94.9 min, 14.71 steps/s, 79.0 ep/h at `K=10, G=2 + MPS`) versus 11,168 s raw / 10,070 s hang-adjusted
+    at the strong `K=6, G=2` baseline (1.96× / 1.77×, exact McNemar *p* = 1.0000, open-loop step-50 pixel MAE
+    0.427/0.352/0.299 vs 0.438/0.349/0.300 baseline repeat, `j_max = 0.000000`). Within a 48 GB single-GPU budget
+    (12 long tasks), `K=5, G=1 + MPS` (43.0 GiB) beats baseline `K=3, G=1` (43.1 GiB) by 1.46× (942.9 s vs
+    1,371.7 s).
+
+### Changed
+
+- Exclude a RoboDojo layout that the simulator still does not evaluate after the three passes, as RoboDojo's own
+  evaluation does, instead of failing the run; a pass that evaluates no layout no longer fails with "RoboDojo
+  did not write results". Excluded episodes are neither successes nor failures: `result.json` lists them under
+  `excluded` with their task, layout and reason, `result.excluded_episodes` counts them, success rates count
+  only the evaluated episodes, and the summary line names them. A Worker of any other benchmark that returns
+  fewer records than its work item expects still fails.
+- Pin RoboDojo `a2bf7a7e` and its asset dataset revision `7289160f` (the previous asset revision is no longer
+  published). RoboDojo now writes videos on a background thread itself, so the `async_video` switch has no
+  further effect and its patch is removed. Rebuild RoboDojo runtimes; results are not comparable with the
+  previous pin, whose success checks and evaluation layouts differ.
+- RoboDojo episodes that raise inside the simulator count as failed episodes, as in RoboDojo's own evaluation;
+  the record's metadata carries the error text.
 
 ### Fixed
 

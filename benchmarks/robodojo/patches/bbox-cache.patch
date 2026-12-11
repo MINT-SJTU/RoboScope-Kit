@@ -1,0 +1,48 @@
+diff --git a/env/scene_manager/layout_manager.py b/env/scene_manager/layout_manager.py
+index 32468d8..f5ae98e 100644
+--- a/env/scene_manager/layout_manager.py
++++ b/env/scene_manager/layout_manager.py
+@@ -111,9 +111,13 @@ class LayoutManager:
+     def clear_object_records(self, env_idx_list=None):
+         if env_idx_list is None:
+             env_idx_list = list(range(self.num_envs))
++        bbox_cache = getattr(self, "_roboscope_bbox_cache", None)
+         for env_idx in env_idx_list:
+             for records in self.object_records_by_type.values():
+                 records.clear_env(env_idx)
++            if bbox_cache:
++                for key in [k for k in bbox_cache if k[0] == env_idx]:
++                    bbox_cache.pop(key, None)
+ 
+     def clear_fixture_records(self, env_idx_list=None):
+         if env_idx_list is None:
+@@ -498,16 +502,25 @@ class LayoutManager:
+             return None
+         physics_type = self.instance_type_by_env[env_idx].get(inst_name, None)
+         if physics_type:
+-            _data = deepcopy(
+-                self.object_records_by_type[physics_type.capitalize()].metadata_by_env[env_idx].get(inst_name, None)
+-            )
++            _data = self.object_records_by_type[physics_type.capitalize()].metadata_by_env[env_idx].get(inst_name, None)
+             if (
+                 _data is not None
+                 and "geometry" in _data
+                 and ("oriented_bbox" in _data["geometry"])
+                 and ("vertices" in _data["geometry"]["oriented_bbox"])
+             ):
+-                return np.asarray(_data["geometry"]["oriented_bbox"]["vertices"], dtype=float).reshape(-1, 3)
++                _cache = getattr(self, "_roboscope_bbox_cache", None)
++                if _cache is None:
++                    _cache = {}
++                    self._roboscope_bbox_cache = _cache
++                _ckey = (env_idx, inst_name)
++                _entry = _cache.get(_ckey)
++                if _entry is None or _entry[0] != id(_data):
++                    _arr = np.asarray(_data["geometry"]["oriented_bbox"]["vertices"], dtype=float).reshape(-1, 3)
++                    _cache[_ckey] = (id(_data), _arr)
++                else:
++                    _arr = _entry[1]
++                return _arr.copy()
+         if getattr(obj, "get_bbox", None) is not None:
+             return obj.get_bbox()
+         return None

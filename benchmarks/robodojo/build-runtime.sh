@@ -49,6 +49,9 @@ if command -v nvidia-smi >/dev/null; then
   done < <(nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv,noheader 2>/dev/null || true)
 fi
 "${KIT_PYTHON}" -I -m roboscope_kit.licenses robodojo "$1" "${license_args[@]}"
+if [[ -n "${ROBODOJO_BASE_RUNTIME:-}" ]]; then
+  exec bash "${BUILDER_DIR}/build-reused-runtime.sh" "$1" "${ROBODOJO_BASE_RUNTIME}"
+fi
 mkdir -p "$1"
 INSTALL_ROOT="$(cd -- "$1" && pwd -P)"
 SOURCE_ROOT="${INSTALL_ROOT}/RoboDojo"
@@ -57,7 +60,7 @@ ENV_ROOT="${CONDA_ROOT}/envs/RoboDojo"
 TOOLS_ROOT="${INSTALL_ROOT}/tools"
 BUILD_TOOLS_ROOT="${INSTALL_ROOT}/build-tools"
 SOURCE_URL="https://github.com/RoboDojo-Benchmark/RoboDojo.git"
-SOURCE_COMMIT="f57e1633ffed59761bc8e568cfe7530c4b33381c"
+SOURCE_COMMIT="a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/24.11.3-2/Miniforge3-24.11.3-2-Linux-x86_64.sh"
 MINIFORGE_SHA256="65af53dad30b3fcbd1cb1d4ad62fd3a86221464754844544558aae3a28795189"
 
@@ -220,10 +223,13 @@ apply_once() {
 }
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/layout-shards.patch"
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/policy-bridge.patch"
-for name in async-video unpaced-render physics-threads control-state camera-sizes; do
+for name in unpaced-render physics-threads control-state bbox-cache camera-sizes deferred-batch-planner \
+    compact-physx-buffers; do
   apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/${name}.patch"
 done
 apply_once "${SOURCE_ROOT}/third_party/IsaacLab" "${BUILDER_DIR}/patches/isaaclab-deps.patch" 3
+install -m 0644 "${BUILDER_DIR}/roboscope.headless.exact.kit" \
+  "${SOURCE_ROOT}/third_party/IsaacLab/apps/roboscope.headless.exact.kit"
 install -d "${SOURCE_ROOT}/XPolicyLab/policy/RoboScopeKit"
 for file in __init__.py client.py deploy.py deploy.yml; do
   install -m 0644 "${BUILDER_DIR}/roboscope_policy/${file}" "${SOURCE_ROOT}/XPolicyLab/policy/RoboScopeKit/${file}"

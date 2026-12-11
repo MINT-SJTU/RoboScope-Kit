@@ -1958,13 +1958,16 @@ def robodojo_item(tmp_path, monkeypatch):
         (output / "_result.json").write_text(json.dumps({"eval_time": 1, "details": {"0": row}}))
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(worker.subprocess, "run", simulator)
+    monkeypatch.setattr(
+        worker, "_run_once",
+        lambda command, root, env, log, log_path, gate: simulator(command, root, env).returncode,
+    )
     args = SimpleNamespace(
         worker_id=0, gpu_id="0", policy_socket=tmp_path / "policy.sock", benchmark_root=root,
         action_representation="robodojo.x5-joint-v1", benchmark_python=Path("/env/bin/python"),
         output_dir=tmp_path / "output", step_observation_updates=False, observation_queue_size=0,
         camera_size=[], async_video=False, unpaced_render=False, control_state_reuse=False,
-        physics_threads=None,
+        physics_threads=None, envs_per_worker=1, observation_stride=1,
     )
     item = WorkItem(
         ordinal=0, item_id="item", group_id="item", expected_results=1,
@@ -2043,7 +2046,11 @@ def test_robodojo_worker_fails_fast_with_diagnosis_on_blackwell_595_scenedb_cras
         stdout.write("[Fatal] 001: librtx.scenedb.plugin.so!_M_realloc_insert+0x123ef\n")
         return SimpleNamespace(returncode=-11)
 
-    monkeypatch.setattr(worker.subprocess, "run", crashing_sim)
+    monkeypatch.setattr(
+        worker, "_run_once",
+        lambda command, root, env, log, log_path, gate: crashing_sim(
+            command, root, env, log, None).returncode,
+    )
     monkeypatch.setattr(
         worker, "_detect_blackwell_595_gpu",
         lambda gpu_id: ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", "12.0", "595.99.02"),
@@ -2053,7 +2060,7 @@ def test_robodojo_worker_fails_fast_with_diagnosis_on_blackwell_595_scenedb_cras
         action_representation="robodojo.x5-joint-v1", benchmark_python=Path("/env/bin/python"),
         output_dir=tmp_path / "output", step_observation_updates=False, observation_queue_size=0,
         camera_size=[], async_video=False, unpaced_render=False, control_state_reuse=False,
-        physics_threads=None,
+        physics_threads=None, envs_per_worker=1, observation_stride=1,
     )
     item = WorkItem(
         ordinal=0, item_id="item", group_id="item", expected_results=1,

@@ -100,7 +100,7 @@ UNCHANGED = {
     "roboinf": "453a021a533a4f51ba41aab63ce0b1d17d64f46e39b94934c8167b8c316ce5ae",
     "calvin": "6d955dc59b9924f9ec78ccb5f7b85210b72137d5fb73099b1e14f517d2de143d",
     "metaworld": "762c688f13fc5d91306264980c2a5925cff667e4d0a109bb083a67a7f9089911",
-    "robodojo": "c879104ac14cc5f61b3801f56644736ed30a24d9d51e136a8a4132dd6c1d2e98",
+    "robodojo": "33e8aa8aa47a53e146c6118e143f54c81c7e28352b34d196923fe3ca4922f552",
     "rlbench": "545dca0931f3505e281b706f93b2b42021a8e510d3b5ba2a349e44be1b469162",
     "robomimic": "0104298793eaccb7359838e0b869628847f1ef8df44e4af2f7c959c3a98cb6e5",
     "maniskill": "9d66701aade089ece6c7e53321579ed5dd502e6d3e53e56ad1818b07a3038f99",
@@ -118,7 +118,7 @@ def test_default_workload_is_unchanged(runtime, benchmark):
         replica_socket=runtime.tmp / "s.sock", queue_dir=runtime.tmp / "q", state_dir=runtime.tmp / "state",
         output_dir=runtime.tmp / "out", execution_contract=SimpleNamespace(
             action_representation=action, image_sizes={}, step_observation_updates=False,
-            observation_stride=1, policy_name=None))
+            observation_stride=1, interactive=False, policy_name=None))
     for suite in runtime.load(benchmark).supported_suites[BenchmarkName(benchmark)]:
         factory, manifest = benchmark_factory(BenchmarkName(benchmark)), runtime.load(benchmark)
         request = runtime.request(benchmark, suite)
