@@ -50,15 +50,24 @@ index 501b741..b493aeb 100644
              return np.eye(3, dtype=np.float64)
          width, height = args_info["resolution"]
 diff --git a/utils/save_file.py b/utils/save_file.py
-index 51245a1..027e87f 100644
+index 4b4edf2..bce290e 100644
 --- a/utils/save_file.py
 +++ b/utils/save_file.py
-@@ -69,6 +69,8 @@ class VideoStreamWriter:
-                 str(fps),
-                 "-i",
-                 "-",
-+                # yuv420p needs even dimensions; pad odd negotiated sizes by one pixel.
-+                *(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"] if width % 2 or height % 2 else []),
-                 "-pix_fmt",
-                 "yuv420p",
-                 "-vcodec",
+@@ -70,8 +70,6 @@ class VideoStreamWriter:
+             raise ValueError("height and width must be integers")
+         if height_value <= 0 or width_value <= 0:
+             raise ValueError("height and width must be positive")
+-        if height_value % 2 or width_value % 2:
+-            raise ValueError("height and width must be even when using yuv420p output")
+         if not math.isfinite(fps_value) or fps_value <= 0:
+             raise ValueError("fps must be a finite positive number")
+         try:
+@@ -122,6 +120,8 @@ class VideoStreamWriter:
+             str(self.fps),
+             "-i",
+             "-",
++            # yuv420p needs even dimensions; pad odd negotiated sizes by one pixel.
++            *(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"] if self.width % 2 or self.height % 2 else []),
+             "-pix_fmt",
+             "yuv420p",
+             "-vcodec",

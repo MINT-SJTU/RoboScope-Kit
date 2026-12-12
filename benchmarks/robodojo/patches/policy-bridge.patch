@@ -1,20 +1,30 @@
+diff --git a/src/eval_client/eval_env.py b/src/eval_client/eval_env.py
+index 28ac2db..186418b 100644
 --- a/src/eval_client/eval_env.py
 +++ b/src/eval_client/eval_env.py
-@@ -5,7 +5,7 @@
- import json
+@@ -4,7 +4,7 @@ import inspect
  import os
+ from pathlib import Path
  
 -from client_server.ws.model_client import WsModelClient
 +from XPolicyLab.policy.RoboScopeKit.client import WsModelClient
  import numpy as np
  import transforms3d as t3d
  import websockets
-@@ -814,6 +814,8 @@
-                     "layout_id": int(self.env_seeds[env_idx]),
-                     "success": bool(self.success[env_idx]),
-                     "score": episode_score,
-+                    "roboscope_steps": int(self.take_action_cnt[env_idx]),
-+                    "roboscope_elapsed_s": self._roboscope_episode_elapsed_s,
-                 }
-                 video_path = os.path.join(self.save_dir, f"episode_{index:07d}.mp4")
-                 self.save_video(env_idx, video_path, tag)
+@@ -953,7 +953,15 @@ def create_eval_env(config, app, resume_state=None, **kwargs):
+                     1.0 if success else (float(process_scores[env_idx]) / 100.0 if process_scores is not None else 0.0)
+                 )
+                 index = len(self.eval_result["details"]) + len(records)
+-                records.append({"layout_id": int(self.env_seeds[env_idx]), "success": success, "score": score})
++                records.append(
++                    {
++                        "layout_id": int(self.env_seeds[env_idx]),
++                        "success": success,
++                        "score": score,
++                        "roboscope_steps": int(self.take_action_cnt[env_idx]),
++                        "roboscope_elapsed_s": getattr(self, "_roboscope_episode_elapsed_s_by_env", {}).get(env_idx, getattr(self, "_roboscope_episode_elapsed_s", 0.0)),
++                    }
++                )
+                 videos.append((env_idx, index, "success" if success else "fail"))
+ 
+             self._commit_batch(records, videos)

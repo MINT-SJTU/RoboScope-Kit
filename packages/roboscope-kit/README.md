@@ -421,6 +421,12 @@ RoboTwin accepts a positive observation stride. The default is 1, so every new a
 observation. Randomized lighting, the viewer, video logging, and point-cloud observations always render
 every step, whatever stride you declare.
 
+RoboDojo accepts a positive observation stride too. It applies to `step_observation_updates`: `observe()`
+receives every Nth control-step observation, and `act()` still receives the first observation of each chunk.
+RTX rendering still runs on every step (`render_for_capture()`) so temporal renderer state matches upstream,
+while skipped intermediate steps omit GPU-to-CPU readbacks and RoboDojo's native video frame writes (so native
+videos contain only sampled steps).
+
 ### Camera image sizes
 
 A Policy may list the camera sizes it accepts as `(height, width)`, most preferred first. The runtime
@@ -582,21 +588,25 @@ shard merging.
 ## CUDA MPS (opt-in)
 
 `--cuda-mps` runs the Policy replicas under NVIDIA CUDA MPS, so replicas sharing a GPU run their kernels
-concurrently instead of taking turns. It is off by default. With it, the runtime:
+concurrently instead of taking turns. A benchmark whose manifest sets `simulator_cuda_mps` (RoboDojo) also runs
+its simulators under it. It is off by default. With it, the runtime:
 
 - starts a private `nvidia-cuda-mps-control` daemon for the visible GPUs with 100% active-thread access, and
   refuses to start if another MPS daemon or server is already running;
-- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client
-  (simulator Workers are not attached);
+- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client;
+- with `simulator_cuda_mps`, gives each Worker the daemon's client environment, which its simulators inherit,
+  and stops their MPS clients through the daemon before stopping the Worker; a simulator connects only once it
+  starts, so its attachment is not checked;
 - runs autotune and the scored pass in the same mode, so `K`/`g` are tuned for MPS;
 - stops a replica's MPS clients through the daemon before stopping or rebuilding it, and shuts the daemon
   down when the run ends;
 - writes daemon logs to `<output-dir>/cuda-mps/` and records the session under `cuda_mps` in `result.json`
-  (`{"enabled": false}` when off).
+  (`{"enabled": false}` when off), with `simulator_workers` telling whether Workers were attached.
 
 The GPU must be in Default or Exclusive-Process compute mode, and the host must provide
-`nvidia-cuda-mps-control`. Replicas pick their GPU by ordinal within the daemon's devices, so a Policy must
-not change `CUDA_VISIBLE_DEVICES`.
+`nvidia-cuda-mps-control`. Replicas and attached simulators pick their GPU by ordinal within the daemon's
+devices, so a Policy must not change `CUDA_VISIBLE_DEVICES`. Under MPS, a fatal GPU error in one client can
+affect the other clients on the same GPU, simulators included.
 
 ## RoboTwin Policy transport
 
@@ -672,7 +682,8 @@ runtime assets (including RoboTwin's seed cache). For MetaWorld, the merge reads
 each shard recorded in its `evaluation-config.json` and requires every shard to match.
 
 The merged `result.json` contains only counts (successes, episodes, steps) plus each shard's provenance and
-`result.json` SHA-256. Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
+`result.json` SHA-256, and the shards' `excluded` episodes, which a benchmark's own evaluator did not count
+(RoboDojo). Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
 cross-instance speedup against the whole job's wall-clock time.
 
 Where neither the benchmark runtime nor the record trees are available, merge from the shard `result.json`

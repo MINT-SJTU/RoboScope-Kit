@@ -1,0 +1,165 @@
+# Headless Isaac Lab camera experience for RoboScope Kit RoboDojo evaluations.
+# Keeps the exact RTX rendering quality and Fabric/PhysX settings of isaaclab.python.kit,
+# while omitting the unused 1280x720 editor viewport and GUI editor extensions.
+
+[package]
+title = "RoboScope Headless Exact Camera"
+description = "Headless Isaac Lab camera experience with exact default RTX quality and no GUI editor windows/viewport"
+version = "2.3.2"
+keywords = ["experience", "app", "isaaclab", "python", "camera", "minimal"]
+
+[dependencies]
+"isaaclab.python.headless" = {}
+"isaacsim.core.nodes" = {}
+"isaacsim.core.simulation_manager" = {}
+"isaacsim.core.throttling" = {}
+"isaacsim.replicator.behavior" = {}
+"isaacsim.robot.manipulators" = {}
+"isaacsim.robot.policy.examples" = {}
+"isaacsim.robot.schema" = {}
+"isaacsim.robot.wheeled_robots" = {}
+"isaacsim.sensors.camera" = {}
+"isaacsim.sensors.physics" = {}
+"isaacsim.sensors.physx" = {}
+"isaacsim.sensors.rtx" = {}
+"isaacsim.storage.native" = {}
+"isaacsim.asset.importer.mjcf" = {}
+"isaacsim.asset.importer.urdf" = {version = "2.4.31", exact = true}
+"omni.physx.bundle" = {}
+"omni.physx.tensors" = {}
+"omni.replicator.core" = {}
+"omni.replicator.replicator_yaml" = {}
+"omni.syntheticdata" = {}
+"omni.anim.curve.core" = {}
+"omni.graph.action" = {}
+"omni.graph.core" = {}
+"omni.graph.nodes" = {}
+"omni.graph.scriptnode" = {}
+"omni.hydra.rtx" = {}
+"omni.kit.material.library" = {}
+"omni.kit.primitive.mesh" = {}
+"omni.kit.raycast.query" = {}
+"omni.kit.stage_template.core" = {}
+"omni.kit.viewport.rtx" = {}
+"omni.physics.stageupdate" = {}
+"omni.rtx.settings.core" = {}
+"omni.usd.schema.metrics.assembler" = {}
+"omni.warp.core" = {}
+
+[settings.isaaclab]
+cameras_enabled = true
+
+[settings]
+app.versionFile = "${exe-path}/VERSION"
+app.folder = "${exe-path}/"
+app.name = "Isaac-Sim"
+app.version = "5.1.0"
+
+### FSD (exact match with isaaclab.python.kit)
+app.useFabricSceneDelegate = true
+rtx.hydra.readTransformsFromFabricInRenderDelegate = true
+app.enableStdoutOutput = false
+isaac.startup.ros_bridge_extension = ""
+
+# Exact match with isaaclab.python.kit rendering settings (no quality cuts)
+rtx-transient.dlssg.enabled = false
+rtx.hydra.mdlMaterialWarmup = true
+omni.replicator.asyncRendering = false
+app.asyncRendering = false
+app.asyncRenderingLowLatency = false
+exts."omni.renderer.core".present.enabled = false
+exts."omni.kit.renderer.core".present.enabled = false
+renderer.multiGpu.maxGpuCount = 1
+renderer.asyncInit = true
+renderer.gpuEnumeration.glInterop.enabled = false
+exts."omni.usd".locking.onClose = false
+foundation.verifyOsVersion.enabled = false
+
+# Zero-delay camera sync; keep rateLimitEnabled=true so unpaced_render controls pacing.
+app.updateOrder.checkForHydraRenderComplete = 1000
+app.renderer.waitIdle = true
+app.hydraEngine.waitIdle = true
+app.runLoops.main.rateLimitEnabled = true
+app.audio.enabled = false
+app.vulkan = true
+app.profilerBackend = "nvtx"
+exts."omni.replicator.core".Orchestrator.enabled = false
+metricsAssembler.changeListenerEnabled = false
+
+[settings.app]
+content.emptyStageOnStart = true
+fastShutdown = true
+file.ignoreUnsavedOnExit = true
+gatherRenderResults = true
+player.useFixedTimeStepping = true
+settings.fabricDefaultStageFrameHistoryCount = 3
+settings.persistent = true
+
+[settings.app.python]
+interceptSysStdOutput = false
+logSysStdOutput = false
+
+[settings.app.renderer]
+skipWhileMinimized = false
+sleepMsOnFocus = 0
+sleepMsOutOfFocus = 0
+
+[settings.persistent]
+app.primCreation.DefaultXformOpOrder = "xformOp:translate, xformOp:orient, xformOp:scale"
+app.primCreation.DefaultXformOpType = "Scale, Orient, Translate"
+app.primCreation.typedDefaults.camera.clippingRange = [0.01, 10000000.0]
+app.primCreation.DefaultXformOpPrecision = "Double"
+app.primCreation.DefaultRotationOrder = "ZYX"
+app.primCreation.PrimCreationWithDefaultXformOps = true
+app.stage.timeCodeRange = [0, 1000000]
+app.stage.upAxis = "Z"
+physics.visualizationDisplayJoints = false
+physics.visualizationSimulationOutput = false
+physics.resetOnStop = true
+renderer.startupMessageDisplayed = true
+resourcemonitor.timeBetweenQueries = 100
+simulation.defaultMetersPerUnit = 1.0
+omni.replicator.captureOnPlay = true
+
+[settings.physics]
+autoPopupSimulationOutputWindow = false
+updateToUsd = false
+updateParticlesToUsd = false
+updateVelocitiesToUsd = false
+updateForceSensorsToUsd = false
+outputVelocitiesLocalSpace = false
+useFastCache = false
+visualizationDisplayJoints = false
+fabricUpdateTransformations = false
+fabricUpdateVelocities = false
+fabricUpdateForceSensors = false
+fabricUpdateJointStates = false
+fabricUseGPUInterop = true
+
+[settings.exts."omni.kit.registry.nucleus"]
+registries = [
+    { name = "kit/default", url = "https://ovextensionsprod.blob.core.windows.net/exts/kit/prod/107/shared" },
+    { name = "kit/sdk", url = "https://ovextensionsprod.blob.core.windows.net/exts/kit/prod/sdk/${kit_version_short}/${kit_git_hash}" },
+    { name = "kit/community", url = "https://dw290v42wisod.cloudfront.net/exts/kit/community" },
+]
+
+[settings.app.exts]
+folders = [
+    "${exe-path}/exts",
+    "${exe-path}/extscore",
+    "${exe-path}/../exts",
+    "${exe-path}/../extsDeprecated",
+    "${exe-path}/../extscache",
+    "${exe-path}/../extsPhysics",
+    "${exe-path}/../isaacsim/exts",
+    "${exe-path}/../isaacsim/extsDeprecated",
+    "${exe-path}/../isaacsim/extscache",
+    "${exe-path}/../isaacsim/extsPhysics",
+    "${app}",
+    "${app}/../source",
+]
+
+[settings]
+persistent.isaac.asset_root.default = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1"
+persistent.isaac.asset_root.cloud = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1"
+persistent.isaac.asset_root.nvidia = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1"

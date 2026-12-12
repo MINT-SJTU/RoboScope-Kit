@@ -27,7 +27,25 @@ The `arx_x5` suite contains the 42 base simulation tasks at the pinned RoboDojo 
 `arx_x5_randomized` contains the 12 additional randomized variants. The manifest records each task's
 upstream default of 25 or 50 layouts and uses seed 1. `--episodes` can request a smaller common prefix,
 and `--tasks` selects tasks; requests above a selected task's limit are rejected. Work is divided into non-overlapping fixed-layout
-shards. A shard missing a layout or returning incomplete results fails rather than reporting a partial run.
+shards, ordered by descending `TASK_STEP_LIMITS[task] * count` so long-horizon tasks launch first on cold runs
+(`--run-cache off`). A shard returning an invalid or inconsistent result fails rather than reporting a partial run.
+
+The simulator abandons a layout after a PhysX break or an unstable reset. The Worker evaluates such a layout
+again, up to three passes per shard. A layout RoboDojo still does not evaluate after the last pass is excluded,
+as RoboDojo's own evaluation leaves it out: it is neither a success nor a failure, the run completes, and
+`result.json` lists it under `excluded` (task, `layout_id`, reason `not_evaluated_by_robodojo`) and counts it
+in `result.excluded_episodes`; success rates count evaluated episodes only. Episodes that raise inside the
+simulator count as failed episodes, recording `error` in metadata.
+
+Isaac Sim does not exit when Vulkan runs out of GPU memory; it waits in an error dialog. The Worker watches the
+native log for `ERROR_OUT_OF_DEVICE_MEMORY`, stops the simulator and reports an OOM, so the Kit lowers the GPU's
+concurrency and requeues the shard.
+
+Simulators start through per-GPU start slots (`simulator_start_slots`, default 2; 0 disables the gate): at most
+that many simulators on the same GPU are between launch and 15 s after their first observation, avoiding the
+colour cast that can appear when five or more simulators initialize concurrently. With
+`simulator_start_free_gpu_mib` (default 0, off), a simulator also waits until its GPU has that much free memory
+for each simulator currently starting on that GPU.
 
 The Policy receives `images.head`, `images.left_wrist`, and `images.right_wrist` as RGB uint8 arrays,
 `language.instruction` as a string, and `state.joints` as 14 float32 values ordered as six left-arm joints,
@@ -49,12 +67,56 @@ the cameras, observations and videos are unchanged. A Policy that needs every in
 declare `step_observation_updates=("robodojo",)` and implement `observe(Observation)`: `act()` receives the
 first observation of a chunk, and `observe()` receives the intermediate observations in step order.
 
-The manifest also exposes the experimental `async_video`, `unpaced_render`, and `control_state_reuse`
-switches, plus `physics_threads` (1, 4 or 8). They are disabled by default. `observation_queue_size` defaults
-to 0 (synchronous) and can be set to 1–10 for bounded asynchronous observation delivery when the Policy
-declares step updates. Pending updates finish before the next `act()` or episode end. These candidates
-originate in @QLL-CCDD's RoboDojo work and should be evaluated for correctness and throughput for the
-intended workload.
+The manifest enables the following pixel- and physics-equivalent runtime optimizations by default:
+
+- `headless_experience`: passes `third_party/IsaacLab/apps/roboscope.headless.exact.kit` via `--experience`,
+  preserving the exact RTX renderer, FSD and PhysX settings of `isaaclab.python.kit` while dropping the unused
+  1280 × 720 editor viewport and ~25 GUI/USD-listener extensions. This halves per-step Vulkan RTX pixels and
+  reduces Vulkan↔CUDA MPS preemption.
+- `deferred_batch_planner`: constructs each arm's `CuroboPlanner` (and its batch motion planner) lazily on first
+  `ik_solver`/`planner` lookup instead of at startup. Joint-position Policies (`robodojo.x5-joint-v1`) skip
+  cuRobo's ~15 s startup graph warm-up and ~1.8–2 GB VRAM; end-effector Policies
+  (`robodojo.x5-ee-compact-quat-v1`) build the identical planner on first `solve_ik`.
+- `compact_physx_buffers`: sizes PhysX's GPU buffers for one table instead of Isaac Lab's defaults for thousands
+  of environments (~1.4–2 GB less per simulator). Every physics step verifies peak usage against each capacity
+  and raises if exceeded (audited across all 54 tasks; highest peak utilization is 15.2% on
+  `gpu_collision_stack_size`).
+- `unpaced_render` and `control_state_reuse`: remove artificial render `nanosleep` pacing, batch per-substep
+  gripper/arm control reads and tensor uploads (`fast-inner-loop.patch`), compute `RigidObject`/`ArticulationObject`
+  local poses by direct `env_origin` translation subtraction instead of 4×4 matrix solves, and vectorize the
+  `Articulation` NaN endpose guard (`j_max_diff = 0.000000`).
+- `bbox-cache.patch`: caches static `oriented_bbox.vertices` arrays in `LayoutManager.get_instance_bbox_vertices`
+  (cleared on `clear_object_records`), eliminating per-step `deepcopy()` of object metadata dicts.
+- Strided intermediate render-only step: when a Policy declares `observation_strides={"robodojo": N}` with
+  `N > 1`, skipped intermediate steps call `obs_manager.render_for_capture()` directly instead of `get_obs()`,
+  preserving every-step RTX temporal state while omitting unused GPU-to-CPU readbacks, deep copies, and
+  intermediate native video frame writes.
+- `simulator_cuda_mps`: lets `roboscope eval --cuda-mps` run RoboDojo simulator Workers (not only Policy
+  replicas) under the run's CUDA MPS daemon so small GPU PhysX kernels run concurrently instead of time-slicing.
+  Without `--cuda-mps` it has no effect.
+
+When `--eval-mode fast` is requested (`--eval-mode strict` leaves all of the following off), the manifest
+additionally enables:
+
+- `fast_envs_per_worker` (default `3`): runs up to 3 layouts per Isaac Sim process via `eval_one_episode_batch`
+  while keeping CPU PhysX (`fast_gpu_physx: false`) across all 54 tasks; any layout missed by a batched pass is
+  automatically retried one-by-one at `--num_envs 1`.
+- `fast_reset` (default `true`): keeps all 300 stability-check steps and all 200 post-stability `sim_step(render=False)`
+  physics steps intact, replacing the 50 discarded intermediate reset renders/readbacks with 2 warmup renders.
+- `fast_render_warmup_frames` (default `3`, i.e., a 4-frame render window = 3 warmup + 1 observed, `4/10` at
+  `stride=10`): renders the last `N` intermediate steps before each observed step so RTX NRD/DLAA temporal
+  denoising converges (`head MAE 2.69/255`, wrist `1.77–1.92/255`, `j_max=0.000000`) while cutting 60% of
+  intermediate ray tracing. Higher-frequency policies (`observation_stride <= N + 1` or `chunk_len <= N + 1`,
+  e.g., observing every 2 or 4 steps) automatically render every step (`100%`) without extra configuration.
+  Configurable via `benchmark-manifest.json` or `ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES` (set `-1` to render
+  every step, `10/10`, `head MAE 1.60/255`).
+- Generic PyTorch TF32 (`PolicyServer`): enables `torch.backends.cuda.matmul.allow_tf32` and
+  `cudnn.allow_tf32` when `eval_mode == "fast"` without modifying model code (`ROBOSCOPE_FAST_TF32=0` opts out).
+
+The manifest also exposes `physics_threads` (default `null`; optional 1, 4 or 8) and `observation_queue_size`
+(default 0, synchronous; optional 1–10 for bounded asynchronous step observation delivery). Pending updates
+finish before the next `act()` or episode end. Several of these candidates originate in @QLL-CCDD's RoboDojo
+work.
 
 The simulator source, IsaacLab, CuRobo, XPolicyLab, package constraints, and the asset dataset are pinned
 by the build script. Its submodule selections keep the upstream installer's `--remote` updates at those
@@ -92,3 +154,105 @@ Profiled with the Kit's `--profile`; how to run and read a capture is in the
   spent outside the GPU: the simulator's CPU work and the synchronization and waiting between kernels. To
   raise RoboDojo throughput, work on the simulator side; more GPU work will not help. This matches the
   earlier manual `nsys` measurement of about 11%.
+
+### 2026-12-11: `Simate_beta` end-to-end profiling and 100%-equivalent optimization stack
+
+Measured on a Google Colab VM (1× NVIDIA RTX PRO 6000 Blackwell 96 GB, driver 580.82.07, 48 logical CPUs)
+with RoboDojo `a2bf7a7e` (assets `72891601`), Isaac Sim 5.1, and real
+[`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) (`0738aab5`, `--observation-stride 10`,
+`OMP_NUM_THREADS=4 MKL_NUM_THREADS=4`, `--run-cache off`).
+
+#### Hardware PMU and pipeline profiling
+
+Nsight Systems Blackwell GB20x hardware PMU counters (`--gpu-metrics-set=gb20x`, 35 s steady-state window),
+per-stage 10-step chunk timers, and `py-spy --native` showed that `nvidia-smi`'s 99% GPU utilization hid low true
+SM issue (<20%), low DRAM bandwidth (<10%), and 82.8% idle CPU:
+
+| Metric (mean / med / p90) | `K=1, G=1` before | `K=6, G=2 + MPS` before | `K=6, G=2 + MPS` after (`headless.exact` + `bbox` + `csr`) |
+|---|---:|---:|---:|
+| **GR Active** (`nvidia-smi` view) | 53.2% / 59% / 100% | 95.6% / 99% / 100% | 93.1% / 99% / 100% |
+| **SMs Active** | 25.5% / 1% / 88% | 50.9% / — / — | **53.2% / 56% / 97%** |
+| **SM Issue** | 9.6% / 1% / 35% | 17.4% / 11% / — | **18.5% / 11% / 48%** |
+| **Compute Warps in Flight** | 9.7% / 1% / 32% | — | **23.6% / 16% / 67%** |
+| **Tensor Active** | 0.6% / 0% / 1% | 1.2% (FP32 SGEMMs) | — |
+| **DRAM Read / Write BW** | 4.0% / 4.4% | 7.8% / 9.1% | 7.6% / 9.0% |
+| **PCIe RX / TX** | 0.8% / 1.0% | 1.8% | — |
+| **CUDA kernel launch rate** | 37,501 /s | 61,170 /s | — |
+
+**CUDA kernel & sync inflation under multi-worker Vulkan↔CUDA MPS preemption (before `headless.exact`):**
+
+| Process & metric | `K=1, G=1` | `K=6, G=2 + MPS` (before) | Slowdown |
+|---|---:|---:|---:|
+| Sim PhysX `artiSolveInternalConstraints` | 25.6 µs | 42.7–46.4 µs | **1.8×** |
+| Sim PhysX mean kernel duration | 6.1 µs (874k / 35 s) | 8.4–13.4 µs | **1.8×** |
+| Policy `Simate_beta` GEMM `Kernel2` | 93.7 µs | 163.5–172.1 µs | **1.8×** |
+| Policy `sgemm_largek_lds64` | 143.2 µs | 143.6–342.6 µs | up to **2.4×** |
+| Policy `cudaStreamSynchronize` | 880 µs (5,399 / 35 s) | **2,794–2,864 µs** | **3.2×** |
+
+**10-step chunk stage breakdown (`K=6, G=2 + MPS`, same 3 tasks back-to-back):**
+
+| Task | Before: `take_act` / `render` / `act_rpc` (chunk) | After (`headless.exact`+`bbox`+`csr`): `take_act` / `render` / `act_rpc` (chunk) | Gain |
+|---|---|---|---|
+| `build_tower` | 162.1 / 77.5 / 959.0 ms (3,355 ms → 2.98 sps) | **107.1 / 58.5 / 671.7 ms** (2,331 ms → **4.29 sps**) | **1.44×** |
+| `classify_objects` | 175.9 / 78.9 / 946.5 ms (3,495 ms → 2.86 sps) | **153.5 / 66.1 / 803.7 ms** (3,002 ms → **3.33 sps**) | **1.16×** |
+| `cover_blocks` | 192.9 / 84.0 / 934.3 ms (3,703 ms → 2.69 sps) | **155.5 / 74.5 / 705.2 ms** (3,014 ms → **3.32 sps**) | **1.23×** |
+| **6-task aggregate share (after)** | — | **`10× take_act` 53.1% / `act_rpc` 25.2% / `10× render` 21.5%** | 19.7 sps steady |
+
+**Root causes identified and fixed:**
+
+- **Vulkan RTX ↔ CUDA MPS preemption & unused 1280 × 720 editor viewport:** CUDA MPS multiplexes PhysX and
+  `Simate_beta` CUDA contexts, not Vulkan RTX. Under `--headless`, RoboDojo still launched GUI `isaaclab.python.kit`,
+  rendering an unused 1280 × 720 editor viewport every step (0.92M → 1.84M pixels) plus ~25 GUI/USD-listener
+  extensions. Removing them in `roboscope.headless.exact.kit` cut `Simate_beta` `act()` RPC latency by 27%
+  (959 → 672 ms) with zero Policy changes.
+- **Eager cuRobo planner startup:** `py-spy --native` showed 92.2%–93.6% of startup time in
+  `RobotManager._setup_planner → CuroboPlanner GraphExecutor._initialize`. Deferring construction via
+  `_LazyPlannerMap` cut single-shard startup from 48.3 s to 26.6 s (-45%) and simulator peak VRAM from ~9.6 GB to
+  5.48 GiB.
+- **Per-step `deepcopy()` in `LayoutManager.get_instance_bbox_vertices`:** accounted for 41.4% of simulator CPU in
+  late `cover_blocks`; eliminated by `bbox-cache.patch`.
+- **Strided intermediate `get_obs()` overhead:** calling `obs_manager.render_for_capture()` on skipped steps with
+  `unpaced_render` sped up `K=1` by 1.16× while keeping identical RTX temporal state.
+- **Kit-integrated `--cuda-mps` (`16 tasks × 2 episodes`, `K=6, G=2`):** cut evaluation time from 3,006 s
+  (8.11 steps/s) to 2,095 s (11.55 steps/s, **1.43×** e2e / **1.61×** in-episode) with identical 7/32 successes.
+
+#### Open-loop pixel and physics equivalence
+
+Replaying identical `Simate_beta` action chunks on `cover_blocks` layout 0 with the full optimization stack versus
+baseline `a2bf7a7e`:
+
+- **Joint positions (`state.joints`)**: `max |Δ| = 0.000000` at steps 0–50.
+- **Camera frames at step 50 (`head / left_wrist / right_wrist`)**: full stack vs baseline MAE
+  `0.393 / 0.282 / 0.294` (p99 `2.0`), matching two identical baseline repeats (`0.388 / 0.283 / 0.295`, p99 `2.0`);
+  800-step open-loop evaluation runs in `84.3 s` vs `128.5 s` (`1.52×`, 0 failures).
+- **End-effector smoke test** (`robodojo.x5-ee-compact-quat-v1` on `align_blocks`): verified lazy `CuroboPlanner`
+  creation on first `solve_ik` (200 steps, 0 failures).
+- **Manifest toggle verification** (`align_blocks`, 200 steps): `headless_experience: false` falls back to
+  `isaaclab.python.kit`; `unpaced_render: false` re-enables main-loop frame pacing (`13.14` → `11.19 steps/s`).
+
+#### Back-to-back A/B results (`Simate_beta`, RoboDojo `a2bf7a7e`, `--run-cache off`)
+
+| Scope & GPU budget | Optimized | Matched baseline (`a2bf7a7e`, pre-optimization defaults) | Eval time | Throughput | Speed-up | Equivalence |
+|---|---|---|---|---|---|---|
+| **12 long `arx_x5` tasks × 1 ep (48 GB budget)** | `K=5, G=1 + MPS` (43.0 GiB) | `K=3, G=1` (43.1 GiB) | **942.9 s** vs 1,371.7 s | **11.79** vs 8.05 steps/s | **1.46×** e2e (1.42× steady) | 3/12 vs 3/12 successes |
+| **16 `arx_x5` tasks × 2 eps (`--cuda-mps` isolation)** | `K=6, G=2 + MPS` (68.4 GiB) | `K=6, G=2` no MPS (68.6 GiB) | **2,095 s** vs 3,006 s | **11.55** vs 8.11 steps/s | **1.43×** e2e (1.61× in-ep) | 7/32 vs 7/32 successes |
+| **Single-worker (`cover_blocks` × 2 eps)** | `K=1, G=1` (5.48 GiB sim VRAM) | `K=1, G=1` (~9.6 GiB sim VRAM) | **161.1 s** vs 215.4 s (startup 26.6 vs 48.3 s) | **7.90** vs 6.36 in-ep steps/s | **1.34×** wall (-45% startup) | Exact steps (`531 + 532`), 2/2 vs 2/2 |
+| **All 42 `arx_x5` tasks × 3 layouts (126 eps, `strict`, 96 GB)** | `K=10, G=2 + MPS` (`simulator_cuda_mps=true`, `stride=10`, 90.6 GiB, 0 failures) | `K=6, G=2 + Policy-only MPS` (`simulator_cuda_mps=false`, `stride=1`, 88.0 GiB, 0 failures) | **5,590.5 s** (93.2 min) vs 9,115.9 s (151.9 min) | **14.82** vs 9.04 steps/s (**15.70** vs 8.95 steady) | **1.63×** eval time (**1.64×** throughput, **1.75×** steady) | 32/125 (25.6%, mean score 0.318) vs 32/125 (25.6%, mean score 0.319), 109/125 exact match, McNemar *p* = 1.0000; same 1 excluded layout (`deposit_coin-1-0001`) |
+| **All 42 `arx_x5` tasks × 3 layouts (126 eps, `fast` `4/10` default, 96 GB)** | `K=6, G=3 + MPS` (`N=3` CPU PhysX, `fast_reset`, `warmup=3`, TF32, 93.2 GiB, 0 failures) | Same `main`-parity baseline (`9,115.9 s`, `9.04 steps/s`, 32/125, mean score 0.319) | **2,257.8 s** (37.6 min) vs 9,115.9 s | **38.05** vs 9.04 steps/s | **4.04×** eval time (**4.21×** throughput, **2.48×** vs `strict`) | 29/126 (23.0%, mean score 0.316), 0 excluded; McNemar *p* = 0.6776 vs `main`, *p* = 0.6636 vs `strict`, *p* = 1.0000 vs `fast 10/10` |
+| **All 42 `arx_x5` tasks × 3 layouts (126 eps, `fast` `10/10` ablation, 96 GB)** | `K=6, G=3 + MPS` (`N=3` CPU PhysX, `fast_reset`, `warmup=-1`, TF32, 93.4 GiB, 0 failures) | Same `main`-parity baseline | **3,032.9 s** (50.5 min) vs 9,115.9 s | **27.83** vs 9.04 steps/s | **3.01×** eval time (**3.08×** throughput) | 29/126 (23.0%, mean score 0.310), 110/125 exact match, McNemar *p* = 0.6072 vs `main` |
+| **All 12 `arx_x5_randomized` tasks × 1 ep (`fast`, 96 GB)** | `K=6, G=2 + MPS` (`num_envs` auto-capped to `1`, 0 failures) | — (randomized fast-mode smoke) | 529.4 s | 18.21 steps/s | — | 3/12 (25.0%), 0 excluded, 0 overflows |
+| **All 12 `arx_x5_randomized` tasks × 1 ep (`strict`, 96 GB)** | `K=10, G=2 + MPS` (80.4 GiB) | — (54-task compact-buffer coverage) | 825.2 s | 10.55 steps/s | — | 5/12 (41.7%), 0 excluded, 0 overflows across all 54 tasks (<= 15.2% peak utilization) |
+
+**Denoiser warmup sweep (`arx_x5` 126 episodes, `K=6, G=3 + MPS`, `N=3` CPU PhysX + TF32):**
+
+| Render cadence (`warmup`) | Step 50 `head` / `lw` / `rw` MAE (p99) | Eval time | Throughput | Successes (mean score) | McNemar *p* vs `main` |
+|---|---:|---:|---:|---:|---:|
+| `10/10` (`w=-1`) | 1.60 (10) / 1.34 (8) / 1.29 (8) | 3,032.9 s | 27.83 steps/s | 29/126 (0.310) | 0.6072 |
+| **`4/10` (`w=3`, default)** | **2.69 (14) / 1.77 (10) / 1.92 (10)** | **2,257.8 s** | **38.05 steps/s** | **29/126 (0.316)** | **0.6776** |
+| `3/10` (`w=2`) | 3.38 (17) / 2.00 (10) / 2.05 (11) | 2,294.1 s | 37.79 steps/s | 20/126 (0.248) | 0.0042 |
+| `2/10` (`w=1`) | 4.41 (22) / 2.23 (11) / 2.45 (12) | 2,212.4 s | 38.76 steps/s | 25/126 (0.289) | 0.1185 |
+
+Below 3 warmup frames (`3/10` and `2/10`), RTX rendering is already hidden behind policy inference (no further wall-clock gain), while unconverged temporal denoising degrades closed-loop success (`3/10` *p* = 0.0042). At `4/10` (`w=3`), accuracy and mean score match `10/10` (*p* = 1.0000) and `main` (*p* = 0.6776) at **4.04×** speedup.
+
+- **Limits:** one run per configuration on one Blackwell 96 GB GPU model; all 126-episode arms ran fault-free
+  (0 worker failures, 0 OOM) against a `main`-parity baseline that retains Policy-only `--cuda-mps`.

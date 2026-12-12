@@ -6,11 +6,16 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import math
 import os
+import re
+import signal
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -20,6 +25,21 @@ from roboscope_kit.benchmark_specs import ROBODOJO_CAMERAS, BenchmarkName
 from roboscope_kit.licenses import accept_environment, how_to_accept, pending_licenses
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
+
+LAYOUT_PASSES = 3
+# Why a layout has no record: RoboDojo skips a layout it finds unstable at reset and abandons one whose
+# physics breaks, so its own evaluation reports fewer episodes. Neither is a success nor a failure.
+NOT_EVALUATED = "not_evaluated_by_robodojo"
+# Isaac reports a Vulkan allocation failure with this marker and then waits in an error dialog instead of
+# exiting, so the Worker watches the native log for it.
+OOM_MARKER = b"ERROR_OUT_OF_DEVICE_MEMORY"
+OOM_POLL_S = 5.0
+# A simulator that takes its first camera frames while several others are still starting can render them
+# with a colour cast. A start slot is held from the launch until this long after the first observation.
+START_HOLD_S = 15.0
+START_POLL_S = 0.5
+START_MEMORY_POLL_S = 5.0
+START_MEMORY_LOG_S = 60.0
 
 
 def parse_args() -> argparse.Namespace:
@@ -36,11 +56,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--queue-dir", type=Path, required=True)
     parser.add_argument("--worker-state-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--async-video", action="store_true")
     parser.add_argument("--unpaced-render", action="store_true")
     parser.add_argument("--control-state-reuse", action="store_true")
     parser.add_argument("--physics-threads", type=int, choices=(1, 4, 8))
+    parser.add_argument("--deferred-batch-planner", action="store_true")
+    parser.add_argument("--compact-physx-buffers", action="store_true")
+    parser.add_argument("--headless-experience", action="store_true")
+    parser.add_argument("--simulator-start-slots", type=int, default=0)
+    parser.add_argument("--simulator-start-free-gpu-mib", type=int, default=0)
+    parser.add_argument("--envs-per-worker", type=int, default=1)
+    parser.add_argument("--gpu-physx", action="store_true")
+    parser.add_argument("--fast-reset", action="store_true")
+    parser.add_argument("--render-warmup-frames", type=int, default=-1)
     parser.add_argument("--step-observation-updates", action="store_true")
+    parser.add_argument("--observation-stride", type=int, default=1)
     parser.add_argument("--observation-queue-size", type=int, choices=range(0, 11), default=0)
     parser.add_argument(
         "--camera-size", action="append", type=_camera_size, default=[],
@@ -49,7 +78,214 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.observation_queue_size and not args.step_observation_updates:
         parser.error("observation overlap requires step observation updates")
+    if args.simulator_start_slots < 0 or args.simulator_start_free_gpu_mib < 0:
+        parser.error("simulator start slots and free GPU memory must be nonnegative")
+    if args.simulator_start_free_gpu_mib and not args.simulator_start_slots:
+        parser.error("a free GPU memory requirement needs simulator start slots")
+    if args.observation_stride < 1:
+        parser.error("observation stride must be positive")
+    if args.envs_per_worker < 1:
+        parser.error("envs per worker must be positive")
+    if args.render_warmup_frames < -1:
+        parser.error("render warmup frames must be >= -1")
     return args
+
+
+def _descendants(pid: int) -> list[int]:
+    children: dict[int, list[int]] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parent = int(stat.read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(parent, []).append(int(stat.parent.name))
+    found, stack = [], [pid]
+    while stack:
+        for child in children.get(stack.pop(), []):
+            found.append(child)
+            stack.append(child)
+    return found
+
+
+def gpu_free_mib(gpu_id: str) -> int | None:
+    """Free memory of one GPU in MiB, or ``None`` when ``nvidia-smi`` does not report it."""
+
+    try:
+        output = subprocess.run(
+            ["nvidia-smi", f"--id={gpu_id}", "--query-gpu=memory.total,memory.used",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout
+        total, used = (int(value) for value in output.strip().splitlines()[0].split(","))
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+    return total - used
+
+
+def _gpu_slot_dir(output_dir: Path, gpu_id: str) -> Path:
+    """Per-GPU lock directory so multi-GPU runs do not share start slots or free-VRAM budgets across GPUs."""
+    token = re.sub(r"[^A-Za-z0-9_.-]+", "_", gpu_id.strip()) or "0"
+    return output_dir / "simulator-start-slots" / f"gpu-{token}"
+
+
+class StartGate:
+    """Let at most ``slots`` simulators on one GPU be starting at once; zero slots disables the gate.
+
+    The Workers on a GPU share ``directory``. A slot is an exclusive lock on one of its files, so a Worker
+    that dies releases its slot. With ``free_gpu_mib``, a simulator is also launched only when its GPU has
+    that much free memory for it and for every simulator launched from another slot on that GPU, whose
+    memory is still growing. The Workers decide this one at a time.
+    """
+
+    def __init__(self, directory: Path, slots: int, *, gpu_id: str = "0", free_gpu_mib: int = 0) -> None:
+        self.directory, self.slots = directory, slots
+        self.gpu_id, self.free_gpu_mib = gpu_id, free_gpu_mib
+        self._held: int | None = None
+        self._slot = -1
+
+    @property
+    def held(self) -> bool:
+        return self._held is not None
+
+    def _try_lock(self, slot: int) -> int | None:
+        descriptor = os.open(self.directory / f"slot-{slot}", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(descriptor)
+            return None
+        return descriptor
+
+    def _others_launched(self) -> int:
+        count = 0
+        for slot in range(self.slots):
+            if slot == self._slot:
+                continue
+            descriptor = self._try_lock(slot)
+            if descriptor is not None:
+                os.close(descriptor)
+            elif (self.directory / f"slot-{slot}").read_bytes():
+                count += 1
+        return count
+
+    def acquire(self, log=None) -> None:
+        if not self.slots or self.held:
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
+        while not self.held:
+            for slot in range(self.slots):
+                descriptor = self._try_lock(slot)
+                if descriptor is not None:
+                    os.ftruncate(descriptor, 0)
+                    self._held, self._slot = descriptor, slot
+                    break
+            else:
+                time.sleep(START_POLL_S)
+        next_log = time.monotonic()
+        while self.free_gpu_mib:
+            with open(self.directory / "launch", "a") as deciding:
+                fcntl.flock(deciding, fcntl.LOCK_EX)
+                free = gpu_free_mib(self.gpu_id)
+                needed = self.free_gpu_mib * (1 + self._others_launched())
+                if free is None or free >= needed:
+                    os.pwrite(self._held, b"launched", 0)
+                    return
+            if log is not None and time.monotonic() >= next_log:
+                next_log = time.monotonic() + START_MEMORY_LOG_S
+                print(f"[roboscope] waiting to start the simulator: GPU {self.gpu_id} has {free} MiB free, "
+                      f"{needed} MiB needed", file=log, flush=True)
+            time.sleep(START_MEMORY_POLL_S)
+
+    def release(self) -> None:
+        if self._held is not None:
+            os.ftruncate(self._held, 0)
+            os.close(self._held)
+            self._held, self._slot = None, -1
+
+
+def _run_once(command: list[str], root: Path, env: dict, log, log_path: Path, gate: StartGate) -> int:
+    first_observation = log_path.with_name(f"{log_path.stem}.first-observation-{uuid.uuid4().hex}")
+    env = {**env, "ROBOSCOPE_ROBODOJO_FIRST_OBSERVATION": str(first_observation)}
+    gate.acquire(log)
+    try:
+        log.flush()
+        position = log_path.stat().st_size
+        process = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+        release_at = next_scan = None
+        while True:
+            try:
+                return process.wait(timeout=START_POLL_S if gate.held else OOM_POLL_S)
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            if gate.held:
+                if release_at is None and first_observation.exists():
+                    release_at = now + START_HOLD_S
+                if release_at is not None and now >= release_at:
+                    gate.release()
+                if next_scan is not None and now < next_scan:
+                    continue
+            next_scan = now + OOM_POLL_S
+            with log_path.open("rb") as handle:
+                handle.seek(max(0, position - len(OOM_MARKER)))
+                chunk = handle.read()
+                position = handle.tell()
+            if OOM_MARKER in chunk:
+                for pid in [*_descendants(process.pid), process.pid]:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
+                process.wait()
+                # The marker text makes the Kit classify this Worker failure as an OOM, which lowers the GPU's
+                # concurrency and requeues the shard instead of retrying it at the same concurrency.
+                raise RuntimeError(
+                    f"RoboDojo simulator ran out of GPU memory: {OOM_MARKER.decode()}; see {log_path}"
+                )
+    finally:
+        gate.release()
+        first_observation.unlink(missing_ok=True)
+
+
+def _run_evaluator(
+    command: list[str], root: Path, env: dict, log, log_path: Path, gate: StartGate, gpu_id: str,
+) -> None:
+    # RoboDojo's resume manifest is keyed by run_id; preserve it across bounded
+    # restarts for the upstream PhysX fatal-restart exit codes.
+    for attempt in range(4):
+        returncode = _run_once(command, root, env, log, log_path, gate)
+        if returncode == 0:
+            return
+        log.flush()
+        with log_path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 8192))
+            tail = handle.read().decode("utf-8", errors="replace")
+        if "librtx.scenedb" in tail and (incompatible := _detect_blackwell_595_gpu(gpu_id)):
+            gpu_name, cap, driver = incompatible
+            raise RuntimeError(
+                f"RoboDojo crashed in Isaac Sim's RTX renderer (librtx.scenedb.plugin.so) on "
+                f"{gpu_name} (compute capability {cap}) with NVIDIA driver {driver}. "
+                "Isaac Sim 5.1 has a known ABI incompatibility with 595.x drivers on Blackwell "
+                "GPUs (NVIDIA issue #677); use NVIDIA driver 580.xx or a non-Blackwell RTX GPU. "
+                f"See {log_path}"
+            )
+        if returncode not in (99, 134, 139, -6, -11) or attempt == 3:
+            raise RuntimeError(f"RoboDojo evaluator exited {returncode}; see {log_path}\n{tail}")
+
+
+def _layout_rows(result_path: Path, layouts: list[int]) -> dict[int, dict]:
+    """Rows of one evaluator pass by layout; each must be one of the requested layouts, at most once."""
+
+    payload = json.loads(result_path.read_text(encoding="utf-8"))
+    details = payload.get("details")
+    if not isinstance(details, dict) or payload.get("eval_time") != len(details):
+        raise RuntimeError(f"RoboDojo returned an inconsistent result; see {result_path}")
+    rows = list(details.values())
+    ids = [row.get("layout_id") if isinstance(row, dict) else None for row in rows]
+    if len(set(ids)) != len(ids) or not set(ids) <= set(layouts):
+        raise RuntimeError(
+            f"RoboDojo returned incorrect layout IDs; expected a subset of {layouts}, got {ids}"
+        )
+    return {int(row["layout_id"]): row for row in rows}
 
 
 _CAMERA_NAMES = dict(ROBODOJO_CAMERAS)
@@ -188,15 +424,14 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             + how_to_accept(pending, "roboscope build robodojo", root.parent)
         )
 
-    run_id = f"roboscope-{uuid.uuid4().hex}"
-    output = root / "eval_result/RoboDojo" / task / "RoboScopeKit/arx_x5" / f"{seed}_roboscope" / run_id
-    result_path = output / "_result.json"
     logs = args.output_dir / "native-logs"
     logs.mkdir(parents=True, exist_ok=True)
     log_path = logs / f"worker-{args.worker_id:03d}-{item.item_id}.log"
     env = {
         **os.environ,
-        "CUDA_VISIBLE_DEVICES": args.gpu_id,
+        # The Kit sets the Worker's CUDA_VISIBLE_DEVICES to its GPU, or to the GPU's slot in the run's
+        # CUDA MPS session, whose client environment (CUDA_MPS_*) the simulator inherits here.
+        "CUDA_VISIBLE_DEVICES": os.environ.get("CUDA_VISIBLE_DEVICES", args.gpu_id),
         "PYTHONPATH": os.pathsep.join((str(root), str(root / "XPolicyLab"), str(kit_import_root()))),
         "PYTHONNOUSERSITE": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -206,9 +441,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION": args.action_representation,
         "ROBOSCOPE_ROBODOJO_STEP_UPDATES": "1" if args.step_observation_updates else "0",
         "ROBOSCOPE_ROBODOJO_OBSERVATION_QUEUE_SIZE": str(args.observation_queue_size),
-        "ROBODOJO_RUN_ID": run_id,
-        "ROBODOJO_LAYOUT_IDS": json.dumps(list(range(start, start + count))),
-        "EVAL_NUM": str(count),
+        "ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE": str(args.observation_stride),
         # The user accepted these terms, as checked above.
         **accept_environment(BenchmarkName.ROBODOJO),
         "ACCEPT_EULA": "Y",
@@ -218,73 +451,103 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     if tools.is_dir():
         env["PATH"] = os.pathsep.join((str(tools), env.get("PATH", os.defpath)))
     for name in (
-        "ROBODOJO_ASYNC_VIDEO", "ROBODOJO_UNPACED_RENDER", "ROBODOJO_CONTROL_STATE_REUSE",
+        "ROBODOJO_UNPACED_RENDER", "ROBODOJO_CONTROL_STATE_REUSE",
         "ROBODOJO_PHYSICS_THREADS", "ROBODOJO_CAMERA_RESOLUTIONS",
+        "ROBODOJO_DEFERRED_BATCH_PLANNER", "ROBODOJO_COMPACT_PHYSX_BUFFERS",
+        "ROBODOJO_SIM_DEVICE", "ROBODOJO_FAST_RESET", "ROBODOJO_EVAL_BATCH",
+        "ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES",
     ):
         env.pop(name, None)
     if args.camera_size:
         env["ROBODOJO_CAMERA_RESOLUTIONS"] = json.dumps(camera_resolutions(args.camera_size), sort_keys=True)
-    if args.async_video:
-        env["ROBODOJO_ASYNC_VIDEO"] = "1"
     if args.unpaced_render:
         env["ROBODOJO_UNPACED_RENDER"] = "1"
     if args.control_state_reuse:
         env["ROBODOJO_CONTROL_STATE_REUSE"] = "1"
     if args.physics_threads is not None:
         env["ROBODOJO_PHYSICS_THREADS"] = str(args.physics_threads)
+    if getattr(args, "deferred_batch_planner", False):
+        env["ROBODOJO_DEFERRED_BATCH_PLANNER"] = "1"
+    if getattr(args, "compact_physx_buffers", False):
+        env["ROBODOJO_COMPACT_PHYSX_BUFFERS"] = "1"
+    if getattr(args, "gpu_physx", False):
+        env["ROBODOJO_SIM_DEVICE"] = "cuda:0"
+    if getattr(args, "fast_reset", False):
+        env["ROBODOJO_FAST_RESET"] = "1"
+    warmup_frames = getattr(args, "render_warmup_frames", -1)
+    if warmup_frames >= 0:
+        env["ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES"] = str(warmup_frames)
+    gate = StartGate(
+        _gpu_slot_dir(args.output_dir, args.gpu_id), getattr(args, "simulator_start_slots", 0),
+        gpu_id=args.gpu_id, free_gpu_mib=getattr(args, "simulator_start_free_gpu_mib", 0),
+    )
     env = _omniverse_proxy_env(env)
     _note_first_ov_launch()
-    command = [
+    headless_experience = root / "third_party/IsaacLab/apps/roboscope.headless.exact.kit"
+    use_headless_experience = (
+        getattr(args, "headless_experience", False) and headless_experience.is_file()
+    )
+    base_command = [
         str(args.benchmark_python), "-u", str(root / "src/eval_client/main.py"),
-        "--task_name", task, "--env_cfg_type", "arx_x5", "--num_envs", "1",
+        "--task_name", task, "--env_cfg_type", "arx_x5",
         "--enable_cameras", "--kit_args",
         "--enable isaacsim.replicator.behavior --enable isaacsim.sensors.camera",
         "--device_id", "0", "--policy_name", "RoboScopeKit", "--port", "1",
         "--protocol", "ws", "--policy_server_url", "ws://localhost:1",
         "--additional_info", "roboscope", "--seed", str(seed), "--host", "localhost", "--headless",
+        *(("--experience", str(headless_experience)) if use_headless_experience else ()),
     ]
-    # RoboDojo's resume manifest is keyed by run_id; preserve it across bounded
-    # restarts for the upstream PhysX fatal-restart exit codes.
-    with log_path.open("w", encoding="utf-8") as log:
-        for attempt in range(4):
-            completed = subprocess.run(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
-            if completed.returncode == 0:
-                break
-            log.flush()
-            with log_path.open("rb") as handle:
-                handle.seek(0, os.SEEK_END)
-                handle.seek(max(0, handle.tell() - 8192))
-                tail = handle.read().decode("utf-8", errors="replace")
-            if "librtx.scenedb" in tail and (incompatible := _detect_blackwell_595_gpu(args.gpu_id)):
-                gpu_name, cap, driver = incompatible
-                raise RuntimeError(
-                    f"RoboDojo crashed in Isaac Sim's RTX renderer (librtx.scenedb.plugin.so) on "
-                    f"{gpu_name} (compute capability {cap}) with NVIDIA driver {driver}. "
-                    "Isaac Sim 5.1 has a known ABI incompatibility with 595.x drivers on Blackwell "
-                    "GPUs (NVIDIA issue #677); use NVIDIA driver 580.xx or a non-Blackwell RTX GPU. "
-                    f"See {log_path}"
-                )
-            if completed.returncode not in (99, 134, 139, -6, -11) or attempt == 3:
-                raise RuntimeError(
-                    f"RoboDojo evaluator exited {completed.returncode}; see {log_path}\n{tail}"
-                )
-
-    if not result_path.is_file():
-        raise RuntimeError(f"RoboDojo did not write results; see {log_path}")
-    payload = json.loads(result_path.read_text(encoding="utf-8"))
-    details = payload.get("details")
-    if not isinstance(details, dict) or payload.get("eval_time") != count:
-        raise RuntimeError(f"RoboDojo returned an incomplete shard; see {result_path}")
-    rows = list(details.values())
-    ids = [row.get("layout_id") for row in rows if isinstance(row, dict)]
+    configured_envs = max(1, int(getattr(args, "envs_per_worker", 1)))
+    # RoboDojo skips a layout it finds unstable at reset and abandons one whose physics breaks; with no
+    # spare seeds in a fixed shard, it returns without them. Evaluate the missing layouts again, which
+    # recovers transient cases; a layout still missing after the last pass is excluded, as RoboDojo's
+    # own evaluation leaves it out.
     expected = list(range(start, start + count))
-    if len(rows) != count or len(set(ids)) != count or sorted(ids) != expected:
-        raise RuntimeError(f"RoboDojo returned incorrect layout IDs; expected {expected}, got {ids}")
+    rows: dict[int, dict] = {}
+    result_paths = []
+    # Append, so a Worker that retries this item keeps the failed attempt's log.
+    with log_path.open("a", encoding="utf-8") as log:
+        for attempt in range(LAYOUT_PASSES):
+            missing = [layout for layout in expected if layout not in rows]
+            # Retry any layouts missed by a batched pass one-by-one so transient batch instability
+            # falls back cleanly to single-env evaluation.
+            num_envs = min(configured_envs, len(missing)) if attempt == 0 else 1
+            command = [*base_command, "--num_envs", str(num_envs)]
+            run_id = f"roboscope-{uuid.uuid4().hex}"
+            result_path = (
+                root / "eval_result/RoboDojo" / task / "RoboScopeKit/arx_x5" / f"{seed}_roboscope" / run_id
+                / "_result.json"
+            )
+            env.update({
+                "ROBODOJO_RUN_ID": run_id,
+                "ROBODOJO_LAYOUT_IDS": json.dumps(missing),
+                "EVAL_NUM": str(len(missing)),
+            })
+            if num_envs > 1:
+                env["ROBODOJO_EVAL_BATCH"] = "1"
+            else:
+                env.pop("ROBODOJO_EVAL_BATCH", None)
+            _run_evaluator(command, root, env, log, log_path, gate, args.gpu_id)
+            # RoboDojo exits 0 without a result file when it evaluated none of the requested layouts.
+            new_rows = {}
+            if result_path.is_file():
+                result_paths.append(str(result_path))
+                new_rows = _layout_rows(result_path, missing)
+            for layout in missing:
+                if layout in new_rows:
+                    rows[layout] = new_rows[layout]
+            if len(rows) == count:
+                break
+    excluded = [layout for layout in expected if layout not in rows]
     records = []
-    for row in rows:
-        layout = int(row["layout_id"])
+    for layout, row in sorted(rows.items()):
         success, steps = row.get("success"), row.get("roboscope_steps")
         score, elapsed = row.get("score"), row.get("roboscope_elapsed_s")
+        error = row.get("error")
+        if error is not None and success is False:
+            # RoboDojo records an episode that raised as a failed episode, without the Kit's step fields.
+            steps = steps if type(steps) is int else 0
+            elapsed = elapsed if isinstance(elapsed, (int, float)) else 0.0
         if (type(success) is not bool or type(steps) is not int or steps < 0
                 or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 1
                 or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0):
@@ -294,14 +557,21 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             success=success,
             steps=steps,
             elapsed_s=float(elapsed),
-            metadata={"task": task, "layout_id": layout, "score": float(score)},
+            metadata={"task": task, "layout_id": layout, "score": float(score),
+                      **({"error": str(error)} if error is not None else {})},
         ))
     return WorkResult(
         item_id=item.item_id,
         group_id=item.group_id,
         worker_id=args.worker_id,
         records=tuple(records),
-        metadata={"task": task, "result_path": str(result_path), "log_path": str(log_path)},
+        metadata={"task": task, "result_paths": result_paths, "log_path": str(log_path),
+                  **({"excluded_layouts": excluded} if excluded else {})},
+        excluded=tuple(
+            {"record_id": f"{task}-{seed}-{layout:04d}", "task": task, "layout_id": layout,
+             "reason": NOT_EVALUATED}
+            for layout in excluded
+        ),
     )
 
 

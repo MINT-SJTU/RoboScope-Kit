@@ -46,6 +46,26 @@ SHUTDOWN_TIMEOUT_S = 2
 LOGGER = logging.getLogger(__name__)
 
 
+def _enable_fast_torch_tf32() -> bool:
+    """Enable PyTorch TF32 matmul/cuDNN tensor cores in fast eval mode without changing model code."""
+    if os.environ.get("ROBOSCOPE_FAST_TF32", "1") == "0":
+        return False
+    try:
+        import torch
+    except ImportError:
+        return False
+    try:
+        if not torch.cuda.is_available():
+            return False
+        torch.backends.cuda.matmul.allow_tf32 = True
+        if hasattr(torch.backends, "cudnn"):
+            torch.backends.cudnn.allow_tf32 = True
+    except Exception:
+        return False
+    LOGGER.info("Enabled PyTorch TF32 matmul/cuDNN for fast eval mode")
+    return True
+
+
 class PolicyState(str, Enum):  # noqa: UP042 -- benchmark environments include Python 3.10
     CREATED = "created"
     LOADING = "loading"
@@ -249,7 +269,11 @@ class PolicyServer:
                 if payload.get("camera_support") is not None
                 else None
             )
+            if context.eval_mode == "fast":
+                _enable_fast_torch_tf32()
             capabilities = self.policy.load(context)
+            if context.eval_mode == "fast":
+                _enable_fast_torch_tf32()
             if not isinstance(capabilities, PolicyCapabilities):
                 raise TypeError("Policy.load() must return PolicyCapabilities")
             validate_policy_capabilities(context.benchmark, capabilities, camera_support=camera_support)

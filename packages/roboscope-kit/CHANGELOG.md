@@ -11,6 +11,13 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 - Wired concurrent resumable downloads and live build progress into the asset-heavy benchmark build scripts (`robotwin`, `libero_plus`, `libero_pro`, `rlbench`, `robocasa`, `robocasa365`, `roboinf`, `maniskill`, and `robodojo`), upgrading `libero_pro` (320 task files), `rlbench` (18 PerAct task archives), `robocasa365` (6 archives), `robotwin` (3 archives), and `roboinf` (3 archives) from serial downloads to concurrent resumable batches.
 - `roboscope eval` renders a live zero-dependency ANSI/Unicode progress dashboard on interactive TTYs showing the benchmark/suite header, K/g configuration, stage checklist (Policy load, autotune candidate probing, Worker startup, episode evaluation), episode progress bar with ETA and resume indicator, live success rate, total steps, and throughput (`steps/s`). `roboscope eval ... --hosts` renders a live multi-host dashboard with an aggregate bar and per-shard progress bars. Non-TTY streams, CI, `--json`, `NO_COLOR`, and `TERM=dumb` keep plain text output unchanged.
 - `roboscope eval --videos none|all|failures|successes` and `--max-videos N` also work for RoboTwin, RoboCasa GR-1 Tabletop and RoboCasa365, with the LIBERO naming: `<output-dir>/videos/<record_id>--<success|failure>.mp4` and the video's path in the record's `metadata.video`. RoboTwin keeps its native head-camera ffmpeg recording (the `ffmpeg` executable must be on `PATH`, checked before the Policy loads) and RoboCasa GR-1 encodes the frames StarVLA's recorder used with PyAV as the episode runs; both write every episode to a temporary file and keep or delete it by the outcome and the cap, and a video whose encoder failed is never kept. RoboCasa365 encodes the frames its native recorder used on a background thread. RoboTwin central rendering still refuses videos before the Policy loads.
+- RoboDojo honors `PolicyCapabilities.observation_strides`: `observe()` receives every Nth control-step observation (default 1), and `examples/xpolicylab` gains `--observation-stride`. Skipped intermediate steps still call `obs_manager.render_for_capture()` every step to preserve RTX temporal state while omitting unused GPU-to-CPU readbacks, deep copies, and native video frame writes.
+- RoboDojo re-evaluates layouts abandoned after a PhysX break or unstable reset (up to three passes per shard), watches simulator logs for Vulkan `ERROR_OUT_OF_DEVICE_MEMORY` to classify hangs as OOM and scale down concurrency, and gates concurrent simulator launches per GPU through `simulator_start_slots` (default 2) and optional `simulator_start_free_gpu_mib` (default 0).
+
+### Changed
+
+- Pin RoboDojo to `a2bf7a7e` and its asset dataset revision `72891601` (the previous asset revision is no longer published). Removed the obsolete `async_video` switch and patch (upstream now writes videos on a background thread itself). Rebuild RoboDojo runtimes; results are not comparable with the previous pin.
+- RoboDojo episodes that raise inside the simulator count as failed episodes (recording `error` in metadata), and layouts RoboDojo still does not evaluate after three passes are excluded rather than failing the run (`excluded` in `result.json`, `result.excluded_episodes`, and shard merges; success rates count evaluated episodes only). Other benchmarks still fail if a Worker returns fewer records than expected.
 
 ### Fixed
 
@@ -19,6 +26,12 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 ### Performance
 
 - RoboTwin loads each robot visual mesh once per Worker process and gives later scenes a clone of it, so an episode no longer reloads the robot after the render cache is cleared (about 6 s per episode for aloha-agilex on an L4). Images, results and steps are unchanged, and the render cache is still cleared on the same schedule. Rebuild existing runtimes to enable the updated launcher.
+- `--cuda-mps` also runs RoboDojo's simulator Workers under the run's CUDA MPS daemon (manifest default `simulator_cuda_mps: true`), recording `cuda_mps.simulator_workers` in `result.json`. Other benchmarks still attach only Policy replicas.
+- Enable RoboDojo's pixel- and physics-equivalent optimization stack by default in `benchmark-manifest.json` and `build-runtime.sh`:
+  - `headless_experience` (`roboscope.headless.exact.kit`): preserves exact RTX, Fabric and PhysX settings while removing the unused 1280 × 720 editor viewport and GUI extensions, cutting Vulkan↔CUDA MPS preemption.
+  - `deferred_batch_planner`: lazily constructs each arm's `CuroboPlanner` (and batch planner) on first `ik_solver`/`planner` lookup, eliminating cuRobo startup warm-up and VRAM for joint-position Policies while constructing identically on demand for end-effector Policies.
+  - `compact_physx_buffers`: sizes PhysX GPU buffers for one table with per-step overflow checks (audited across all 54 tasks, <= 15.2% peak utilization, 0 overflows).
+  - `bbox-cache.patch`, `unpaced_render`, `control_state_reuse`, and horizon-first shard ordering (`TASK_STEP_LIMITS`).
 
 ## 0.13.0 - 2026-12-10
 
