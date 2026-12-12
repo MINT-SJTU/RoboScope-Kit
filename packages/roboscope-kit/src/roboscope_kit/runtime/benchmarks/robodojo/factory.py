@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,18 @@ from .adapter import RoboDojoBenchmarkAdapter, RoboDojoRuntimeConfig
 from .tasks import SUITES, TASK_EPISODES
 
 SOURCE_REVISION = "a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
+
+
+def _resolve_fast_render_warmup_frames(manifest_default: Any) -> Any:
+    raw = os.environ.get("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES")
+    if raw is None or not raw.strip():
+        return manifest_default
+    try:
+        return int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(
+            f"ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES must be an integer >= -1, got {raw!r}"
+        ) from exc
 
 
 class RoboDojoBenchmarkFactory:
@@ -107,5 +120,7 @@ class RoboDojoBenchmarkFactory:
             fast_envs_per_worker=manifest.defaults.get("fast_envs_per_worker", 1),
             fast_gpu_physx=manifest.defaults.get("fast_gpu_physx", False),
             fast_reset=manifest.defaults.get("fast_reset", False),
-            fast_render_warmup_frames=manifest.defaults.get("fast_render_warmup_frames", -1),
+            fast_render_warmup_frames=_resolve_fast_render_warmup_frames(
+                manifest.defaults.get("fast_render_warmup_frames", -1)
+            ),
         ))

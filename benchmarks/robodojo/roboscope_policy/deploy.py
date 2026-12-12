@@ -212,7 +212,7 @@ def eval_one_episode_batch(TASK_ENV, model_client):
                             model_client.observe(
                                 _observation(episode_ids[env_idx], int(TASK_ENV.take_action_cnt[env_idx]), raw)
                             )
-                    else:
+                    elif not any(not queued_actions[env_idx] for env_idx in continuing):
                         should_render = warmup_frames < 0 or any(
                             _steps_to_next_obs(
                                 int(TASK_ENV.take_action_cnt[env_idx]), stride, len(queued_actions[env_idx])
