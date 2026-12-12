@@ -242,6 +242,28 @@ def test_eval_on_two_hosts_runs_each_shard_and_merges_on_the_first(lab, capsys):
     assert "shard 1 b: succeeded" in captured.err
 
 
+def test_maniskill_host_summary_excludes_return_only_episodes(lab, monkeypatch, capsys):
+    suite = "official_ppo_state_v1"
+    manifest_path = lab / "runtime" / "benchmark-manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["supported_benchmarks"] = ["maniskill"]
+    manifest["supported_suites"] = {"maniskill": [suite]}
+    manifest["protocol_versions"] = {"maniskill": "maniskill-v1"}
+    manifest_path.write_text(json.dumps(manifest))
+
+    # Substitute the simulator's merged artifact while exercising the two-host CLI.
+    merged = {"result": {
+        "state": "complete", "episodes": 9, "successes": 2, "success_rate": 2 / 3,
+        "success_evaluated_episodes": 3, "return_evaluated_episodes": 6,
+    }}
+    monkeypatch.setattr(hosts, "merge_on_first_host", lambda *_: json.dumps(merged))
+    argv = _eval(lab, suites=(suite,))
+    argv[1] = "maniskill"
+    assert cli.main(argv) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    assert "on 2 hosts: 2/3 success-scored episodes succeeded (66.7%); 6 return-only episodes" in output
+
+
 def test_dry_run_and_remote_eval_share_host_login_cwd(lab):
     for name in ("a", "b"):
         home = lab / "hosts" / name

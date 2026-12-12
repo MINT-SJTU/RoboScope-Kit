@@ -23,6 +23,8 @@ import pytest
 from roboscope_kit import cli, licenses, mirrors
 from roboscope_kit.benchmark_specs import BenchmarkName
 from roboscope_kit.runtime.benchmark import cli as runtime_cli
+from roboscope_kit.runtime.benchmark.orchestrator import aggregate_standard_results
+from roboscope_kit.runtime.benchmark.schema import EvaluationRecord, WorkResult
 
 NOW = datetime(2026, 11, 27, 9, 30, 5)
 PYTHON = os.path.abspath(sys.executable)
@@ -579,6 +581,36 @@ def test_eval_prints_one_summary_line(home, monkeypatch, capsys):
     assert config["command"] == [PYTHON, str(script)]
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_eval_reports_only_success_scored_episodes_in_the_denominator(home, monkeypatch, capsys, as_json):
+    suite = "official_ppo_state_v1"
+    runtime = _runtime(home / "sim", "maniskill", (suite,))
+    result = _maniskill_result((True, False), return_count=1)
+    _fake_runtime(monkeypatch, result)
+    argv = ["eval", "maniskill", suite, "--policy", "p.py", "--checkpoint", "ckpt",
+            "--runtime", str(runtime), "--output-dir", "out"]
+    assert cli.main([*argv, "--json"] if as_json else argv) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    if as_json:
+        summary = json.loads(output)
+        assert summary["episodes"] == 3
+        assert summary["success_evaluated_episodes"] == 2
+        assert summary["return_evaluated_episodes"] == 1
+        assert summary["success_rate"] == 0.5
+    else:
+        assert "1/2 success-scored episodes succeeded (50.0%); 1 return-only episode" in output
+
+
+def _maniskill_result(successes: tuple[bool, ...], *, return_count: int) -> dict:
+    records = tuple(
+        EvaluationRecord(str(i), success, 1, 0.1, {"success_metric": metric})
+        for i, (success, metric) in enumerate(
+            [(success, "success_once") for success in successes] + [(False, "return")] * return_count
+        )
+    )
+    return {"result": aggregate_standard_results([WorkResult("item", "group", 0, records)], len(records))}
+
+
 def test_eval_json_summary_and_failure_exit_code(home, monkeypatch, capsys):
     _runtime(home / "sim")
     _fake_runtime(monkeypatch, None, code=1)
@@ -714,6 +746,32 @@ def test_several_suites_print_a_line_each_and_a_total(home, monkeypatch, capsys)
         "roboscope eval libero/libero_spatial", "roboscope eval libero/libero_goal", "roboscope eval libero"]
     assert "2 of 2 suites finished, 14/20 episodes succeeded (70.0%)" in lines[2]
     assert (Path.cwd() / "out" / "libero_goal" / "result.json").is_file()
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_maniskill_multi_suite_summary_counts_return_only(home, monkeypatch, capsys, as_json):
+    suites = ("official_ppo_state_v1", "upstream_tasks_v1", "pickcube_state_v1")
+    runtime = _runtime(home / "sim", "maniskill", suites)
+    _fake_suites(monkeypatch, {
+        suites[0]: _maniskill_result((True, False), return_count=1),
+        suites[1]: _maniskill_result((), return_count=5),
+        suites[2]: _maniskill_result((True,), return_count=0),
+    })
+    monkeypatch.setattr(runtime_cli, "check_request", lambda argv: None)
+    argv = ["eval", "maniskill", *suites, "--policy", "p.py", "--checkpoint", "ckpt",
+            "--runtime", str(runtime), "--output-dir", "out"]
+    assert cli.main([*argv, "--json"] if as_json else argv) == cli.EXIT_OK
+    output = capsys.readouterr().out
+    if as_json:
+        summary = json.loads(output)
+        assert summary["episodes"] == 9
+        assert summary["success_evaluated_episodes"] == 3
+        assert summary["return_evaluated_episodes"] == 6
+        assert summary["success_rate"] == pytest.approx(2 / 3)
+    else:
+        lines = output.splitlines()
+        assert "5 return-only episodes evaluated" in lines[1]
+        assert "2/3 success-scored episodes succeeded (66.7%); 6 return-only episodes" in lines[-1]
 
 
 def test_a_failed_suite_does_not_stop_the_next(home, monkeypatch, capsys):

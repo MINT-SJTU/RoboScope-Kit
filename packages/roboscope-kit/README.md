@@ -819,6 +819,9 @@ your own dependencies.
 The `maniskill` adapter runs ManiSkill task, robot, observation, and controller profiles in GPU-vectorized
 Workers through the standard `Policy` lifecycle. Each profile reports its native metric, success or episode
 return, and merged shard results keep that distinction.
+CLI summaries exclude return-only episodes from the success-rate denominator. When a run includes those
+episodes, `--json` reports `success_evaluated_episodes` and `return_evaluated_episodes` alongside the total
+`episodes`.
 
 The pinned inventory declares 55 tasks. ManiSkill is not yet listed under supported benchmarks because some
 tasks still need a task-trained model and a comparison with upstream evaluation; the

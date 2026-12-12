@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -686,6 +686,9 @@ def eval_summary(
             "evaluation_s": (result.get("phase_timings") or {}).get("evaluation_s"),
             "autotune": result.get("autotune"),
         })
+        for field in ("success_evaluated_episodes", "return_evaluated_episodes"):
+            if field in standard:
+                summary[field] = standard[field]
         selection = result.get("selection") or {}
         if reduced and selection.get("partial"):
             summary["selection"] = selection
@@ -700,11 +703,24 @@ def eval_summary(
     return summary
 
 
+def format_episode_counts(summary: Mapping[str, Any]) -> str:
+    """Report success over scored episodes and count return-only episodes separately."""
+    rate = summary.get("success_rate")
+    rate_text = f" ({rate:.1%})" if isinstance(rate, (int, float)) else ""
+    returns = summary.get("return_evaluated_episodes", 0)
+    if returns:
+        noun = "episode" if returns == 1 else "episodes"
+        return_text = f"{returns} return-only {noun} evaluated"
+        scored = summary["success_evaluated_episodes"]
+        if not scored:
+            return return_text
+        return f"{summary['successes']}/{scored} success-scored episodes succeeded{rate_text}; {return_text}"
+    return f"{summary['successes']}/{summary['episodes']} episodes succeeded{rate_text}"
+
+
 def format_eval_summary(summary: dict) -> str:
     target = f"{summary['benchmark']}/{summary['suite']}"
     if summary["exit_code"] == EXIT_OK and summary.get("episodes") is not None:
-        rate = summary.get("success_rate")
-        rate_text = f" ({rate:.1%})" if isinstance(rate, (int, float)) else ""
         evaluation_s = summary.get("evaluation_s")
         timing = f", evaluation {evaluation_s:.0f} s" if isinstance(evaluation_s, (int, float)) else ""
         selection = summary.get("selection")
@@ -719,8 +735,8 @@ def format_eval_summary(summary: dict) -> str:
             partial = f" [partial: {selection['episodes']} of {selection['full_episodes']} episodes]"
         warning = f"\n{PROG} eval {target}: {summary['warning']}" if "warning" in summary else ""
         return (
-            f"{PROG} eval {target}: {summary['successes']}/{summary['episodes']} episodes succeeded"
-            f"{rate_text}{partial}{timing}, wall {summary['wall_s']:.0f} s; results in "
+            f"{PROG} eval {target}: {format_episode_counts(summary)}"
+            f"{partial}{timing}, wall {summary['wall_s']:.0f} s; results in "
             f"{summary['output_dir']}{warning}"
         )
     # The last line of a recorded error is the exception itself, after any Worker traceback.
@@ -1055,27 +1071,33 @@ def run_suites(args: argparse.Namespace, plan: EvalPlan) -> int:
 
 
 def total_counts(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Episodes and successes over the finished suites; a rate only where every episode has a success."""
+    """Pool success-scored episodes across finished suites, excluding return-only episodes."""
 
     finished = [item for item in summaries if item["exit_code"] == EXIT_OK and item.get("episodes")]
     episodes = sum(item["episodes"] for item in finished)
     successes = sum(item["successes"] or 0 for item in finished)
-    scored = episodes and all(item.get("success_rate") is not None for item in finished)
+    scored = sum(item.get("success_evaluated_episodes", item["episodes"]) for item in finished)
+    has_rate = scored and all(
+        item.get("success_rate") is not None or item.get("success_evaluated_episodes") == 0
+        for item in finished
+    )
     return {
         "episodes": episodes,
         "successes": successes,
-        "success_rate": successes / episodes if scored else None,
+        "success_rate": successes / scored if has_rate else None,
+        **({
+            "success_evaluated_episodes": scored,
+            "return_evaluated_episodes": episodes - scored,
+        } if any("return_evaluated_episodes" in item for item in finished) else {}),
     }
 
 
 def format_total(total: dict[str, Any], count: int) -> str:
     done = len(total["suites"]) - len(total["failed"])
-    rate = total["success_rate"]
     kind = "shards of partial runs" if any("shard" in item for item in total["suites"]) else "partial"
     text = (
         f"{PROG} eval {total['benchmark']}: {done} of {count} suites finished, "
-        f"{total['successes']}/{total['episodes']} episodes succeeded"
-        + (f" ({rate:.1%})" if rate is not None else "")
+        f"{format_episode_counts(total)}"
         + (f" [{kind}: {', '.join(total['partial'])}]" if "partial" in total else "")
         + f", wall {total['wall_s']:.0f} s; results in {total['output_dir']}"
     )

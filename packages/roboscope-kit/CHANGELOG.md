@@ -14,6 +14,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Fixed
 
+- ManiSkill CLI summaries keep return-only episodes out of the success denominator, including multi-suite and multi-host totals. The JSON summary includes the success-scored and return-only episode counts when available.
+
 - LIBERO, LIBERO-Plus and LIBERO-Pro: every episode starts from the same scene as in native serial evaluation, whichever Worker runs it and for every concurrency, shard, `--resume`, `--tasks`, `--episodes` and `--repeats`. Workers share the RNG state each reset leaves in `worker-state/libero-reset-history/` and restore it, replaying resets only for states no Worker has reached; episodes that needed this record `replayed_resets`, `reset_replay_s` and `reset_history_restored` in their metadata, and `result.json` totals them under `official_result.runtime_metrics`. Reduced and resumed LIBERO runs no longer warn that they may not reproduce the full evaluation's episodes.
 
 ### Performance
