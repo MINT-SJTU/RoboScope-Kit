@@ -103,10 +103,13 @@ additionally enables:
   automatically retried one-by-one at `--num_envs 1`.
 - `fast_reset` (default `true`): keeps all 300 stability-check steps and all 200 post-stability `sim_step(render=False)`
   physics steps intact, replacing the 50 discarded intermediate reset renders/readbacks with 2 warmup renders.
-- `fast_render_warmup_frames` (default `3`, i.e., `4/10` renders at `stride=10`): renders the last 3 intermediate
-  steps before each observed step so RTX NRD/DLAA temporal denoising converges (`head MAE 2.69/255`, wrist
-  `1.77–1.92/255`, `j_max=0.000000`) while cutting 60% of intermediate ray tracing. Set `-1` to render every step
-  (`10/10`, `head MAE 1.60/255`).
+- `fast_render_warmup_frames` (default `3`, i.e., a 4-frame render window = 3 warmup + 1 observed, `4/10` at
+  `stride=10`): renders the last `N` intermediate steps before each observed step so RTX NRD/DLAA temporal
+  denoising converges (`head MAE 2.69/255`, wrist `1.77–1.92/255`, `j_max=0.000000`) while cutting 60% of
+  intermediate ray tracing. Higher-frequency policies (`observation_stride <= N + 1` or `chunk_len <= N + 1`,
+  e.g., observing every 2 or 4 steps) automatically render every step (`100%`) without extra configuration.
+  Configurable via `benchmark-manifest.json` or `ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES` (set `-1` to render
+  every step, `10/10`, `head MAE 1.60/255`).
 - Generic PyTorch TF32 (`PolicyServer`): enables `torch.backends.cuda.matmul.allow_tf32` and
   `cudnn.allow_tf32` when `eval_mode == "fast"` without modifying model code (`ROBOSCOPE_FAST_TF32=0` opts out).
 

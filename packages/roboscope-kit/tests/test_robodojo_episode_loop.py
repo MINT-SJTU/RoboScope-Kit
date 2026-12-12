@@ -639,3 +639,180 @@ def test_enable_fast_torch_tf32_respects_opt_out(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setenv("ROBOSCOPE_FAST_TF32", "0")
     assert _enable_fast_torch_tf32() is False
+
+
+@pytest.mark.parametrize(
+    ("stride", "chunk", "warmup", "expected_obs_renders", "expected_warmup_renders"),
+    [
+        # High-frequency models (stride <= warmup + 1): every step renders automatically.
+        (1, 10, 3, 20, 0),
+        (2, 10, 3, 10, 10),
+        (3, 10, 3, 8, 12),
+        (4, 10, 3, 6, 14),
+        # Intermediate stride=5: 4/5 frames rendered per observation cycle (1 skipped, 3 warmup, 1 observed).
+        (5, 10, 3, 4, 12),
+        # Standard stride=10: 4/10 frames rendered per observation cycle (6 skipped, 3 warmup, 1 observed).
+        (10, 10, 3, 2, 6),
+        # Short action chunk (replanning every 2 steps even when stride=10): every step renders automatically.
+        (10, 2, 3, 2, 2),
+        # Full-frame override (warmup=-1) renders every step at stride=10.
+        (10, 10, -1, 2, 18),
+    ],
+)
+def test_render_warmup_adapts_automatically_to_model_observation_rate(
+    monkeypatch: pytest.MonkeyPatch,
+    stride: int,
+    chunk: int,
+    warmup: int,
+    expected_obs_renders: int,
+    expected_warmup_renders: int,
+) -> None:
+    class _ObsManager:
+        def __init__(self) -> None:
+            self.renders = 0
+
+        def render_for_capture(self) -> None:
+            self.renders += 1
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", str(stride))
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", str(warmup))
+    env, client = _TaskEnv(steps=2 * chunk), _ModelClient(chunk=chunk)
+    env.obs_manager = _ObsManager()
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode(env, client)
+
+    assert env.rendered == expected_obs_renders
+    assert env.obs_manager.renders == expected_warmup_renders
+
+
+def test_eval_one_episode_batch_high_rate_stride2_and_staggered_chunks_no_double_render(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ObsManager:
+        def __init__(self, owner: _BatchTaskEnv) -> None:
+            self._owner = owner
+            self.renders: list[tuple[int, ...]] = []
+
+        def render_for_capture(self) -> None:
+            self.renders.append(tuple(self._owner.take_action_cnt))
+
+    class _BatchTaskEnv:
+        task_name = "cover_blocks"
+        env_seeds = (0, 1)
+
+        def __init__(self) -> None:
+            self.take_action_cnt = [0, 0]
+            self.end_flag = [False, False]
+            self.obs_manager = _ObsManager(self)
+            self.obs_steps: list[tuple[list[int], tuple[int, ...]]] = []
+
+        def get_running_env_idx_list(self) -> list[int]:
+            return [i for i, done in enumerate(self.end_flag) if not done]
+
+        def get_obs_batch(self, env_idx_list=None) -> list[dict]:
+            self.obs_steps.append((list(env_idx_list), tuple(self.take_action_cnt)))
+            image = np.zeros((2, 2, 3), dtype=np.uint8)
+            arm = {
+                f"{side}_{name}": np.zeros(size, dtype=np.float32)
+                for side in ("left", "right")
+                for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+            }
+            return [
+                {
+                    "env_idx": idx,
+                    "vision": {
+                        name: {"color": image}
+                        for name in ("cam_head", "cam_left_wrist", "cam_right_wrist")
+                    },
+                    "state": arm,
+                    "instruction": "",
+                }
+                for idx in env_idx_list
+            ]
+
+        def take_action_batch(self, actions_list, env_idx_list=None) -> None:
+            for idx in env_idx_list:
+                self.take_action_cnt[idx] += 1
+                if self.take_action_cnt[idx] >= 6:
+                    self.end_flag[idx] = True
+
+    class _StaggeredClient:
+        def __init__(self) -> None:
+            self.observed: list[tuple[str, int]] = []
+
+        def begin_episode_for_env(self, env_idx: int, task: str, layout_id: int) -> str:
+            return f"{task}-{env_idx}-{layout_id}"
+
+        def act_many(self, observations: list[Observation]) -> list[np.ndarray]:
+            # Env 0 returns chunk=2, env 1 returns chunk=6 so env 0 needs act while env 1 is mid-chunk.
+            return [
+                np.zeros((2 if obs.episode_id.endswith("-0-0") else 6, 14), dtype=np.float32)
+                for obs in observations
+            ]
+
+        def observe(self, observation: Observation) -> None:
+            self.observed.append((observation.episode_id, observation.step))
+
+        def end_episode_for_env(self, env_idx: int) -> None:
+            pass
+
+        def end_all_episodes(self) -> None:
+            pass
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", "2")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "3")
+    env, client = _BatchTaskEnv(), _StaggeredClient()
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode_batch(env, client)
+
+    # Every odd step (1, 3, 5) renders via warmup; every even step (0, 2, 4) renders via get_obs_batch.
+    assert env.obs_manager.renders == [(1, 1), (3, 3), (5, 5)]
+    # Step 2 and 4 must not double-render via render_for_capture on top of get_obs_batch.
+    rendered_steps = [step for _, step in env.obs_steps] + env.obs_manager.renders
+    assert set(rendered_steps) == {(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)}
+    assert client.observed == [("cover_blocks-1-1", 2), ("cover_blocks-1-1", 4)]
+
+    # With stride=10 and staggered chunks (2 vs 6), steps 2 and 4 have observed_envs=[] while env 0
+    # immediately calls get_obs_batch on the next loop iteration; warmup must not double-render them.
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", "10")
+    env2, client2 = _BatchTaskEnv(), _StaggeredClient()
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode_batch(env2, client2)
+    assert env2.obs_manager.renders == [(1, 1), (3, 3), (5, 5)]
+    assert [step for _, step in env2.obs_steps] == [(0, 0), (2, 2), (4, 4)]
+
+
+def test_factory_allows_env_override_for_fast_render_warmup_frames(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.benchmark_specs import BenchmarkName
+    from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
+    from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+    from roboscope_kit.runtime.benchmarks.robodojo.factory import RoboDojoBenchmarkFactory
+
+    manifest_path = REPO_ROOT / "benchmarks/robodojo/benchmark-manifest.json"
+    manifest = load_benchmark_manifest(manifest_path)
+    request = BenchmarkRunRequest(
+        benchmark=BenchmarkName.ROBODOJO,
+        suite="arx_x5",
+        checkpoint_path=tmp_path,
+        output_dir=tmp_path,
+        episodes=3,
+        quick_test=False,
+        tasks=("cover_blocks",),
+    )
+    factory = RoboDojoBenchmarkFactory()
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "-1")
+    adapter = factory.create(request, manifest)
+    assert adapter.config.fast_render_warmup_frames == -1
+    assert adapter.metadata()["runtime_options"]["fast_render_warmup_frames"] == -1
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "5")
+    adapter = factory.create(request, manifest)
+    assert adapter.config.fast_render_warmup_frames == 5
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "not-an-int")
+    with pytest.raises(ValueError, match="ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES"):
+        factory.create(request, manifest)
