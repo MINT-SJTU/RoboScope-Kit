@@ -1382,8 +1382,6 @@ def _format_single_suite_line(
 ) -> str:
     target = f"{s_plan['benchmark']}/{s_plan['suite']}"
     count = len(suite_state["shards"])
-    rate = value.get("success_rate")
-    rate_text = f" ({rate:.1%})" if isinstance(rate, (int, float)) else ""
     selection = value.get("selection")
     partial_note = (
         f" [partial: {selection['episodes']} of {selection['full_episodes']} episodes]"
@@ -1391,8 +1389,8 @@ def _format_single_suite_line(
         else ""
     )
     return (
-        f"{cli.PROG} eval {target} on {count} hosts: {value['successes']}/{value['episodes']} episodes "
-        f"succeeded{rate_text}{partial_note}, wall {value['wall_s']:.0f} s; merged result in "
+        f"{cli.PROG} eval {target} on {count} hosts: {cli.format_episode_counts(value)}"
+        f"{partial_note}, wall {value['wall_s']:.0f} s; merged result in "
         f"{result_dir / 'result.json'}"
     )
 
