@@ -91,7 +91,8 @@ evaluated episodes, 109/125 match exactly (8 opt-only, 8 baseline-only; McNemar 
 | Configuration | Successes | Mean score | Eval time | Throughput (steady) | Speedup | Peak GPU memory |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Kit baseline (`K6/G2`, Policy-only CUDA MPS, `stride=1`) | 32/125 (25.6%) | 0.319 | 9,115.9 s (151.9 min) | 9.04 (8.95) steps/s | 1.00× | 88.0 GiB |
-| **Kit optimized** (`K10/G2`, CUDA MPS incl. simulators, `stride=10`) | **32/125 (25.6%)** | **0.318** | **5,590.5 s (93.2 min)** | **14.82 (15.70) steps/s** | **1.63×** (1.64× sps, 1.75× steady) | 90.6 GiB |
+| **Kit `strict`** (`K10/G2`, CUDA MPS incl. simulators, `stride=10`) | **32/125 (25.6%)** | **0.318** | **5,590.5 s (93.2 min)** | **14.82 (15.70) steps/s** | **1.63×** (1.64× sps, 1.75× steady) | 90.6 GiB |
+| **Kit `fast`** (`K6/G3`, `N=3` CPU PhysX, `4/10` render, TF32, McNemar *p* = 0.6776) | **29/126 (23.0%)** | **0.316** | **2,257.8 s (37.6 min)** | **38.05 steps/s** | **4.04×** (4.21× sps, 2.48× vs. `strict`) | 93.2 GiB |
 
 ## RoboInF
 

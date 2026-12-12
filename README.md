@@ -159,7 +159,8 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 | Model | Configuration | Baseline | Kit | Speedup | Details |
 | --- | --- | ---: | ---: | ---: | :---: |
 | [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX 4090, `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
-| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K10/G2`, CUDA MPS | 151.9 min (Kit, `K6/G2`, Policy MPS) | **93.2 min** | **1.63×** (14.82 vs. 9.04 steps/s) | [📊](docs/results.md#robodojo) |
+| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K10/G2`, CUDA MPS (`strict`) | 151.9 min (Kit, `K6/G2`, Policy MPS) | **93.2 min** | **1.63×** (14.82 vs. 9.04 steps/s) | [📊](docs/results.md#robodojo) |
+| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K6/G3`, CUDA MPS (`--eval-mode fast`) | 151.9 min (Kit, `K6/G2`, Policy MPS) | **37.6 min** | **4.04×** (38.05 vs. 9.04 steps/s, *p* = 0.68) | [📊](docs/results.md#robodojo) |
 
 ### RoboInF
 

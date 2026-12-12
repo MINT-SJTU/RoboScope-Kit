@@ -64,6 +64,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--headless-experience", action="store_true")
     parser.add_argument("--simulator-start-slots", type=int, default=0)
     parser.add_argument("--simulator-start-free-gpu-mib", type=int, default=0)
+    parser.add_argument("--envs-per-worker", type=int, default=1)
+    parser.add_argument("--gpu-physx", action="store_true")
+    parser.add_argument("--fast-reset", action="store_true")
+    parser.add_argument("--render-warmup-frames", type=int, default=-1)
     parser.add_argument("--step-observation-updates", action="store_true")
     parser.add_argument("--observation-stride", type=int, default=1)
     parser.add_argument("--observation-queue-size", type=int, choices=range(0, 11), default=0)
@@ -80,6 +84,10 @@ def parse_args() -> argparse.Namespace:
         parser.error("a free GPU memory requirement needs simulator start slots")
     if args.observation_stride < 1:
         parser.error("observation stride must be positive")
+    if args.envs_per_worker < 1:
+        parser.error("envs per worker must be positive")
+    if args.render_warmup_frames < -1:
+        parser.error("render warmup frames must be >= -1")
     return args
 
 
@@ -446,6 +454,8 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "ROBODOJO_UNPACED_RENDER", "ROBODOJO_CONTROL_STATE_REUSE",
         "ROBODOJO_PHYSICS_THREADS", "ROBODOJO_CAMERA_RESOLUTIONS",
         "ROBODOJO_DEFERRED_BATCH_PLANNER", "ROBODOJO_COMPACT_PHYSX_BUFFERS",
+        "ROBODOJO_SIM_DEVICE", "ROBODOJO_FAST_RESET", "ROBODOJO_EVAL_BATCH",
+        "ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES",
     ):
         env.pop(name, None)
     if args.camera_size:
@@ -460,6 +470,13 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         env["ROBODOJO_DEFERRED_BATCH_PLANNER"] = "1"
     if getattr(args, "compact_physx_buffers", False):
         env["ROBODOJO_COMPACT_PHYSX_BUFFERS"] = "1"
+    if getattr(args, "gpu_physx", False):
+        env["ROBODOJO_SIM_DEVICE"] = "cuda:0"
+    if getattr(args, "fast_reset", False):
+        env["ROBODOJO_FAST_RESET"] = "1"
+    warmup_frames = getattr(args, "render_warmup_frames", -1)
+    if warmup_frames >= 0:
+        env["ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES"] = str(warmup_frames)
     gate = StartGate(
         _gpu_slot_dir(args.output_dir, args.gpu_id), getattr(args, "simulator_start_slots", 0),
         gpu_id=args.gpu_id, free_gpu_mib=getattr(args, "simulator_start_free_gpu_mib", 0),
@@ -470,9 +487,9 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     use_headless_experience = (
         getattr(args, "headless_experience", False) and headless_experience.is_file()
     )
-    command = [
+    base_command = [
         str(args.benchmark_python), "-u", str(root / "src/eval_client/main.py"),
-        "--task_name", task, "--env_cfg_type", "arx_x5", "--num_envs", "1",
+        "--task_name", task, "--env_cfg_type", "arx_x5",
         "--enable_cameras", "--kit_args",
         "--enable isaacsim.replicator.behavior --enable isaacsim.sensors.camera",
         "--device_id", "0", "--policy_name", "RoboScopeKit", "--port", "1",
@@ -480,6 +497,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "--additional_info", "roboscope", "--seed", str(seed), "--host", "localhost", "--headless",
         *(("--experience", str(headless_experience)) if use_headless_experience else ()),
     ]
+    configured_envs = max(1, int(getattr(args, "envs_per_worker", 1)))
     # RoboDojo skips a layout it finds unstable at reset and abandons one whose physics breaks; with no
     # spare seeds in a fixed shard, it returns without them. Evaluate the missing layouts again, which
     # recovers transient cases; a layout still missing after the last pass is excluded, as RoboDojo's
@@ -489,8 +507,12 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     result_paths = []
     # Append, so a Worker that retries this item keeps the failed attempt's log.
     with log_path.open("a", encoding="utf-8") as log:
-        for _attempt in range(LAYOUT_PASSES):
+        for attempt in range(LAYOUT_PASSES):
             missing = [layout for layout in expected if layout not in rows]
+            # Retry any layouts missed by a batched pass one-by-one so transient batch instability
+            # falls back cleanly to single-env evaluation.
+            num_envs = min(configured_envs, len(missing)) if attempt == 0 else 1
+            command = [*base_command, "--num_envs", str(num_envs)]
             run_id = f"roboscope-{uuid.uuid4().hex}"
             result_path = (
                 root / "eval_result/RoboDojo" / task / "RoboScopeKit/arx_x5" / f"{seed}_roboscope" / run_id
@@ -501,6 +523,10 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
                 "ROBODOJO_LAYOUT_IDS": json.dumps(missing),
                 "EVAL_NUM": str(len(missing)),
             })
+            if num_envs > 1:
+                env["ROBODOJO_EVAL_BATCH"] = "1"
+            else:
+                env.pop("ROBODOJO_EVAL_BATCH", None)
             _run_evaluator(command, root, env, log, log_path, gate, args.gpu_id)
             # RoboDojo exits 0 without a result file when it evaluated none of the requested layouts.
             new_rows = {}

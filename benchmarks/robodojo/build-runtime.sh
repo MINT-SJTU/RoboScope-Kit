@@ -221,7 +221,7 @@ apply_once() {
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/layout-shards.patch"
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/policy-bridge.patch"
 for name in unpaced-render physics-threads control-state bbox-cache camera-sizes deferred-batch-planner \
-    compact-physx-buffers; do
+    compact-physx-buffers fast-inner-loop fast-sim-mode; do
   apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/${name}.patch"
 done
 apply_once "${SOURCE_ROOT}/third_party/IsaacLab" "${BUILDER_DIR}/patches/isaaclab-deps.patch" 3

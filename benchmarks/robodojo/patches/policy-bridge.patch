@@ -1,6 +1,8 @@
+diff --git a/src/eval_client/eval_env.py b/src/eval_client/eval_env.py
+index 28ac2db..186418b 100644
 --- a/src/eval_client/eval_env.py
 +++ b/src/eval_client/eval_env.py
-@@ -4,7 +4,7 @@
+@@ -4,7 +4,7 @@ import inspect
  import os
  from pathlib import Path
  
@@ -9,7 +11,7 @@
  import numpy as np
  import transforms3d as t3d
  import websockets
-@@ -953,7 +953,15 @@
+@@ -953,7 +953,15 @@ def create_eval_env(config, app, resume_state=None, **kwargs):
                      1.0 if success else (float(process_scores[env_idx]) / 100.0 if process_scores is not None else 0.0)
                  )
                  index = len(self.eval_result["details"]) + len(records)
@@ -20,7 +22,7 @@
 +                        "success": success,
 +                        "score": score,
 +                        "roboscope_steps": int(self.take_action_cnt[env_idx]),
-+                        "roboscope_elapsed_s": self._roboscope_episode_elapsed_s,
++                        "roboscope_elapsed_s": getattr(self, "_roboscope_episode_elapsed_s_by_env", {}).get(env_idx, getattr(self, "_roboscope_episode_elapsed_s", 0.0)),
 +                    }
 +                )
                  videos.append((env_idx, index, "success" if success else "fail"))
