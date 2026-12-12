@@ -1,0 +1,72 @@
+diff --git a/src/eval_client/eval_env.py b/src/eval_client/eval_env.py
+index 0faf0db..47f64bf 100644
+--- a/src/eval_client/eval_env.py
++++ b/src/eval_client/eval_env.py
+@@ -314,13 +314,19 @@ def create_eval_env(config, app, resume_state=None, **kwargs):
+                 except OSError as exc:
+                     raise ResultStoreError(f"Could not save unstable simulator layouts: {exc}") from exc
+                 raise UnStableError("All scene Unstable Error!")
+-            for _ in range(10):
+-                self.render()
+-            for idx in range(200):
+-                self.sim_step()
+-                if idx % 5 == 0:
++            if os.environ.get("ROBODOJO_FAST_RESET") == "1":
++                for _ in range(200):
++                    self.sim_step(render=False)
++                for _ in range(2):
+                     self.obs_manager.render_for_capture()
+-                    self.obs_manager.get_obs()
++            else:
++                for _ in range(10):
++                    self.render()
++                for idx in range(200):
++                    self.sim_step()
++                    if idx % 5 == 0:
++                        self.obs_manager.render_for_capture()
++                        self.obs_manager.get_obs()
+             if self.contact_monitor is not None:
+                 self.contact_monitor.clear_buffers()
+             if self.physx_monitor_enabled:
+diff --git a/src/eval_client/main.py b/src/eval_client/main.py
+index 0bbb0d8..dd299ec 100644
+--- a/src/eval_client/main.py
++++ b/src/eval_client/main.py
+@@ -282,7 +282,9 @@ def main():
+     eval_cfg["task_name"] = task_name
+     eval_cfg["num_envs"] = num_envs
+     eval_cfg["device_id"] = args_cli.device_id
+-    eval_batch = _eval_batch_from_deploy(args_cli.policy_name)
++    eval_batch = _eval_batch_from_deploy(args_cli.policy_name) or (
++        os.environ.get("ROBODOJO_EVAL_BATCH") == "1" and num_envs > 1
++    )
+     eval_cfg["eval_batch"] = eval_batch
+     eval_cfg["policy_name"] = args_cli.policy_name
+     eval_cfg["additional_info"] = args_cli.additional_info
+@@ -341,6 +343,26 @@ def main():
+     eval_cfg["num_envs"] = num_envs
+     OmegaConf.update(env_cfg, "sim.scene.num_envs", num_envs, force_add=True)
+     OmegaConf.update(env_cfg, "eval_cfg.num_envs", num_envs, force_add=True)
++    if os.environ.get("ROBODOJO_SIM_DEVICE") == "cuda:0":
++        def _has_cpu_only_physics(node):
++            if hasattr(node, "items"):
++                for k, v in node.items():
++                    if k in ("Garment", "Fluid", "Articulation", "Dynamic") and v:
++                        return True
++                    if k == "type" and isinstance(v, str) and v.lower() in ("garment", "fluid", "articulation", "dynamic"):
++                        return True
++                    if _has_cpu_only_physics(v):
++                        return True
++            elif isinstance(node, (list, tuple)):
++                return any(_has_cpu_only_physics(item) for item in node)
++            return False
++
++        if not _has_cpu_only_physics(OmegaConf.to_container(env_cfg.task_env, resolve=False)):
++            OmegaConf.update(env_cfg, "sim.device", "cuda:0", force_add=True)
++            OmegaConf.update(env_cfg, "sim.use_fabric", True, force_add=True)
++            print(f"[main] RoboScope GPU PhysX enabled (cuda:0, use_fabric=True) for {task_name}", flush=True)
++        else:
++            print(f"[main] RoboScope GPU PhysX skipped (Garment/Fluid/Articulation/Dynamic task {task_name}); using CPU PhysX", flush=True)
+     env_cfg = process_randomization(env_cfg)
+     env_cfg, eval_num = process_config(env_cfg, task_name=task_name)
+ 

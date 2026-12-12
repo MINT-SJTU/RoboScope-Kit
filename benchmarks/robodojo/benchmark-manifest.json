@@ -33,7 +33,11 @@
     "simulator_start_slots": 2,
     "simulator_start_free_gpu_mib": 0,
     "simulator_cuda_mps": true,
-    "negotiated_camera_sizes": true
+    "negotiated_camera_sizes": true,
+    "fast_envs_per_worker": 3,
+    "fast_gpu_physx": false,
+    "fast_reset": true,
+    "fast_render_warmup_frames": 3
   },
   "benchmark_protocols": {
     "robodojo": {

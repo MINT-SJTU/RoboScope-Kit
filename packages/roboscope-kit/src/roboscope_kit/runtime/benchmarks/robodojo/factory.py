@@ -104,4 +104,8 @@ class RoboDojoBenchmarkFactory:
             simulator_start_slots=manifest.defaults.get("simulator_start_slots", 2),
             simulator_start_free_gpu_mib=manifest.defaults.get("simulator_start_free_gpu_mib", 0),
             simulator_cuda_mps=manifest.defaults.get("simulator_cuda_mps", False),
+            fast_envs_per_worker=manifest.defaults.get("fast_envs_per_worker", 1),
+            fast_gpu_physx=manifest.defaults.get("fast_gpu_physx", False),
+            fast_reset=manifest.defaults.get("fast_reset", False),
+            fast_render_warmup_frames=manifest.defaults.get("fast_render_warmup_frames", -1),
         ))

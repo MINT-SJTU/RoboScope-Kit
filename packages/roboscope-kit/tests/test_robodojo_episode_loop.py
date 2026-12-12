@@ -431,3 +431,211 @@ def test_worker_honors_headless_experience_flag(
         assert argv[argv.index("--experience") + 1] == str(experience)
     else:
         assert "--experience" not in argv
+
+
+def test_warmup_frames_limits_skipped_step_renders(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _ObsManager:
+        def __init__(self) -> None:
+            self.renders = 0
+
+        def render_for_capture(self) -> None:
+            self.renders += 1
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", "10")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "1")
+    env, client = _TaskEnv(steps=20), _ModelClient(chunk=10)
+    env.obs_manager = _ObsManager()
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode(env, client)
+
+    assert client.acted == [0, 10]
+    assert client.observed == []
+    assert env.rendered == 2
+    # 2 chunks x 1 warmup render at steps 9 and 19 (step 20 ends the episode).
+    assert env.obs_manager.renders == 2
+
+
+def test_eval_one_episode_batch_handles_staggered_termination_and_warmup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ObsManager:
+        def __init__(self) -> None:
+            self.renders = 0
+
+        def render_for_capture(self) -> None:
+            self.renders += 1
+
+    class _BatchTaskEnv:
+        task_name = "cover_blocks"
+        env_seeds = (0, 1, 2)
+
+        def __init__(self) -> None:
+            self.limits = [4, 8, 8]
+            self.take_action_cnt = [0, 0, 0]
+            self.end_flag = [False, False, False]
+            self.obs_manager = _ObsManager()
+            self.obs_batch_calls: list[list[int]] = []
+
+        def get_running_env_idx_list(self) -> list[int]:
+            return [i for i, done in enumerate(self.end_flag) if not done]
+
+        def get_obs_batch(self, env_idx_list=None) -> list[dict]:
+            self.obs_batch_calls.append(list(env_idx_list))
+            image = np.zeros((2, 2, 3), dtype=np.uint8)
+            arm = {
+                f"{side}_{name}": np.zeros(size, dtype=np.float32)
+                for side in ("left", "right")
+                for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+            }
+            return [
+                {
+                    "env_idx": idx,
+                    "vision": {
+                        name: {"color": image}
+                        for name in ("cam_head", "cam_left_wrist", "cam_right_wrist")
+                    },
+                    "state": arm,
+                    "instruction": "",
+                }
+                for idx in env_idx_list
+            ]
+
+        def take_action_batch(self, actions_list, env_idx_list=None) -> None:
+            assert len(actions_list) == len(env_idx_list)
+            for idx in env_idx_list:
+                self.take_action_cnt[idx] += 1
+                if self.take_action_cnt[idx] >= self.limits[idx]:
+                    self.end_flag[idx] = True
+
+    class _BatchClient:
+        def __init__(self) -> None:
+            self.started: list[tuple[int, int]] = []
+            self.ended: list[int] = []
+            self.acted: list[tuple[str, int]] = []
+
+        def begin_episode_for_env(self, env_idx: int, task: str, layout_id: int) -> str:
+            self.started.append((env_idx, layout_id))
+            return f"{task}-{env_idx}-{layout_id}"
+
+        def act_many(self, observations: list[Observation]) -> list[np.ndarray]:
+            for obs in observations:
+                self.acted.append((obs.episode_id, obs.step))
+            return [np.zeros((4, 14), dtype=np.float32) for _ in observations]
+
+        def observe(self, observation: Observation) -> None:
+            raise AssertionError("stride=4 should not call observe")
+
+        def end_episode_for_env(self, env_idx: int) -> None:
+            self.ended.append(env_idx)
+
+        def end_all_episodes(self) -> None:
+            pass
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE", "4")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "1")
+    env, client = _BatchTaskEnv(), _BatchClient()
+    _load("benchmarks/robodojo/roboscope_policy/deploy.py").eval_one_episode_batch(env, client)
+
+    assert client.started == [(0, 0), (1, 1), (2, 2)]
+    assert client.ended == [0, 1, 2]
+    assert env.obs_batch_calls == [[0, 1, 2], [1, 2]]
+    assert env.obs_manager.renders == 2  # steps 3 and 7 only
+    assert set(env._roboscope_episode_elapsed_s_by_env) == {0, 1, 2}
+
+
+def test_worker_batch_retries_dropped_layout_single_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    root = tmp_path / "RoboDojo"
+    (root / "src/eval_client").mkdir(parents=True)
+    calls = tmp_path / "calls"
+    calls.write_text("")
+    invocations = tmp_path / "invocations.jsonl"
+    (root / "src/eval_client/main.py").write_text(
+        "import json, os, sys\nfrom pathlib import Path\n"
+        f"with Path({str(invocations)!r}).open('a') as f:\n"
+        "    f.write(json.dumps({'num_envs': sys.argv[sys.argv.index('--num_envs') + 1], "
+        "'eval_batch': os.environ.get('ROBODOJO_EVAL_BATCH')}) + '\\n')\n"
+        + _FAKE_EVALUATOR,
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", "YES")
+    monkeypatch.setenv("FAKE_CALLS", str(calls))
+    monkeypatch.setenv("FAKE_DROPS", json.dumps([1]))
+    args = argparse.Namespace(
+        worker_id=0, gpu_id="0", policy_socket=tmp_path / "policy.sock",
+        action_representation="robodojo.x5-joint-v1", benchmark_python=Path(sys.executable),
+        benchmark_root=root, output_dir=tmp_path / "out", unpaced_render=False,
+        control_state_reuse=False, physics_threads=None, step_observation_updates=True,
+        observation_stride=10, observation_queue_size=0, camera_size=[],
+        headless_experience=False, envs_per_worker=3, gpu_physx=False,
+        fast_reset=True, render_warmup_frames=1,
+    )
+    item = WorkItem(
+        ordinal=0, item_id="arx_x5-cover_blocks-layouts-0000-0003", group_id="g",
+        payload={"task": "cover_blocks", "seed": 1, "start": 0, "count": 3}, expected_results=3,
+    )
+    result = worker.run_item(args, item)
+
+    assert [record.metadata["layout_id"] for record in result.records] == [0, 1, 2]
+    rows = [json.loads(line) for line in invocations.read_text(encoding="utf-8").splitlines()]
+    assert rows == [
+        {"num_envs": "3", "eval_batch": "1"},
+        {"num_envs": "1", "eval_batch": None},
+    ]
+
+
+def test_adapter_only_passes_fast_flags_in_fast_eval_mode(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from roboscope_kit.runtime.benchmarks.robodojo.adapter import (
+        RoboDojoBenchmarkAdapter,
+        RoboDojoRuntimeConfig,
+    )
+
+    adapter = RoboDojoBenchmarkAdapter(RoboDojoRuntimeConfig(
+        python=Path("/py"), benchmark_root=Path("/rd"), suite="arx_x5",
+        tasks=("cover_blocks",), episodes={"cover_blocks": 3}, episode_shard_size=25,
+        seed=1, cpu_threads=2, fast_envs_per_worker=3, fast_gpu_physx=False,
+        fast_reset=True, fast_render_warmup_frames=1,
+    ))
+    base_ctx = dict(
+        worker_id=0, gpu_slot=0, gpu_device="0", replica_id=0, replica_port=1,
+        replica_socket=tmp_path / "s.sock", queue_dir=tmp_path / "q", state_dir=tmp_path / "st",
+        output_dir=tmp_path / "out",
+    )
+    strict_cmd = adapter.worker_process(SimpleNamespace(
+        **base_ctx,
+        execution_contract=SimpleNamespace(
+            action_representation="robodojo.x5-joint-v1", image_sizes={},
+            step_observation_updates=True, observation_stride=10, eval_mode="strict",
+        ),
+    )).command
+    fast_cmd = adapter.worker_process(SimpleNamespace(
+        **base_ctx,
+        execution_contract=SimpleNamespace(
+            action_representation="robodojo.x5-joint-v1", image_sizes={},
+            step_observation_updates=True, observation_stride=10, eval_mode="fast",
+        ),
+    )).command
+
+    for flag in ("--envs-per-worker", "--fast-reset", "--render-warmup-frames", "--gpu-physx"):
+        assert flag not in strict_cmd
+    assert "--envs-per-worker" in fast_cmd and fast_cmd[fast_cmd.index("--envs-per-worker") + 1] == "3"
+    assert "--fast-reset" in fast_cmd
+    assert "--render-warmup-frames" in fast_cmd
+    assert fast_cmd[fast_cmd.index("--render-warmup-frames") + 1] == "1"
+    assert "--gpu-physx" not in fast_cmd
+
+
+def test_enable_fast_torch_tf32_respects_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    from roboscope_kit.server import _enable_fast_torch_tf32
+
+    monkeypatch.setenv("ROBOSCOPE_FAST_TF32", "0")
+    assert _enable_fast_torch_tf32() is False

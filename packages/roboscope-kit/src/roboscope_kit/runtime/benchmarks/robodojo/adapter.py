@@ -36,6 +36,10 @@ class RoboDojoRuntimeConfig:
     simulator_start_slots: int = 2
     simulator_start_free_gpu_mib: int = 0
     simulator_cuda_mps: bool = False
+    fast_envs_per_worker: int = 1
+    fast_gpu_physx: bool = False
+    fast_reset: bool = False
+    fast_render_warmup_frames: int = -1
 
     def __post_init__(self) -> None:
         if self.suite not in SUITES:
@@ -49,8 +53,13 @@ class RoboDojoRuntimeConfig:
         if any(type(value) is not bool for value in (
             self.unpaced_render, self.control_state_reuse, self.deferred_batch_planner,
             self.compact_physx_buffers, self.headless_experience, self.simulator_cuda_mps,
+            self.fast_gpu_physx, self.fast_reset,
         )):
             raise ValueError("RoboDojo runtime switches must be booleans")
+        if type(self.fast_envs_per_worker) is not int or self.fast_envs_per_worker < 1:
+            raise ValueError("RoboDojo fast_envs_per_worker must be a positive integer")
+        if type(self.fast_render_warmup_frames) is not int or self.fast_render_warmup_frames < -1:
+            raise ValueError("RoboDojo fast_render_warmup_frames must be an integer >= -1")
         for name in ("simulator_start_slots", "simulator_start_free_gpu_mib"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 0:
                 raise ValueError(f"RoboDojo {name} must be a nonnegative integer")
@@ -102,6 +111,7 @@ class RoboDojoBenchmarkAdapter:
         threads = str(self.config.cpu_threads)
         if self.config.observation_queue_size and not context.execution_contract.step_observation_updates:
             raise ValueError("RoboDojo observation overlap requires a Policy that declares step updates")
+        fast_mode = getattr(context.execution_contract, "eval_mode", "strict") == "fast"
         return ProcessSpec(
             command=(
                 sys.executable, "-I", "-m", "roboscope_kit.runtime.benchmarks.robodojo.worker",
@@ -127,6 +137,12 @@ class RoboDojoBenchmarkAdapter:
                 *(("--headless-experience",) if self.config.headless_experience else ()),
                 "--simulator-start-slots", str(self.config.simulator_start_slots),
                 "--simulator-start-free-gpu-mib", str(self.config.simulator_start_free_gpu_mib),
+                *(("--envs-per-worker", str(self.config.fast_envs_per_worker))
+                  if fast_mode and self.config.fast_envs_per_worker > 1 else ()),
+                *(("--gpu-physx",) if fast_mode and self.config.fast_gpu_physx else ()),
+                *(("--fast-reset",) if fast_mode and self.config.fast_reset else ()),
+                *(("--render-warmup-frames", str(self.config.fast_render_warmup_frames))
+                  if fast_mode and self.config.fast_render_warmup_frames >= 0 else ()),
                 *(
                     argument
                     for feature, (height, width) in sorted(context.execution_contract.image_sizes.items())
@@ -184,6 +200,10 @@ class RoboDojoBenchmarkAdapter:
                 "simulator_start_slots": self.config.simulator_start_slots,
                 "simulator_start_free_gpu_mib": self.config.simulator_start_free_gpu_mib,
                 "simulator_cuda_mps": self.config.simulator_cuda_mps,
+                "fast_envs_per_worker": self.config.fast_envs_per_worker,
+                "fast_gpu_physx": self.config.fast_gpu_physx,
+                "fast_reset": self.config.fast_reset,
+                "fast_render_warmup_frames": self.config.fast_render_warmup_frames,
             },
             "bound_hint": "gpu_infer",
         }

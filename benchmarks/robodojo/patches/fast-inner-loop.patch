@@ -1,0 +1,318 @@
+diff --git a/env/robot_manager/control_manager.py b/env/robot_manager/control_manager.py
+index 200c438..30b2d28 100644
+--- a/env/robot_manager/control_manager.py
++++ b/env/robot_manager/control_manager.py
+@@ -1,4 +1,5 @@
+ from copy import deepcopy
++import os
+ import queue
+ 
+ import numpy as np
+@@ -132,11 +133,95 @@ class ControlManager:  # Control sequences for all environments
+             idx = env_idx_list[i_th]
+             self.control_queue[idx].push(control_queue_list[i_th])
+ 
++    def _fast_arm_specs(self):
++        rm = self.robot_manager
++        if not rm.robot_key or len(rm.robot_key) != len(rm.robot_list):
++            return None
++        specs = []
++        known_keys = set()
++        for idx, robot in enumerate(rm.robot_list):
++            if robot.robot_type != "arm":
++                return None
++            a_key = rm.process_name(robot.arm_name)
++            g_key = rm.process_name(robot.gripper_name)
++            known_keys.add(a_key)
++            known_keys.add(g_key)
++            is_gripper = robot.ee_type == "gripper"
++            specs.append((
++                rm.robot_key[idx],
++                a_key,
++                g_key,
++                list(robot.gripper_joint_indices),
++                is_gripper,
++                robot.gripper_scale if is_gripper else None,
++                robot.gripper_move["mimic"] if is_gripper else None,
++            ))
++        if set(rm.get_robot_obs_name()) != known_keys:
++            return None
++        return specs
++
+     def pop(self, env_idx_list=None):
+         if env_idx_list is None:
+             env_idx_list = list(range(self.num_envs))
+         empty_queue_list = self.get_empty(env_idx_list)
+         assert len(empty_queue_list) == 0, f"[ERROR] Empty Control Queue: {empty_queue_list}"
++        if os.environ.get("ROBODOJO_CONTROL_STATE_REUSE") == "1":
++            specs = self._fast_arm_specs()
++            if specs is not None:
++                grip_vals = {}
++                for art, _a_key, g_key, g_idx, is_gripper, _scale, _mimic in specs:
++                    if is_gripper:
++                        grip_vals[g_key] = art.data.joint_pos[:, g_idx[0]].detach().cpu().numpy()
++                active_set = set(env_idx_list)
++                res = []
++                for env_idx in range(self.num_envs):
++                    if env_idx not in active_set:
++                        res.append([])
++                        continue
++                    raw_mc = self.control_queue[env_idx].pop()
++                    src = raw_mc.control_info_dict
++                    prev = self.prev_control[env_idx]
++                    resolved = {}
++                    for _art, a_key, g_key, _g_idx, is_gripper, scale, mimic in specs:
++                        if a_key in src:
++                            ad = src[a_key]
++                            a_entry = {"position": ad["position"], "velocity": ad.get("velocity", 0)}
++                            prev[a_key] = a_entry
++                            resolved[a_key] = a_entry
++                        else:
++                            resolved[a_key] = prev[a_key]
++                        if g_key in src:
++                            gd = src[g_key]
++                            pos = gd["position"]
++                            if is_gripper:
++                                target_p = float(pos[0])
++                                cur_p = float(grip_vals[g_key][env_idx])
++                                span = scale[1] - scale[0]
++                                percentage = np.abs(target_p - cur_p) / span
++                                if percentage < 0.2:
++                                    val = target_p
++                                elif target_p > cur_p:
++                                    val = cur_p + span * 0.2
++                                else:
++                                    val = cur_p - span * 0.2
++                                g_pos = [val, val * mimic[1] + mimic[2]]
++                                self.last_commanded_gripper[env_idx][g_key] = float(val)
++                            else:
++                                g_pos = pos
++                            g_entry = {"position": g_pos, "velocity": gd.get("velocity", 0)}
++                            prev[g_key] = g_entry
++                            resolved[g_key] = g_entry
++                        else:
++                            g_entry = prev[g_key]
++                            resolved[g_key] = g_entry
++                            if is_gripper and g_entry is not None:
++                                g_pos = g_entry.get("position")
++                                if g_pos is not None and len(g_pos) > 0:
++                                    self.last_commanded_gripper[env_idx][g_key] = float(g_pos[0])
++                    mc = MetaControl(resolved)
++                    mc._roboscope_resolved = resolved
++                    res.append(mc)
++                return res
+         res = []
+         for env_idx in range(self.num_envs):
+             if env_idx not in env_idx_list:
+diff --git a/env/robot_manager/robot_manager.py b/env/robot_manager/robot_manager.py
+index e28a208..7b30d85 100644
+--- a/env/robot_manager/robot_manager.py
++++ b/env/robot_manager/robot_manager.py
+@@ -420,43 +420,56 @@ class RobotManager:
+             if isinstance(meta_control_list[env_idx], MetaControl):
+                 plan_num += 1
+                 plan_lst.append(env_idx)
++        if plan_num == 0:
++            return
++        env_ids = torch.tensor(plan_lst, dtype=torch.int32, device=sim.device)
+         expanded_actions = {}
+-        for robot in self.robot_list:
++        for robot_idx, robot in enumerate(self.robot_list):
+             if robot.robot_type == "arm":
+                 action_dim = len(robot.arm_joint_indices)
+                 gripper_dim = len(robot.gripper_joint_indices)
+-                arm = self.robot_key[self.robot_list.index(robot)]
+-                arm_position = torch.zeros((plan_num, action_dim), device=sim.device, dtype=torch.float32)
+-                arm_velocity = torch.zeros((plan_num, action_dim), device=sim.device, dtype=torch.float32)
+-                gripper_position = torch.zeros((plan_num, gripper_dim), device=sim.device, dtype=torch.float32)
+-
+-                for id, env_idx in enumerate(plan_lst):
+-                    # Target setters do not advance physics or change measured joints.
+-                    # Cache only the pinned MetaControl implementation, within this call.
+-                    meta_control = meta_control_list[env_idx]
+-                    if _CONTROL_STATE_REUSE and type(meta_control) is MetaControl:
+-                        if env_idx not in expanded_actions:
+-                            expanded_actions[env_idx] = meta_control.get_action(self, env_idx=env_idx)
+-                        meta_control = expanded_actions[env_idx]
+-                    else:
+-                        meta_control = meta_control.get_action(self, env_idx=env_idx)
+-                    arm_position[id] = torch.tensor(
+-                        meta_control[self.process_name(robot.arm_name)]["position"],
+-                        device=sim.device,
+-                        dtype=torch.float32,
+-                    )
+-                    arm_velocity[id] = torch.tensor(
+-                        meta_control[self.process_name(robot.arm_name)]["velocity"],
+-                        device=sim.device,
+-                        dtype=torch.float32,
+-                    )
+-                    gripper_position[id][:] = torch.tensor(
+-                        meta_control[self.process_name(robot.gripper_name)]["position"],
+-                        device=sim.device,
+-                        dtype=torch.float32,
+-                    )
++                arm = self.robot_key[robot_idx]
++                arm_key = self.process_name(robot.arm_name)
++                gripper_key = self.process_name(robot.gripper_name)
++                if _CONTROL_STATE_REUSE:
++                    arm_pos_np = np.empty((plan_num, action_dim), dtype=np.float32)
++                    arm_vel_np = np.zeros((plan_num, action_dim), dtype=np.float32)
++                    grip_pos_np = np.empty((plan_num, gripper_dim), dtype=np.float32)
++                    for row_idx, env_idx in enumerate(plan_lst):
++                        meta_control = meta_control_list[env_idx]
++                        resolved = getattr(meta_control, "_roboscope_resolved", None)
++                        if resolved is None:
++                            if type(meta_control) is MetaControl:
++                                if env_idx not in expanded_actions:
++                                    expanded_actions[env_idx] = meta_control.get_action(self, env_idx=env_idx)
++                                resolved = expanded_actions[env_idx]
++                            else:
++                                resolved = meta_control.get_action(self, env_idx=env_idx)
++                        pos = resolved[arm_key]["position"]
++                        arm_pos_np[row_idx] = pos.detach().cpu().numpy() if hasattr(pos, "detach") else pos
++                        vel = resolved[arm_key]["velocity"]
++                        if isinstance(vel, (int, float)):
++                            if vel != 0:
++                                arm_vel_np[row_idx] = vel
++                        elif hasattr(vel, "detach"):
++                            arm_vel_np[row_idx] = vel.detach().cpu().numpy()
++                        else:
++                            arm_vel_np[row_idx] = vel
++                        gpos = resolved[gripper_key]["position"]
++                        grip_pos_np[row_idx] = gpos.detach().cpu().numpy() if hasattr(gpos, "detach") else gpos
++                    arm_position = torch.from_numpy(arm_pos_np).to(device=sim.device)
++                    arm_velocity = torch.from_numpy(arm_vel_np).to(device=sim.device)
++                    gripper_position = torch.from_numpy(grip_pos_np).to(device=sim.device)
++                else:
++                    arm_position = torch.zeros((plan_num, action_dim), device=sim.device, dtype=torch.float32)
++                    arm_velocity = torch.zeros((plan_num, action_dim), device=sim.device, dtype=torch.float32)
++                    gripper_position = torch.zeros((plan_num, gripper_dim), device=sim.device, dtype=torch.float32)
++                    for id, env_idx in enumerate(plan_lst):
++                        meta_control = meta_control_list[env_idx].get_action(self, env_idx=env_idx)
++                        arm_position[id] = torch.tensor(meta_control[arm_key]["position"], device=sim.device, dtype=torch.float32)
++                        arm_velocity[id] = torch.tensor(meta_control[arm_key]["velocity"], device=sim.device, dtype=torch.float32)
++                        gripper_position[id][:] = torch.tensor(meta_control[gripper_key]["position"], device=sim.device, dtype=torch.float32)
+ 
+-                env_ids = torch.tensor(plan_lst, dtype=torch.int32, device=arm_velocity.device)
+                 arm.set_joint_position_target(arm_position, joint_ids=robot.arm_joint_indices, env_ids=env_ids)  # arm
+                 arm.set_joint_velocity_target(arm_velocity, joint_ids=robot.arm_joint_indices, env_ids=env_ids)  # arm
+                 arm.set_joint_position_target(
+diff --git a/env/scene_manager/objects/articulation.py b/env/scene_manager/objects/articulation.py
+index 05b70e1..e87ff46 100644
+--- a/env/scene_manager/objects/articulation.py
++++ b/env/scene_manager/objects/articulation.py
+@@ -1,3 +1,4 @@
++import os
+ import random
+ 
+ from isaacsim.core.api.materials import PreviewSurface
+@@ -108,12 +109,31 @@ class ArticulationObject(SingleArticulation):
+             return None
+         return value
+ 
++    def get_local_pose(self):
++        if os.environ.get("ROBODOJO_CONTROL_STATE_REUSE") == "1":
++            world_pos, world_ori = self.get_world_pose()
++            if isinstance(world_pos, torch.Tensor):
++                origin = getattr(self, "_roboscope_env_origin_t", None)
++                if origin is None or origin.device != world_pos.device or origin.dtype != world_pos.dtype:
++                    origin = torch.as_tensor(self.env_origin, dtype=world_pos.dtype, device=world_pos.device)
++                    self._roboscope_env_origin_t = origin
++                return world_pos - origin, world_ori
++            return np.asarray(world_pos) - np.asarray(self.env_origin), world_ori
++        return super().get_local_pose()
++
+     def _apply_default_velocities(self):
+         """Restore root velocities and stop the joints without changing their drive targets."""
+-        if self._default_linear_velocity is not None:
+-            self.set_linear_velocity(torch.tensor(self._default_linear_velocity))
+-        if self._default_angular_velocity is not None:
+-            self.set_angular_velocity(torch.tensor(self._default_angular_velocity))
++        view = getattr(self, "_articulation_view", None)
++        if view is not None and str(getattr(view, "_device", "")).startswith("cuda") and hasattr(view, "set_velocities"):
++            if self._default_linear_velocity is not None or self._default_angular_velocity is not None:
++                lin = self._default_linear_velocity if self._default_linear_velocity is not None else [0.0, 0.0, 0.0]
++                ang = self._default_angular_velocity if self._default_angular_velocity is not None else [0.0, 0.0, 0.0]
++                view.set_velocities(torch.tensor([[*lin, *ang]], dtype=torch.float32, device=view._device))
++        else:
++            if self._default_linear_velocity is not None:
++                self.set_linear_velocity(torch.tensor(self._default_linear_velocity))
++            if self._default_angular_velocity is not None:
++                self.set_angular_velocity(torch.tensor(self._default_angular_velocity))
+         if self.num_dof:
+             # SingleArticulation.set_joint_velocities() also overwrites velocity drive targets.
+             velocities = self._backend_utils.create_zeros_tensor(
+diff --git a/env/scene_manager/objects/rigid.py b/env/scene_manager/objects/rigid.py
+index 55d70bd..e53dcb9 100644
+--- a/env/scene_manager/objects/rigid.py
++++ b/env/scene_manager/objects/rigid.py
+@@ -1,3 +1,4 @@
++import os
+ import random
+ 
+ from isaacsim.core.prims import SingleGeometryPrim, SingleRigidPrim
+@@ -163,6 +164,18 @@ class RigidObject(SingleRigidPrim, SingleGeometryPrim):
+ 
+         self._setup_physics()
+ 
++    def get_local_pose(self):
++        if os.environ.get("ROBODOJO_CONTROL_STATE_REUSE") == "1":
++            world_pos, world_ori = self.get_world_pose()
++            if isinstance(world_pos, torch.Tensor):
++                origin = getattr(self, "_roboscope_env_origin_t", None)
++                if origin is None or origin.device != world_pos.device or origin.dtype != world_pos.dtype:
++                    origin = torch.as_tensor(self.env_origin, dtype=world_pos.dtype, device=world_pos.device)
++                    self._roboscope_env_origin_t = origin
++                return world_pos - origin, world_ori
++            return np.asarray(world_pos) - np.asarray(self.env_origin), world_ori
++        return super().get_local_pose()
++
+     def _get_object_transform(self, device=None):
+         """
+         Get Pose and Orientation Matrix
+@@ -559,6 +572,14 @@ class RigidObject(SingleRigidPrim, SingleGeometryPrim):
+ 
+     def _apply_default_velocities(self):
+         """Re-apply default linear/angular velocity if configured."""
++        if self._default_linear_velocity is None and self._default_angular_velocity is None:
++            return
++        view = getattr(self, "_rigid_prim_view", None)
++        if view is not None and str(getattr(view, "_device", "")).startswith("cuda") and hasattr(view, "set_velocities"):
++            lin = self._default_linear_velocity if self._default_linear_velocity is not None else [0.0, 0.0, 0.0]
++            ang = self._default_angular_velocity if self._default_angular_velocity is not None else [0.0, 0.0, 0.0]
++            view.set_velocities(torch.tensor([[*lin, *ang]], dtype=torch.float32, device=view._device))
++            return
+         if self._default_linear_velocity is not None:
+             self.set_linear_velocity(torch.tensor(self._default_linear_velocity))
+         if self._default_angular_velocity is not None:
+diff --git a/src/eval_client/eval_env.py b/src/eval_client/eval_env.py
+index 186418b..0faf0db 100644
+--- a/src/eval_client/eval_env.py
++++ b/src/eval_client/eval_env.py
+@@ -878,6 +878,26 @@ def create_eval_env(config, app, resume_state=None, **kwargs):
+             """
+             if not self.physx_monitor_enabled:
+                 return
++            if os.environ.get("ROBODOJO_CONTROL_STATE_REUSE") == "1":
++                active = [i for i in env_idx_list if i < self.num_envs and not self.end_flag[i]]
++                if not active:
++                    return
++                import torch as _torch
++                bad = set()
++                rm = self.robot_manager
++                for r_idx, robot in enumerate(rm.robot_list):
++                    art = rm.robot_key[r_idx]
++                    link_idx = art.body_names.index(robot.ee_link_name)
++                    poses = art.data.body_link_pose_w[active, link_idx]
++                    finite_mask = _torch.isfinite(poses).all(dim=-1)
++                    if not bool(finite_mask.all()):
++                        for pos_i, ok in enumerate(finite_mask.tolist()):
++                            if not ok:
++                                bad.add(active[pos_i])
++                if bad:
++                    self._physx_get_monitor().add_broken_envs(bad)
++                    raise self._PhysXBrokenError(bad)
++                return
+             bad = set()
+             for robot in self.robot_manager.robot_list:
+                 poses = self.robot_manager.get_real_endpose(robot, env_idx_list=env_idx_list, is_relative=True)
