@@ -248,9 +248,16 @@ class WorkQueue:
         if max_items <= 1:
             target = 1
         elif active_workers > 1:
-            target = min(max_items, max(1, total_pending // (2 * active_workers)))
-            if align_to > 1 and target >= align_to:
-                target = (target // align_to) * align_to
+            if align_to > 1 and total_pending >= active_workers * align_to:
+                # Preserve full SIMD/GPU batches while every worker can stay busy; only shrink
+                # across multiples of align_to (e.g. 6 -> 3) during bulk execution.
+                raw = min(max_items, max(align_to, total_pending // (2 * active_workers)))
+                target = max(align_to, (raw // align_to) * align_to)
+            else:
+                # True tail (workers would otherwise go idle): split below align_to down to 1.
+                target = min(max_items, max(1, total_pending // (2 * active_workers)))
+                if align_to > 1 and target >= align_to:
+                    target = (target // align_to) * align_to
         else:
             target = max_items
         first = self.claim(worker_id, preferred_group, spread_groups=spread_groups)

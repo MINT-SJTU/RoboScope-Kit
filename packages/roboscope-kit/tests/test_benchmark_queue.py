@@ -256,15 +256,21 @@ def test_claim_batch_coalesces_group_and_shrinks_at_tail_guided_self_scheduling(
     queue = _queue(tmp_path, groups=12, items_per_group=3)
     queue.update_schedule(active_workers=3)
 
-    # Bulk phase: 36 // (2 * 3) = 6 -> aligned to 6, capped by group's 3 items.
+    # Bulk phase (36 >= 3 * 3): preserves full align_to=3 batches (never breaks SIMD/GPU batch early).
     first = queue.claim_batch(0, max_items=6, spread_groups=True, align_to=3)
     assert len(first) == 3
     assert len({w.item.group_id for w in first}) == 1
 
-    # Drain down to 10 pending items: 10 // (2 * 3) = 1 -> tail splits to single items!
-    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) > 10:
+    # At 12 pending (>= 3 * 3 = 9), still claims full align_to=3 batch.
+    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) > 12:
         batch = queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
-        assert batch
+        assert len(batch) == 3
+    mid = queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
+    assert len(mid) == 3
+
+    # True tail (< 3 * 3 = 9 pending, workers would otherwise idle): splits below align_to to 1.
+    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) >= 9:
+        queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
     tail = queue.claim_batch(2, max_items=6, spread_groups=True, align_to=3)
     assert len(tail) == 1
 
