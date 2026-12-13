@@ -94,10 +94,10 @@ FORWARDED_FLAGS: tuple[tuple[str, str], ...] = (
     ("--profile", "profile"),
     ("--trace", "trace"),
 )
-# eval options this command sets per host or keeps for itself.
+# eval options this command sets per host or keeps for itself (autotune resolves concurrency/replicas).
 CONTROLLER_OPTIONS = frozenset({
     "benchmark", "suites", "output_dir", "json", "hosts", "detach", "dry_run",
-    "shard_index", "shard_count", "shard_episodes", "quick_test", "resume",
+    "shard_index", "shard_count", "shard_episodes", "quick_test", "resume", "autotune",
 })
 
 # Names the attempt in its processes' environment: a PID reused after the host restarted is not the attempt.

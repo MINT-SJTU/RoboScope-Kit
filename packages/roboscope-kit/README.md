@@ -297,7 +297,9 @@ advance, and stop. Tuning episodes never count toward the score.
 The default search is `diagonal`, described below, on every benchmark. `two-phase`, which ramps `K` on one
 replica per GPU and then ramps replicas when GPU utilization shows inference is the bottleneck, remains
 available. `--autotune-strategy <name>` selects a search for one evaluation, and `autotune_strategy: <name>`
-in a benchmark manifest selects it for every evaluation; the flag wins.
+in a benchmark manifest selects it for every evaluation; the flag wins. Passing `--autotune` explicitly
+requests autotuning and clears any earlier `--concurrency` and `--replicas` flags (the last scheduling flag
+wins, so wrapper scripts that default to fixed `K`/`g` can opt into autotuning via a trailing `--autotune`).
 
 `diagonal` doubles `K` on one replica per GPU until a doubling raises throughput by less than 25% (a step
 the CPU cap shortens needs the same share of linear scaling); the accepted `K` per replica is how many

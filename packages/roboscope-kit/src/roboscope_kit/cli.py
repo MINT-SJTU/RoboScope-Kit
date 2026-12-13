@@ -1456,6 +1456,30 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
 # Parser
 
 
+class _AutotuneAction(argparse.Action):
+    """Select K/g autotuning and clear any earlier --concurrency/--replicas."""
+
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str,
+        default: Any = False,
+        help: str | None = None,
+    ) -> None:
+        super().__init__(option_strings, dest, nargs=0, default=default, help=help)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, True)
+        namespace.concurrency = None
+        namespace.replicas = None
+
+
 def _benchmark_argument(parser: argparse.ArgumentParser, help_text: str, names: Sequence[str] = ()) -> None:
     choices = tuple(names) or tuple(item.value for item in BenchmarkName)
     parser.add_argument(
@@ -1552,6 +1576,10 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument(
         "--replicas", type=int, metavar="G", help="evaluate with G Policy replicas instead of autotuning; "
         "requires --concurrency",
+    )
+    evaluate.add_argument(
+        "--autotune", action=_AutotuneAction, help="autotune K/g (default); clears any earlier "
+        "--concurrency and --replicas",
     )
     evaluate.add_argument(
         "--autotune-strategy", metavar="STRATEGY", help="K/g autotune strategy overriding the manifest's",
