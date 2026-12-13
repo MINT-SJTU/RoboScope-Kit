@@ -893,18 +893,20 @@ def test_create_probe_aligns_shard_size_to_fast_envs_per_worker(tmp_path: Path) 
 def test_run_batch_coalesces_single_episode_items_into_one_simulator_launch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from types import SimpleNamespace
+
     from roboscope_kit.runtime.benchmark.schema import WorkItem
     from roboscope_kit.runtime.benchmarks.robodojo import worker
 
     root = tmp_path / "RoboDojo"
     main_py = root / "src/eval_client/main.py"
     main_py.parent.mkdir(parents=True)
-    calls: list[dict] = []
     calls_path = tmp_path / "batch_calls.jsonl"
     main_py.write_text(
         "import json, os, sys\nfrom pathlib import Path\n"
         f"with Path({str(calls_path)!r}).open('a') as fh:\n"
-        "    fh.write(json.dumps({'argv': sys.argv[1:], 'layouts': json.loads(os.environ['ROBODOJO_LAYOUT_IDS'])}) + '\\n')\n"
+        "    row = {'argv': sys.argv[1:], 'layouts': json.loads(os.environ['ROBODOJO_LAYOUT_IDS'])}\n"
+        "    fh.write(json.dumps(row) + '\\n')\n"
         + _FAKE_EVALUATOR,
         encoding="utf-8",
     )

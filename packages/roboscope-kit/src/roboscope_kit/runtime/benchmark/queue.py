@@ -185,12 +185,21 @@ class WorkQueue:
         groups: dict[str, float] = {}
         if isinstance(raw_groups, dict):
             for key, value in raw_groups.items():
-                if isinstance(key, str) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
+                if (
+                    isinstance(key, str)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    and value > 0
+                ):
                     groups[key] = float(value)
         raw_unmeasured = payload.get("unmeasured_seconds")
         unmeasured = (
             float(raw_unmeasured)
-            if isinstance(raw_unmeasured, (int, float)) and math.isfinite(raw_unmeasured) and raw_unmeasured > 0
+            if (
+                isinstance(raw_unmeasured, (int, float))
+                and math.isfinite(raw_unmeasured)
+                and raw_unmeasured > 0
+            )
             else None
         )
         return workers, groups, unmeasured
