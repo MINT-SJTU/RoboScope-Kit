@@ -911,6 +911,8 @@ def test_run_batch_coalesces_single_episode_items_into_one_simulator_launch(
         encoding="utf-8",
     )
     monkeypatch.setattr(worker, "pending_licenses", lambda *_: ())
+    monkeypatch.setenv("FAKE_CALLS", str(tmp_path / "fake_calls.jsonl"))
+    monkeypatch.setenv("FAKE_DROPS", "[]")
     items = [
         WorkItem(
             ordinal=idx,

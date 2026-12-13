@@ -162,7 +162,10 @@ class WorkQueue:
         unmeasured: float | None = None
         if encoded:
             ordered = sorted(encoded.values())
-            unmeasured = ordered[int(0.75 * (len(ordered) - 1))]
+            pos = 0.75 * (len(ordered) - 1)
+            lo = int(math.floor(pos))
+            hi = int(math.ceil(pos))
+            unmeasured = ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
         atomic_json(
             self.schedule_path,
             {
