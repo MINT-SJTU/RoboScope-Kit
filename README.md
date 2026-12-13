@@ -31,6 +31,7 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 
 ## News
 
+- 🎉 **2026-12-13:** [v0.14.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.14.0) is released: live build/eval progress UI, concurrent resumable downloads, `--videos` for RoboTwin/RoboCasa, LIBERO native reset parity, RoboTwin mesh reuse, and `--autotune`.
 - 🤝 **2026-12-10:** [StarVLA](https://github.com/starVLA/starVLA) integrated RoboScope Kit as an optional [fast-evaluation extension](https://github.com/starVLA/starVLA/tree/starVLA_dev/examples/modelExtensions/RoboScope-Kit) ([PR #526](https://github.com/starVLA/starVLA/pull/526)) for LIBERO, RoboTwin 2.0, CALVIN, and RoboDojo.
 - 🎉 **2026-12-10:** [v0.13.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.13.0) is released: multi-host SSH build and eval, `--resume`, automatic build mirrors, LIBERO videos & failure tracing, and RoboTwin MessagePack.
 - 🎉 **2026-12-02:** [v0.12.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.12.0) is released: `roboscope build` builds every benchmark.

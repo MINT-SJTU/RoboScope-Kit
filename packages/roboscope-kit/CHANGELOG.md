@@ -4,6 +4,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-13
+
 ### Added
 
 - `roboscope eval` accepts `--autotune` to explicitly request K/g autotuning and clear any earlier `--concurrency` and `--replicas` flags (last scheduling flag wins, so wrapper scripts with fixed defaults can opt into autotuning with a trailing CLI flag).
