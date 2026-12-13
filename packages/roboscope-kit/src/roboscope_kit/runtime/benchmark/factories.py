@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from roboscope_kit.benchmark_specs import BenchmarkName
+from roboscope_kit.policy import DEFAULT_EVAL_MODE
 
 from .adapters import BenchmarkAdapter
 from .manifest import BenchmarkManifest
@@ -53,6 +54,7 @@ class BenchmarkRunRequest:
     # Experimental diagnostics: --trace (False: not given) and --repeats (None: not given).
     trace: bool = False
     repeats: int | None = None
+    eval_mode: str = DEFAULT_EVAL_MODE
 
 
 class BenchmarkFactory(Protocol):

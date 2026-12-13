@@ -635,10 +635,10 @@ def test_adapter_only_passes_fast_flags_in_fast_eval_mode(tmp_path: Path) -> Non
 
 
 def test_enable_fast_torch_tf32_respects_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    from roboscope_kit.server import _enable_fast_torch_tf32
+    module = _load("examples/xpolicylab/xpolicylab_policy.py")
 
     monkeypatch.setenv("ROBOSCOPE_FAST_TF32", "0")
-    assert _enable_fast_torch_tf32() is False
+    assert module._enable_fast_torch_tf32() is False
 
 
 @pytest.mark.parametrize(
@@ -835,3 +835,56 @@ def test_shard_stops_a_simulator_that_hangs_after_cuda_mps_teardown(
     with pytest.raises(RuntimeError, match="Wait for external semaphore failed") as raised:
         run()
     assert any(pattern.search(str(raised.value).lower()) for pattern in OOM_PATTERNS)
+
+
+def test_shard_retry_ignores_fatal_marker_from_previous_attempt_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    run, _calls = _run_shard(monkeypatch, tmp_path, drops=[])
+    log_path = tmp_path / "out/native-logs/worker-000-arx_x5-align_blocks-layouts-0000-0003.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("[Error] [gpu.foundation] VkResult: ERROR_OUT_OF_DEVICE_MEMORY\n", encoding="utf-8")
+    main_py = tmp_path / "RoboDojo/src/eval_client/main.py"
+    main_py.write_text("import time\ntime.sleep(0.25)\n" + main_py.read_text(encoding="utf-8"))
+    monkeypatch.setattr(worker, "OOM_POLL_S", 0.05)
+
+    result = run()
+    assert [record.metadata["layout_id"] for record in result.records] == [0, 1, 2]
+
+
+def test_create_probe_aligns_shard_size_to_fast_envs_per_worker(tmp_path: Path) -> None:
+    from roboscope_kit.benchmark_specs import BenchmarkName
+    from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
+    from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+    from roboscope_kit.runtime.benchmarks.robodojo.factory import RoboDojoBenchmarkFactory
+
+    manifest = load_benchmark_manifest(REPO_ROOT / "benchmarks/robodojo/benchmark-manifest.json")
+    factory = RoboDojoBenchmarkFactory()
+
+    strict_req = BenchmarkRunRequest(
+        benchmark=BenchmarkName.ROBODOJO,
+        suite="arx_x5",
+        checkpoint_path=tmp_path,
+        output_dir=tmp_path,
+        episodes=None,
+        quick_test=False,
+        eval_mode="strict",
+    )
+    strict_probe = factory.create_probe(strict_req, manifest, concurrency=4)
+    assert strict_probe.config.episode_shard_size == 1
+    assert all(item.expected_results == 1 for item in strict_probe.work_items())
+
+    fast_req = BenchmarkRunRequest(
+        benchmark=BenchmarkName.ROBODOJO,
+        suite="arx_x5",
+        checkpoint_path=tmp_path,
+        output_dir=tmp_path,
+        episodes=None,
+        quick_test=False,
+        eval_mode="fast",
+    )
+    fast_probe = factory.create_probe(fast_req, manifest, concurrency=4)
+    assert fast_probe.config.episode_shard_size == 3
+    assert all(item.expected_results == 3 for item in fast_probe.work_items())

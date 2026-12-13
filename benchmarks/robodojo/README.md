@@ -110,8 +110,9 @@ additionally enables:
   e.g., observing every 2 or 4 steps) automatically render every step (`100%`) without extra configuration.
   Configurable via `benchmark-manifest.json` or `ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES` (set `-1` to render
   every step, `10/10`, `head MAE 1.60/255`).
-- Generic PyTorch TF32 (`PolicyServer`): enables `torch.backends.cuda.matmul.allow_tf32` and
-  `cudnn.allow_tf32` when `eval_mode == "fast"` without modifying model code (`ROBOSCOPE_FAST_TF32=0` opts out).
+- PyTorch TF32 (`examples/xpolicylab/xpolicylab_policy.py`): enables `torch.backends.cuda.matmul.allow_tf32`
+  and `cudnn.allow_tf32` when `eval_mode == "fast"` without modifying model code (`ROBOSCOPE_FAST_TF32=0`
+  opts out), leaving other benchmarks' Policies untouched.
 
 The manifest also exposes `physics_threads` (default `null`; optional 1, 4 or 8) and `observation_queue_size`
 (default 0, synchronous; optional 1–10 for bounded asynchronous step observation delivery). Pending updates

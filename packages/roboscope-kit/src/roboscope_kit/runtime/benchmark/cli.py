@@ -528,6 +528,7 @@ def _run_request(
         max_videos=getattr(args, "max_videos", None),
         trace=bool(getattr(args, "trace", False)),
         repeats=getattr(args, "repeats", None),
+        eval_mode=getattr(args, "eval_mode", DEFAULT_EVAL_MODE),
     )
 
 

@@ -62,6 +62,11 @@ class RoboDojoBenchmarkFactory:
         self.validate_suite(request.suite)
         if concurrency < 1:
             raise ValueError("RoboDojo probe concurrency must be positive")
+        shard_size = (
+            max(1, int(manifest.defaults.get("fast_envs_per_worker", 1)))
+            if request.eval_mode == "fast"
+            else 1
+        )
         available = SUITES[request.suite]
         wanted = max(
             int(manifest.defaults.get("probe_task_count", 3)),
@@ -69,9 +74,9 @@ class RoboDojoBenchmarkFactory:
         )
         indices = nested_task_prefix(len(available), wanted)
         tasks = tuple(available[index] for index in indices)
-        per_task = max(1, -(-wanted // len(tasks)))
-        counts = {task: min(per_task, TASK_EPISODES[task]) for task in tasks}
-        return self._create(manifest, request.suite, tasks, counts, 1)
+        per_task_shards = max(1, -(-wanted // len(tasks)))
+        counts = {task: min(per_task_shards * shard_size, TASK_EPISODES[task]) for task in tasks}
+        return self._create(manifest, request.suite, tasks, counts, shard_size)
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
         self._validate_manifest(manifest)

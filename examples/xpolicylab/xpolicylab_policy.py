@@ -26,6 +26,7 @@ episode at a time, so run it with as many replicas as Workers
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -106,6 +107,25 @@ def _action_row(action: dict, action_type: str) -> np.ndarray:
     return np.concatenate(parts)
 
 
+def _enable_fast_torch_tf32() -> bool:
+    """Enable PyTorch TF32 matmul/cuDNN tensor cores in fast eval mode without changing model code."""
+    if os.environ.get("ROBOSCOPE_FAST_TF32", "1") == "0":
+        return False
+    try:
+        import torch  # noqa: PLC0415
+    except ImportError:
+        return False
+    try:
+        if not torch.cuda.is_available():
+            return False
+        torch.backends.cuda.matmul.allow_tf32 = True
+        if hasattr(torch.backends, "cudnn"):
+            torch.backends.cudnn.allow_tf32 = True
+    except Exception:
+        return False
+    return True
+
+
 def _strided_history_interval(config: dict, stride: int) -> int:
     """History interval in delivered observations, for a model that reads only every ``stride``-th one.
 
@@ -162,6 +182,8 @@ class XPolicyLabPolicy(Policy):
         )
         if self.observation_stride > 1:
             config["history_interval"] = _strided_history_interval(config, self.observation_stride)
+        if context.eval_mode == "fast":
+            _enable_fast_torch_tf32()
         model_class = importlib.import_module(f"XPolicyLab.policy.{self.policy_name}.model").Model
         self.model = model_class(config)
         self.action_type = action_type

@@ -215,7 +215,7 @@ def _run_once(command: list[str], root: Path, env: dict, log, log_path: Path, ga
     gate.acquire(log)
     try:
         log.flush()
-        position = log_path.stat().st_size
+        attempt_start = position = log_path.stat().st_size
         process = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
         release_at = next_scan = None
         while True:
@@ -233,7 +233,7 @@ def _run_once(command: list[str], root: Path, env: dict, log, log_path: Path, ga
                     continue
             next_scan = now + OOM_POLL_S
             with log_path.open("rb") as handle:
-                handle.seek(max(0, position - _FATAL_MARKER_OVERLAP))
+                handle.seek(max(attempt_start, position - _FATAL_MARKER_OVERLAP))
                 chunk = handle.read()
                 position = handle.tell()
             matched = next((marker for marker in FATAL_CUDA_MARKERS if marker in chunk), None)
