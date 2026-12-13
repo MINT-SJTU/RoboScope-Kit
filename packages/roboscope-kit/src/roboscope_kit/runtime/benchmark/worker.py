@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .queue import WorkQueue, atomic_json
@@ -76,6 +76,55 @@ class WorkerLoop:
             preferred_group = claimed.item.group_id
             preferred_width = claimed.item.expected_results
             self._write_state("idle", completed_item_id=claimed.item.item_id)
+            if self.recycle_after_records is not None and completed_records >= self.recycle_after_records:
+                self._write_state("recycling", completed_records=completed_records)
+                return
+
+    def run_batch(
+        self,
+        evaluate_batch: Callable[[Sequence[WorkItem]], Sequence[WorkResult]],
+        *,
+        max_batch_size: int = 1,
+        align_to: int = 1,
+        spread_groups: bool = False,
+    ) -> None:
+        """Claim coalesced single-group batches with adaptive tail splitting and complete each item."""
+
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self._write_state("ready")
+        self._wait_for_start()
+        preferred_group: str | None = None
+        completed_records = 0
+        while True:
+            claimed = self.queue.claim_batch(
+                self.worker_id,
+                max_items=max_batch_size,
+                preferred_group=preferred_group if self.prefer_previous_group else None,
+                spread_groups=spread_groups or self.recycle_on_context_change,
+                align_to=align_to,
+            )
+            if not claimed:
+                if (self.queue.root / "stop").exists():
+                    return
+                time.sleep(self.poll_interval_s)
+                continue
+            self._write_state("running", item_id=claimed[0].item.item_id)
+            results = list(evaluate_batch([work.item for work in claimed]))
+            if len(results) != len(claimed):
+                raise ValueError(
+                    f"evaluate_batch returned {len(results)} results for {len(claimed)} claimed items"
+                )
+            by_id = {result.item_id: result for result in results}
+            for work in claimed:
+                result = by_id.get(work.item.item_id)
+                if result is None:
+                    raise ValueError(f"evaluate_batch omitted result for {work.item.item_id}")
+                if result.worker_id != self.worker_id:
+                    raise ValueError("evaluate_batch returned a result for a different worker")
+                self.queue.complete(work, result)
+                completed_records += len(result.records)
+            preferred_group = claimed[-1].item.group_id
+            self._write_state("idle", completed_item_id=claimed[-1].item.item_id)
             if self.recycle_after_records is not None and completed_records >= self.recycle_after_records:
                 self._write_state("recycling", completed_records=completed_records)
                 return

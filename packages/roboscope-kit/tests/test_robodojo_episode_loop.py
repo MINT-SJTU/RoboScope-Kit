@@ -888,3 +888,52 @@ def test_create_probe_aligns_shard_size_to_fast_envs_per_worker(tmp_path: Path) 
     fast_probe = factory.create_probe(fast_req, manifest, concurrency=4)
     assert fast_probe.config.episode_shard_size == 3
     assert all(item.expected_results == 3 for item in fast_probe.work_items())
+
+
+def test_run_batch_coalesces_single_episode_items_into_one_simulator_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmark.schema import WorkItem
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    root = tmp_path / "RoboDojo"
+    main_py = root / "src/eval_client/main.py"
+    main_py.parent.mkdir(parents=True)
+    calls: list[dict] = []
+    calls_path = tmp_path / "batch_calls.jsonl"
+    main_py.write_text(
+        "import json, os, sys\nfrom pathlib import Path\n"
+        f"with Path({str(calls_path)!r}).open('a') as fh:\n"
+        "    fh.write(json.dumps({'argv': sys.argv[1:], 'layouts': json.loads(os.environ['ROBODOJO_LAYOUT_IDS'])}) + '\\n')\n"
+        + _FAKE_EVALUATOR,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "pending_licenses", lambda *_: ())
+    items = [
+        WorkItem(
+            ordinal=idx,
+            item_id=f"arx_x5-cover_blocks-layouts-{idx:04d}-{idx + 1:04d}",
+            group_id="cover_blocks",
+            payload={"task": "cover_blocks", "seed": 1, "start": idx, "count": 1},
+            expected_results=1,
+        )
+        for idx in range(3)
+    ]
+    args = SimpleNamespace(
+        worker_id=0, gpu_id="0", policy_socket=tmp_path / "policy.sock",
+        action_representation="robodojo.x5-joint-v1", benchmark_python=Path(sys.executable),
+        benchmark_root=root, queue_dir=tmp_path / "q", worker_state_dir=tmp_path / "s",
+        output_dir=tmp_path / "out", unpaced_render=False, control_state_reuse=False,
+        physics_threads=None, deferred_batch_planner=False, compact_physx_buffers=False,
+        headless_experience=False, simulator_start_slots=0, simulator_start_free_gpu_mib=0,
+        envs_per_worker=3, fast_reset=False, render_warmup_frames=-1, max_batch_size=6,
+        step_observation_updates=False, observation_stride=1, observation_queue_size=0, camera_size=[],
+    )
+    results = worker.run_batch(args, items)
+    calls = [json.loads(line) for line in calls_path.read_text(encoding="utf-8").splitlines()]
+    assert len(calls) == 1
+    assert calls[0]["layouts"] == [0, 1, 2]
+    assert "--num_envs" in calls[0]["argv"]
+    assert calls[0]["argv"][calls[0]["argv"].index("--num_envs") + 1] == "3"
+    assert [r.item_id for r in results] == [item.item_id for item in items]
+    assert [r.records[0].metadata["layout_id"] for r in results] == [0, 1, 2]

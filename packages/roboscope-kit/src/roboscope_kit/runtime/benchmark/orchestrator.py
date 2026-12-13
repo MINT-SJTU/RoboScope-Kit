@@ -178,6 +178,11 @@ class ParallelBenchmarkRuntime:
         # Items and episodes an interrupted run already evaluated, when this pass resumes it.
         self.prior_item_ids: set[str] = set()
         self.prior_record_ids: set[str] = set()
+        # Online LPT duration tracker updated from completed WorkResults across all benchmarks.
+        self._group_elapsed_sum: dict[str, float] = {}
+        self._group_record_count: dict[str, int] = {}
+        self._prioritized_item_ids: set[str] = set()
+        self._last_schedule_workers = 0
 
     def run(
         self,
@@ -333,6 +338,11 @@ class ParallelBenchmarkRuntime:
                 self._wait_workers_ready(events_path, total_records, probe_deadline)
                 runtime_prepare_s = time.monotonic() - runtime_prepare_started
             append_event(events_path, {"type": "phase", "phase": "evaluation"})
+            self._group_elapsed_sum.clear()
+            self._group_record_count.clear()
+            self._prioritized_item_ids.clear()
+            self._last_schedule_workers = len(self.workers)
+            self.queue.update_schedule(active_workers=self._last_schedule_workers)
             self.queue.start()
             self.evaluation_started_s = time.monotonic()
             with benchmark_phase(phase_timing_callback, "evaluation_s"):
@@ -545,6 +555,7 @@ class ParallelBenchmarkRuntime:
             self._check_processes(events_path, total_records)
             observable_results, completed_ids = self.queue.observe()
             self._record_completions(completed_ids)
+            self._update_online_schedule(observable_results, completed_ids)
             record_count = accounted_episodes(observable_results)
             if record_count != reported:
                 progress = aggregate_standard_results(observable_results, total_records)
@@ -567,6 +578,40 @@ class ParallelBenchmarkRuntime:
         for item_id in item_ids:
             if item_id not in self.prior_item_ids:
                 self.item_completion_s.setdefault(item_id, seen_s)
+
+    def _update_online_schedule(
+        self, observable_results: Sequence[WorkResult], completed_ids: set[str]
+    ) -> None:
+        """Update queue schedule metadata with live worker count and measured per-group durations."""
+
+        changed = False
+        active_workers = max(1, len(self.workers))
+        if active_workers != self._last_schedule_workers:
+            self._last_schedule_workers = active_workers
+            changed = True
+        for result in observable_results:
+            if result.item_id not in completed_ids or result.item_id in self._prioritized_item_ids:
+                continue
+            self._prioritized_item_ids.add(result.item_id)
+            if result.item_id in self.prior_item_ids:
+                continue
+            elapsed = sum(record.elapsed_s for record in result.records if record.elapsed_s > 0)
+            count = sum(1 for record in result.records if record.elapsed_s > 0)
+            if count > 0 and elapsed > 0:
+                self._group_elapsed_sum[result.group_id] = (
+                    self._group_elapsed_sum.get(result.group_id, 0.0) + elapsed
+                )
+                self._group_record_count[result.group_id] = (
+                    self._group_record_count.get(result.group_id, 0) + count
+                )
+                changed = True
+        if changed:
+            group_seconds = {
+                group_id: total / self._group_record_count[group_id]
+                for group_id, total in self._group_elapsed_sum.items()
+                if self._group_record_count.get(group_id, 0) > 0
+            }
+            self.queue.update_schedule(active_workers=active_workers, group_seconds=group_seconds)
 
     def _resume_queue(self, previous: dict[str, Any], policy_io: dict[str, Any], events_path: Path) -> int:
         """Continue the queue of the interrupted run, record the resume and return the items left."""

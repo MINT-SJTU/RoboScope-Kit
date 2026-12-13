@@ -39,6 +39,7 @@ class RoboDojoRuntimeConfig:
     fast_envs_per_worker: int = 1
     fast_reset: bool = False
     fast_render_warmup_frames: int = -1
+    max_episodes_per_launch: int = 1
 
     def __post_init__(self) -> None:
         if self.suite not in SUITES:
@@ -59,6 +60,8 @@ class RoboDojoRuntimeConfig:
             raise ValueError("RoboDojo fast_envs_per_worker must be a positive integer")
         if type(self.fast_render_warmup_frames) is not int or self.fast_render_warmup_frames < -1:
             raise ValueError("RoboDojo fast_render_warmup_frames must be an integer >= -1")
+        if type(self.max_episodes_per_launch) is not int or self.max_episodes_per_launch < 1:
+            raise ValueError("RoboDojo max_episodes_per_launch must be a positive integer")
         for name in ("simulator_start_slots", "simulator_start_free_gpu_mib"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 0:
                 raise ValueError(f"RoboDojo {name} must be a nonnegative integer")
@@ -100,7 +103,7 @@ class RoboDojoBenchmarkAdapter:
             items.append(WorkItem(
                 ordinal=len(items),
                 item_id=item_id,
-                group_id=item_id,
+                group_id=task,
                 payload={"task": task, "seed": self.config.seed, "start": start, "count": count},
                 expected_results=count,
             ))
@@ -111,6 +114,7 @@ class RoboDojoBenchmarkAdapter:
         if self.config.observation_queue_size and not context.execution_contract.step_observation_updates:
             raise ValueError("RoboDojo observation overlap requires a Policy that declares step updates")
         fast_mode = getattr(context.execution_contract, "eval_mode", "strict") == "fast"
+        max_batch = max(1, self.config.max_episodes_per_launch // self.config.episode_shard_size)
         return ProcessSpec(
             command=(
                 sys.executable, "-I", "-m", "roboscope_kit.runtime.benchmarks.robodojo.worker",
@@ -141,6 +145,7 @@ class RoboDojoBenchmarkAdapter:
                 *(("--fast-reset",) if fast_mode and self.config.fast_reset else ()),
                 *(("--render-warmup-frames", str(self.config.fast_render_warmup_frames))
                   if fast_mode and self.config.fast_render_warmup_frames >= 0 else ()),
+                *(("--max-batch-size", str(max_batch)) if max_batch > 1 else ()),
                 *(
                     argument
                     for feature, (height, width) in sorted(context.execution_contract.image_sizes.items())
@@ -201,6 +206,7 @@ class RoboDojoBenchmarkAdapter:
                 "fast_envs_per_worker": self.config.fast_envs_per_worker,
                 "fast_reset": self.config.fast_reset,
                 "fast_render_warmup_frames": self.config.fast_render_warmup_frames,
+                "max_episodes_per_launch": self.config.max_episodes_per_launch,
             },
             "bound_hint": "gpu_infer",
         }

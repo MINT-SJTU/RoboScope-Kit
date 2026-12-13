@@ -63,7 +63,9 @@ class RoboDojoBenchmarkFactory:
         tasks = tuple(available[index] for index in indices)
         per_task_shards = max(1, -(-wanted // len(tasks)))
         counts = {task: min(per_task_shards * shard_size, TASK_EPISODES[task]) for task in tasks}
-        return self._create(manifest, request.suite, tasks, counts, shard_size)
+        return self._create(
+            manifest, request.suite, tasks, counts, shard_size, max_episodes_per_launch=shard_size,
+        )
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
         self._validate_manifest(manifest)
@@ -87,9 +89,14 @@ class RoboDojoBenchmarkFactory:
 
     def _create(
         self, manifest: BenchmarkManifest, suite: str, tasks: tuple[str, ...],
-        counts: dict[str, int], shard_size: int,
+        counts: dict[str, int], shard_size: int, *, max_episodes_per_launch: int | None = None,
     ) -> RoboDojoBenchmarkAdapter:
         self._validate_manifest(manifest)
+        launch_cap = (
+            max_episodes_per_launch
+            if max_episodes_per_launch is not None
+            else int(manifest.defaults.get("max_episodes_per_launch", 1))
+        )
         return RoboDojoBenchmarkAdapter(RoboDojoRuntimeConfig(
             python=manifest.runtime_path("python"),
             benchmark_root=manifest.runtime_path("benchmark_root"),
@@ -112,4 +119,5 @@ class RoboDojoBenchmarkFactory:
             fast_envs_per_worker=manifest.defaults.get("fast_envs_per_worker", 1),
             fast_reset=manifest.defaults.get("fast_reset", False),
             fast_render_warmup_frames=manifest.defaults.get("fast_render_warmup_frames", -1),
+            max_episodes_per_launch=launch_cap,
         ))

@@ -236,3 +236,45 @@ def test_an_item_accounts_for_its_episodes_with_records_or_declared_exclusions(t
     standard = aggregate_standard_results(results, 3)
     assert (standard["state"], standard["episodes"], standard["excluded_episodes"]) == ("complete", 2, 1)
     assert standard["success_rate"] == 0.5
+
+
+def test_online_lpt_schedule_prioritizes_slowest_and_unmeasured_groups(tmp_path: Path) -> None:
+    queue = _queue(tmp_path, groups=4, items_per_group=2)
+    # g0 is fast (10s), g1 is medium (30s), g2 is slow (120s), g3 is unmeasured (falls back to p75).
+    queue.update_schedule(active_workers=2, group_seconds={"g0": 10.0, "g1": 30.0, "g2": 120.0})
+
+    order = [_claimed_group(queue, worker_id) for worker_id in range(8)]
+    # Slowest measured group (g2) first, then unmeasured (g3, at p75 >= g1), then g1, then g0.
+    assert order[:2] == ["g2", "g2"]
+    assert order[2:4] == ["g3", "g3"]
+    assert order[4:6] == ["g1", "g1"]
+    assert order[6:8] == ["g0", "g0"]
+
+
+def test_claim_batch_coalesces_group_and_shrinks_at_tail_guided_self_scheduling(tmp_path: Path) -> None:
+    # 12 groups x 3 items = 36 items with active_workers=3, max_items=6, align_to=3.
+    queue = _queue(tmp_path, groups=12, items_per_group=3)
+    queue.update_schedule(active_workers=3)
+
+    # Bulk phase: 36 // (2 * 3) = 6 -> aligned to 6, capped by group's 3 items.
+    first = queue.claim_batch(0, max_items=6, spread_groups=True, align_to=3)
+    assert len(first) == 3
+    assert len({w.item.group_id for w in first}) == 1
+
+    # Drain down to 10 pending items: 10 // (2 * 3) = 1 -> tail splits to single items!
+    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) > 10:
+        batch = queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
+        assert batch
+    tail = queue.claim_batch(2, max_items=6, spread_groups=True, align_to=3)
+    assert len(tail) == 1
+
+
+def test_online_lpt_work_stealing_spreads_and_steals_slow_group(tmp_path: Path) -> None:
+    queue = _queue(tmp_path, groups=3, items_per_group=3)
+    # g2 is 10x slower than g0/g1: once worker 0 takes 1 item of g2, worker 1 should steal from g2 too
+    # because 200 / (1 + 1) = 100 > 20 / (0 + 1).
+    queue.update_schedule(active_workers=2, group_seconds={"g0": 20.0, "g1": 20.0, "g2": 200.0})
+
+    first = queue.claim_batch(0, max_items=1, spread_groups=True)
+    second = queue.claim_batch(1, max_items=1, spread_groups=True)
+    assert [first[0].item.group_id, second[0].item.group_id] == ["g2", "g2"]

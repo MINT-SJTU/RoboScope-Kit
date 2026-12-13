@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,6 +61,10 @@ class WorkQueue:
     def partial_dir(self) -> Path:
         return self.root / "partial"
 
+    @property
+    def schedule_path(self) -> Path:
+        return self.root / "schedule.json"
+
     def initialize(self, items: list[WorkItem]) -> None:
         ordinals = [item.ordinal for item in items]
         item_ids = [item.item_id for item in items]
@@ -72,6 +78,7 @@ class WorkQueue:
                 existing.unlink()
         (self.root / "start").unlink(missing_ok=True)
         (self.root / "stop").unlink(missing_ok=True)
+        self.schedule_path.unlink(missing_ok=True)
         for item in items:
             atomic_json(self.pending_dir / item_filename(item), item.to_dict())
 
@@ -89,6 +96,7 @@ class WorkQueue:
                 temporary.unlink()
         (self.root / "start").unlink(missing_ok=True)
         (self.root / "stop").unlink(missing_ok=True)
+        self.schedule_path.unlink(missing_ok=True)
         requeued = 0
         for claimed_path in sorted(self.running_dir.glob("worker-*-item-*.json")):
             name = claimed_path.name.split("-", 2)[2]
@@ -133,6 +141,60 @@ class WorkQueue:
     def request_stop(self) -> None:
         (self.root / "stop").touch()
 
+    def update_schedule(
+        self,
+        *,
+        active_workers: int | None = None,
+        group_seconds: Mapping[str, float] | None = None,
+    ) -> None:
+        """Publish live worker count and measured per-episode group durations for online scheduling."""
+
+        cur_workers, cur_groups, _ = self._read_schedule()
+        workers = max(1, int(active_workers)) if active_workers is not None else cur_workers
+        if group_seconds is not None:
+            encoded = {
+                group_token(str(group)): float(seconds)
+                for group, seconds in group_seconds.items()
+                if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds > 0
+            }
+        else:
+            encoded = cur_groups
+        unmeasured: float | None = None
+        if encoded:
+            ordered = sorted(encoded.values())
+            unmeasured = ordered[int(0.75 * (len(ordered) - 1))]
+        atomic_json(
+            self.schedule_path,
+            {
+                "active_workers": workers,
+                "group_seconds": encoded,
+                "unmeasured_seconds": unmeasured,
+            },
+        )
+
+    def _read_schedule(self) -> tuple[int, dict[str, float], float | None]:
+        try:
+            payload = json.loads(self.schedule_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, json.JSONDecodeError):
+            return 1, {}, None
+        if not isinstance(payload, dict):
+            return 1, {}, None
+        raw_workers = payload.get("active_workers", 1)
+        workers = int(raw_workers) if isinstance(raw_workers, int) and raw_workers >= 1 else 1
+        raw_groups = payload.get("group_seconds")
+        groups: dict[str, float] = {}
+        if isinstance(raw_groups, dict):
+            for key, value in raw_groups.items():
+                if isinstance(key, str) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:
+                    groups[key] = float(value)
+        raw_unmeasured = payload.get("unmeasured_seconds")
+        unmeasured = (
+            float(raw_unmeasured)
+            if isinstance(raw_unmeasured, (int, float)) and math.isfinite(raw_unmeasured) and raw_unmeasured > 0
+            else None
+        )
+        return workers, groups, unmeasured
+
     def claim(
         self, worker_id: int, preferred_group: str | None = None, *, spread_groups: bool = False,
     ) -> ClaimedWork | None:
@@ -151,6 +213,52 @@ class WorkQueue:
                 return ClaimedWork(claimed_path, WorkItem.from_dict(payload))
             else:
                 return None
+
+    def claim_batch(
+        self,
+        worker_id: int,
+        max_items: int = 1,
+        preferred_group: str | None = None,
+        *,
+        spread_groups: bool = False,
+        align_to: int = 1,
+    ) -> list[ClaimedWork]:
+        """Atomically claim 1..target pending items from a single group.
+
+        Batch size shrinks via Guided Self-Scheduling (``total_pending // (2 * active_workers)``)
+        as the queue drains so idle workers automatically split and steal tail episodes.
+        """
+
+        total_pending = sum(1 for _ in self.pending_dir.glob("item-*.json"))
+        if total_pending == 0:
+            return []
+        active_workers, _, _ = self._read_schedule()
+        if max_items <= 1:
+            target = 1
+        elif active_workers > 1:
+            target = min(max_items, max(1, total_pending // (2 * active_workers)))
+            if align_to > 1 and target >= align_to:
+                target = (target // align_to) * align_to
+        else:
+            target = max_items
+        first = self.claim(worker_id, preferred_group, spread_groups=spread_groups)
+        if first is None:
+            return []
+        claimed = [first]
+        if target <= 1:
+            return claimed
+        token = group_token(first.item.group_id)
+        for pending_path in sorted(self.pending_dir.glob(f"item-*-{token}.json")):
+            if len(claimed) >= target:
+                break
+            claimed_path = self.running_dir / f"worker-{worker_id:03d}-{pending_path.name}"
+            try:
+                pending_path.replace(claimed_path)
+            except FileNotFoundError:
+                continue
+            payload = json.loads(claimed_path.read_text(encoding="utf-8"))
+            claimed.append(ClaimedWork(claimed_path, WorkItem.from_dict(payload)))
+        return claimed
 
     def complete(self, claimed: ClaimedWork, result: WorkResult) -> None:
         self._validate_result(claimed.item, result)
@@ -235,17 +343,38 @@ class WorkQueue:
             preferred = sorted(self.pending_dir.glob(f"item-*-{group_token(preferred_group)}.json"))
             if preferred:
                 return preferred
-        if not spread_groups:
+        _, group_seconds, unmeasured_seconds = self._read_schedule()
+        if not spread_groups and not group_seconds:
             return paths
-        # Start the group with the most pending items per Worker already on it, so Workers
-        # that pay for every group change spread over groups instead of moving together.
         pending: dict[str, list[Path]] = {}
         for path in paths:
             pending.setdefault(_path_group(path), []).append(path)
         running: dict[str, int] = {}
-        for path in self.running_dir.glob("worker-*-item-*.json"):
-            running[_path_group(path)] = running.get(_path_group(path), 0) + 1
-        groups = sorted(pending, key=lambda token: -len(pending[token]) / (running.get(token, 0) + 1))
+        if spread_groups:
+            for path in self.running_dir.glob("worker-*-item-*.json"):
+                running[_path_group(path)] = running.get(_path_group(path), 0) + 1
+        if group_seconds:
+            fallback = unmeasured_seconds if unmeasured_seconds is not None else max(group_seconds.values())
+            if spread_groups:
+                # Online LPT + work-stealing: prioritize slowest/unmeasured groups with fewest
+                # active workers, while letting idle workers pile onto heavy stragglers.
+                groups = sorted(
+                    pending,
+                    key=lambda token: (
+                        -(group_seconds.get(token, fallback) / (running.get(token, 0) + 1)),
+                        -len(pending[token]),
+                        pending[token][0].name,
+                    ),
+                )
+            else:
+                groups = sorted(
+                    pending,
+                    key=lambda token: (-group_seconds.get(token, fallback), pending[token][0].name),
+                )
+        else:
+            # Start the group with the most pending items per Worker already on it, so Workers
+            # that pay for every group change spread over groups instead of moving together.
+            groups = sorted(pending, key=lambda token: -len(pending[token]) / (running.get(token, 0) + 1))
         return [path for token in groups for path in pending[token]]
 
     @staticmethod

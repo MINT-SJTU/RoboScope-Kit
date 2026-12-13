@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 from roboscope_kit.benchmark_specs import ROBODOJO_CAMERAS, BenchmarkName
@@ -73,6 +74,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--envs-per-worker", type=int, default=1)
     parser.add_argument("--fast-reset", action="store_true")
     parser.add_argument("--render-warmup-frames", type=int, default=-1)
+    parser.add_argument("--max-batch-size", type=int, default=1)
     parser.add_argument("--step-observation-updates", action="store_true")
     parser.add_argument("--observation-stride", type=int, default=1)
     parser.add_argument("--observation-queue-size", type=int, choices=range(0, 11), default=0)
@@ -93,6 +95,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("envs per worker must be positive")
     if args.render_warmup_frames < -1:
         parser.error("render warmup frames must be >= -1")
+    if args.max_batch_size < 1:
+        parser.error("max batch size must be positive")
     return args
 
 
@@ -419,11 +423,29 @@ def _note_first_ov_launch() -> None:
 
 
 def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
-    task = str(item.payload["task"])
-    seed = int(item.payload["seed"])
-    start, count = int(item.payload["start"]), int(item.payload["count"])
-    if start < 0 or count < 1 or count != item.expected_results:
-        raise ValueError("invalid RoboDojo layout shard")
+    return run_batch(args, [item])[0]
+
+
+def run_batch(args: argparse.Namespace, items: Sequence[WorkItem]) -> list[WorkResult]:
+    if not items:
+        return []
+    task = str(items[0].payload["task"])
+    seed = int(items[0].payload["seed"])
+    item_layouts: list[tuple[WorkItem, list[int]]] = []
+    expected: list[int] = []
+    seen_layouts: set[int] = set()
+    for item in items:
+        if str(item.payload["task"]) != task or int(item.payload["seed"]) != seed:
+            raise ValueError("RoboDojo batch items must share task and seed")
+        start, count = int(item.payload["start"]), int(item.payload["count"])
+        if start < 0 or count < 1 or count != item.expected_results:
+            raise ValueError("invalid RoboDojo layout shard")
+        layouts = list(range(start, start + count))
+        if any(layout in seen_layouts for layout in layouts):
+            raise ValueError("duplicate layout in RoboDojo batch")
+        seen_layouts.update(layouts)
+        item_layouts.append((item, layouts))
+        expected.extend(layouts)
     root = args.benchmark_root.resolve()
     if pending := pending_licenses(BenchmarkName.ROBODOJO, root.parent):
         raise RuntimeError(
@@ -433,7 +455,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
 
     logs = args.output_dir / "native-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    log_path = logs / f"worker-{args.worker_id:03d}-{item.item_id}.log"
+    log_path = logs / f"worker-{args.worker_id:03d}-{items[0].item_id}.log"
     env = {
         **os.environ,
         # The Kit sets the Worker's CUDA_VISIBLE_DEVICES to its GPU, or to the GPU's slot in the run's
@@ -507,7 +529,6 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
     # spare seeds in a fixed shard, it returns without them. Evaluate the missing layouts again, which
     # recovers transient cases; a layout still missing after the last pass is excluded, as RoboDojo's
     # own evaluation leaves it out.
-    expected = list(range(start, start + count))
     rows: dict[int, dict] = {}
     result_paths = []
     # Append, so a Worker that retries this item keeps the failed attempt's log.
@@ -541,52 +562,71 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
             for layout in missing:
                 if layout in new_rows:
                     rows[layout] = new_rows[layout]
-            if len(rows) == count:
+            if len(rows) == len(expected):
                 break
-    excluded = [layout for layout in expected if layout not in rows]
-    records = []
-    for layout, row in sorted(rows.items()):
-        success, steps = row.get("success"), row.get("roboscope_steps")
-        score, elapsed = row.get("score"), row.get("roboscope_elapsed_s")
-        error = row.get("error")
-        if error is not None and success is False:
-            # RoboDojo records an episode that raised as a failed episode, without the Kit's step fields.
-            steps = steps if type(steps) is int else 0
-            elapsed = elapsed if isinstance(elapsed, (int, float)) else 0.0
-        if (type(success) is not bool or type(steps) is not int or steps < 0
-                or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 1
-                or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0):
-            raise RuntimeError(f"invalid RoboDojo result for {task} layout {layout}: {row!r}")
-        records.append(EvaluationRecord(
-            record_id=f"{task}-{seed}-{layout:04d}",
-            success=success,
-            steps=steps,
-            elapsed_s=float(elapsed),
-            metadata={"task": task, "layout_id": layout, "score": float(score),
-                      **({"error": str(error)} if error is not None else {})},
+    results: list[WorkResult] = []
+    for item, layouts in item_layouts:
+        excluded = [layout for layout in layouts if layout not in rows]
+        records = []
+        for layout in sorted(layouts):
+            if layout not in rows:
+                continue
+            row = rows[layout]
+            success, steps = row.get("success"), row.get("roboscope_steps")
+            score, elapsed = row.get("score"), row.get("roboscope_elapsed_s")
+            error = row.get("error")
+            if error is not None and success is False:
+                # RoboDojo records an episode that raised as a failed episode, without the Kit's step fields.
+                steps = steps if type(steps) is int else 0
+                elapsed = elapsed if isinstance(elapsed, (int, float)) else 0.0
+            if (type(success) is not bool or type(steps) is not int or steps < 0
+                    or not isinstance(score, (int, float)) or not math.isfinite(score) or not 0 <= score <= 1
+                    or not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed < 0):
+                raise RuntimeError(f"invalid RoboDojo result for {task} layout {layout}: {row!r}")
+            records.append(EvaluationRecord(
+                record_id=f"{task}-{seed}-{layout:04d}",
+                success=success,
+                steps=steps,
+                elapsed_s=float(elapsed),
+                metadata={"task": task, "layout_id": layout, "score": float(score),
+                          **({"error": str(error)} if error is not None else {})},
+            ))
+        results.append(WorkResult(
+            item_id=item.item_id,
+            group_id=item.group_id,
+            worker_id=args.worker_id,
+            records=tuple(records),
+            metadata={"task": task, "result_paths": result_paths, "log_path": str(log_path),
+                      **({"excluded_layouts": excluded} if excluded else {})},
+            excluded=tuple(
+                {"record_id": f"{task}-{seed}-{layout:04d}", "task": task, "layout_id": layout,
+                 "reason": NOT_EVALUATED}
+                for layout in excluded
+            ),
         ))
-    return WorkResult(
-        item_id=item.item_id,
-        group_id=item.group_id,
-        worker_id=args.worker_id,
-        records=tuple(records),
-        metadata={"task": task, "result_paths": result_paths, "log_path": str(log_path),
-                  **({"excluded_layouts": excluded} if excluded else {})},
-        excluded=tuple(
-            {"record_id": f"{task}-{seed}-{layout:04d}", "task": task, "layout_id": layout,
-             "reason": NOT_EVALUATED}
-            for layout in excluded
-        ),
-    )
+    return results
 
 
 def main() -> None:
     args = parse_args()
-    WorkerLoop(
-        worker_id=args.worker_id,
-        queue_dir=args.queue_dir,
-        state_dir=args.worker_state_dir,
-    ).run(lambda item: run_item(args, item))
+    if args.max_batch_size > 1:
+        WorkerLoop(
+            worker_id=args.worker_id,
+            queue_dir=args.queue_dir,
+            state_dir=args.worker_state_dir,
+            prefer_previous_group=False,
+        ).run_batch(
+            lambda items: run_batch(args, items),
+            max_batch_size=args.max_batch_size,
+            align_to=args.envs_per_worker,
+            spread_groups=True,
+        )
+    else:
+        WorkerLoop(
+            worker_id=args.worker_id,
+            queue_dir=args.queue_dir,
+            state_dir=args.worker_state_dir,
+        ).run(lambda item: run_item(args, item))
 
 
 if __name__ == "__main__":
