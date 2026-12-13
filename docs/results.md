@@ -94,7 +94,15 @@ evaluated episodes, 109/125 match exactly (8 opt-only, 8 baseline-only; McNemar 
 | **Kit `strict`** (`K10/G2`, CUDA MPS incl. simulators, `stride=10`) | **32/125 (25.6%)** | **0.318** | **5,590.5 s (93.2 min)** | **14.82 (15.70) steps/s** | **1.63×** (1.64× sps, 1.75× steady) | 90.6 GiB |
 | **Kit `fast`** (`K6/G3`, `N=3` CPU PhysX, `4/10` render, TF32, McNemar *p* = 0.6776) | **29/126 (23.0%)** | **0.316** | **2,257.8 s (37.6 min)** | **38.05 steps/s** | **4.04×** (4.21× sps, 2.48× vs. `strict`) | 93.2 GiB |
 
-At larger stratified scale across **all 54 RoboDojo tasks** (`42 arx_x5` + `12 arx_x5_randomized`, 12 layouts/task = **648 episodes/arm**, 1,296 total, 0 worker failures / 0 OOM): `fast` `4/10` matches `strict` `10/10` at **149/646 (23.07%, mean score 0.3086)** vs **150/646 (23.22%, mean score 0.3088)** (`87.2%` exact match, **McNemar *p* = 1.0000**, `arx_x5` `116/502` vs `116/502`, `arx_x5_randomized` `33/144` vs `34/144`, 54-task proportional 50:25 slice *p* = `0.4101`), while cutting total evaluation time from **31,300.2 s (8.69 h)** to **12,777.1 s (3.55 h)** (**2.45×** vs `strict`, **~4.1×** vs pre-optimization Kit `main`).
+At larger stratified scale across **all 54 RoboDojo tasks** (`42 arx_x5` + `12 arx_x5_randomized`, 12 layouts/task =
+648 requested episodes/arm; 647 evaluated in `fast` / 646 in `strict`, 646 paired, 3 upstream-excluded layouts total,
+0 worker failures / 0 OOM on the reported runs): `fast` `4/10` stays within single-run variance of `strict` `10/10`
+at **149/646 (23.07%, mean score 0.3086)** vs **150/646 (23.22%, mean score 0.3088)** (Δ = `−0.15 pp`, 95% Newcombe
+CI `[−2.93, +2.62] pp`; mean score Δ = `−0.0002`, 95% CI `[−0.025, +0.025]`; `87.2%` exact match—identical to
+`strict` vs `main`'s `87.2%` run-to-run floor; McNemar *p* = `1.0000`, `arx_x5` `116/502` vs `116/502`,
+`arx_x5_randomized` `33/144` vs `34/144`, proportional 50:25 slice `110/502` vs `117/502`, *p* = `0.4101`), while
+cutting total evaluation time from **31,300.2 s (8.69 h)** to **12,777.1 s (3.55 h)** (**2.45×** eval time /
+**2.47×** throughput vs `strict`; no pre-optimization `main` arm was run at 54-task scale).
 
 ## RoboInF
 

@@ -155,7 +155,7 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 
 ### RoboDojo
 
-126 episodes (42 `arx_x5` tasks × 3 layouts), matching baseline success rate (McNemar *p* = 1.0):
+126 episodes (42 `arx_x5` tasks × 3 layouts; `strict` matches baseline at McNemar *p* = 1.0, `fast` at *p* = 0.68):
 
 | Model | Configuration | Baseline | Kit | Speedup | Details |
 | --- | --- | ---: | ---: | ---: | :---: |

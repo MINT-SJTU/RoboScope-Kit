@@ -31,8 +31,10 @@ others through `observe()`.
   `deploy.yml` `action_type`.
 - **Episode state.** A model that scopes its state by evaluation ID (it has `reset_evaluation`, as
   `Simate_beta` does) gets the kit's `episode_id` as that ID, so one replica can serve several Workers.
-  Any other model keeps one episode of state; the Policy refuses a second concurrent episode, so run it with
-  as many replicas as Workers: `--concurrency K --replicas K`.
+  Any other model keeps one episode of state; the Policy refuses a second concurrent episode, so run it in
+  `--eval-mode strict` with as many replicas as Workers: `--concurrency K --replicas K` (`--eval-mode fast`
+  opens multiple concurrent episodes per Worker via `fast_envs_per_worker`, so unscoped models must stay on
+  `strict` or set `fast_envs_per_worker: 1`).
 
 ## Run Simate_beta
 
@@ -140,10 +142,11 @@ discussion is in [#17](https://github.com/MINT-SJTU/RoboScope-Kit/issues/17).
 ## Skip observations the model never reads
 
 `--observation-stride N` makes the Policy declare `observation_strides={"robodojo": N}`, so `observe()` receives
-only every Nth control-step observation. RTX rendering still runs on every step (`render_for_capture()`) so
-temporal renderer state matches upstream, while skipped intermediate steps omit GPU-to-CPU readbacks and
-RoboDojo's native video frame writes (native videos therefore contain only the sampled steps). Pass it in the
-`--policy` command:
+only every Nth control-step observation. In `--eval-mode strict`, RTX rendering still runs on every step
+(`render_for_capture()`) so temporal renderer state matches upstream (`--eval-mode fast` renders the last
+`fast_render_warmup_frames` steps before each observed step), while skipped intermediate steps omit GPU-to-CPU
+readbacks and RoboDojo's native video frame writes (native videos therefore contain only the sampled steps). Pass it
+in the `--policy` command:
 
 ```bash
 --policy "... xpolicylab_policy.py --policy Simate_beta --observation-stride 10"

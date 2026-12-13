@@ -425,9 +425,10 @@ every step, whatever stride you declare.
 
 RoboDojo accepts a positive observation stride too. It applies to `step_observation_updates`: `observe()`
 receives every Nth control-step observation, and `act()` still receives the first observation of each chunk.
-RTX rendering still runs on every step (`render_for_capture()`) so temporal renderer state matches upstream,
-while skipped intermediate steps omit GPU-to-CPU readbacks and RoboDojo's native video frame writes (so native
-videos contain only sampled steps).
+In `--eval-mode strict`, RTX rendering still runs on every step (`render_for_capture()`) so temporal renderer
+state matches upstream (`--eval-mode fast` renders the last `fast_render_warmup_frames` steps before each
+observed step), while skipped intermediate steps omit GPU-to-CPU readbacks and RoboDojo's native video frame
+writes (so native videos contain only sampled steps).
 
 ### Camera image sizes
 
