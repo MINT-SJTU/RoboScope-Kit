@@ -92,7 +92,15 @@ evaluated episodes, 109/125 match exactly (8 opt-only, 8 baseline-only; McNemar 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Kit baseline (`K6/G2`, Policy-only CUDA MPS, `stride=1`) | 32/125 (25.6%) | 0.319 | 9,115.9 s (151.9 min) | 9.04 (8.95) steps/s | 1.00× | 88.0 GiB |
 | **Kit `strict`** (`K10/G2`, CUDA MPS incl. simulators, `stride=10`) | **32/125 (25.6%)** | **0.318** | **5,590.5 s (93.2 min)** | **14.82 (15.70) steps/s** | **1.63×** (1.64× sps, 1.75× steady) | 90.6 GiB |
-| **Kit `fast`** (`K6/G3`, `N=3` CPU PhysX, `4/10` render, TF32, McNemar *p* = 1.0000) | **33/126 (26.2%)** | **0.323** | **2,480.4 s (41.3 min)** | **33.85 steps/s** | **3.68×** (3.74× sps, 2.25× vs. `strict`) | 94.3 GiB |
+| Kit `fast` cold (`K6/G3`, `N=3` CPU PhysX, `4/10`, TF32, `--run-cache off`, *p* = 1.00) | 33/126 (26.2%) | 0.323 | 2,480.4 s (41.3 min) | 33.85 steps/s | 3.68× (3.74× sps, 2.25× vs. `strict`) | 94.3 GiB |
+| **Kit `fast`** (`K6/G3`, `N=3` CPU PhysX, `4/10`, TF32, default `--run-cache use`, *p* = 0.77) | **31/126 (24.6%)** | **0.314** | **2,262.5 s (37.7 min)** | **37.49 steps/s** | **4.03×** (4.15× sps, 2.47× vs. `strict`) | 92.2 GiB |
+
+On the 126-episode `arx_x5` run, default `--run-cache use` seeds the online LPT schedule with measured per-task
+durations so the slowest 6 tasks (including `pour_liquid_into_cup`) launch at `t = 0`, cutting the last-worker tail
+from `260.7 s` to **`14.0 s` (−94.6%)** and mean worker idle time to **`27.7 s`**, reproducing **`4.03×`** vs.
+`main` (`2,262.5 s`, `115/125 = 92.0%` exact match vs. `strict`, McNemar *p* = `0.75` vs. `strict` / `0.77` vs.
+`main`, 0 OOM / 0 failures). With `--run-cache off`, 3 episodes/task is one indivisible `N=3` batch so there is no
+second batch for online stealing (`2,480.4 s`, `3.68×`).
 
 At larger stratified scale across **all 54 RoboDojo tasks** (collected prior to the `fast_reset` Step-0 warmup fix; `42 arx_x5` + `12 arx_x5_randomized`, 12 layouts/task =
 648 requested episodes/arm; 647 evaluated in `fast` / 646 in `strict`, 646 paired, 3 upstream-excluded layouts total,
@@ -102,11 +110,12 @@ CI `[−2.93, +2.62] pp`; mean score Δ = `−0.0002`, 95% CI `[−0.025, +0.025
 `strict` vs `main`'s `87.2%` run-to-run floor; McNemar *p* = `1.0000`, `arx_x5` `116/502` vs `116/502`,
 `arx_x5_randomized` `33/144` vs `34/144`, proportional 50:25 slice `110/502` vs `117/502`, *p* = `0.4101`), while
 cutting total evaluation time from **31,300.2 s (8.69 h)** to **12,777.1 s (3.55 h)** (**2.45×** eval time /
-**2.47×** throughput vs `strict`; no pre-optimization `main` arm was run at 54-task scale). Re-running the
-144-episode `arx_x5_randomized` arm on `b0a45c2` (with fixed `fast_reset` + benchmark-agnostic Online LPT,
-live running-age work-stealing, and `align_to`-preserving Guided Self-Scheduling) further cut evaluation time
-from **3,813.3 s (63.6 min)** to **3,410.8 s (56.8 min)** (**−10.6%**, **2.52×** vs. `strict`, last-worker tail
-`368.9 s → 24.0 s`) while matching `strict` at **34/144 (23.61%, McNemar *p* = 1.0000)**.
+**2.47×** throughput vs `strict`; no pre-optimization `main` arm was run at 54-task scale). On multi-batch workloads
+(>= 2 batches/task), the dynamic scheduler works fully cold (`--run-cache off`): re-running the 144-episode
+`arx_x5_randomized` arm (12 layouts/task, fixed `fast_reset` + Online LPT, live running-age work-stealing, and
+`align_to`-preserving Guided Self-Scheduling) cut evaluation time from **3,813.3 s (63.6 min)** to
+**3,410.8 s (56.8 min)** (**−10.6%**, **2.52×** vs. `strict`, last-worker tail `368.9 s → 24.0 s`) while matching
+`strict` at **34/144 (23.61%, McNemar *p* = 1.0000)**.
 
 ## RoboInF
 
