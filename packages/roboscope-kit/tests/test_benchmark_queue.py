@@ -252,27 +252,42 @@ def test_online_lpt_schedule_prioritizes_slowest_and_unmeasured_groups(tmp_path:
 
 
 def test_claim_batch_coalesces_group_and_shrinks_at_tail_guided_self_scheduling(tmp_path: Path) -> None:
-    # 12 groups x 3 items = 36 items with active_workers=3, max_items=6, align_to=3.
-    queue = _queue(tmp_path, groups=12, items_per_group=3)
+    # 6 groups x 12 items = 72 items with active_workers=3, max_items=6, align_to=3.
+    queue = _queue(tmp_path, groups=6, items_per_group=12)
     queue.update_schedule(active_workers=3)
 
-    # Bulk phase (36 >= 3 * 3): preserves full align_to=3 batches (never breaks SIMD/GPU batch early).
+    # Bulk phase (72 // 6 = 12 -> capped at max_items=6): claims full 6-item (2x3) batch.
     first = queue.claim_batch(0, max_items=6, spread_groups=True, align_to=3)
-    assert len(first) == 3
+    assert len(first) == 6
     assert len({w.item.group_id for w in first}) == 1
 
-    # At 12 pending (>= 3 * 3 = 9), still claims full align_to=3 batch.
-    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) > 12:
-        batch = queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
-        assert len(batch) == 3
-    mid = queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
-    assert len(mid) == 3
-
-    # True tail (< 3 * 3 = 9 pending, workers would otherwise idle): splits below align_to to 1.
-    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) >= 9:
+    # Mid-tail (pending < 36 -> shrinks from 6 down to align_to=3, never breaking N=3 GPU batch).
+    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) >= 36:
         queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
     tail = queue.claim_batch(2, max_items=6, spread_groups=True, align_to=3)
-    assert len(tail) == 1
+    assert len(tail) == 3
+
+    # With align_to=1 (single-env mode), shrinks all the way down to 1 at the tail.
+    while sum(1 for _ in queue.pending_dir.glob("item-*.json")) >= 12:
+        queue.claim_batch(1, max_items=6, spread_groups=True, align_to=1)
+    single = queue.claim_batch(2, max_items=6, spread_groups=True, align_to=1)
+    assert len(single) == 1
+
+
+def test_online_lpt_steals_slow_in_flight_group_by_live_running_age(tmp_path: Path) -> None:
+    import os
+
+    queue = _queue(tmp_path, groups=3, items_per_group=3)
+    # g0 is measured fast (20s), g1 is unmeasured (p75=20s), g2 is running and already 180s old!
+    queue.update_schedule(active_workers=2, group_seconds={"g0": 20.0})
+    in_flight = queue.claim(0, preferred_group="g2")
+    assert in_flight is not None
+    old_ts = os.path.getmtime(in_flight.path) - 180.0
+    os.utime(in_flight.path, (old_ts, old_ts))
+
+    # Even before g2 completes its first item, worker 1 steals g2 because 180 / (1 + 1) = 90 > 20!
+    stolen = queue.claim_batch(1, max_items=1, spread_groups=True)
+    assert stolen[0].item.group_id == "g2"
 
 
 def test_online_lpt_work_stealing_spreads_and_steals_slow_group(tmp_path: Path) -> None:

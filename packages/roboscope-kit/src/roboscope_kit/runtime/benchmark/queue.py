@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -248,16 +249,11 @@ class WorkQueue:
         if max_items <= 1:
             target = 1
         elif active_workers > 1:
-            if align_to > 1 and total_pending >= active_workers * align_to:
-                # Preserve full SIMD/GPU batches while every worker can stay busy; only shrink
-                # across multiples of align_to (e.g. 6 -> 3) during bulk execution.
-                raw = min(max_items, max(align_to, total_pending // (2 * active_workers)))
-                target = max(align_to, (raw // align_to) * align_to)
-            else:
-                # True tail (workers would otherwise go idle): split below align_to down to 1.
-                target = min(max_items, max(1, total_pending // (2 * active_workers)))
-                if align_to > 1 and target >= align_to:
-                    target = (target // align_to) * align_to
+            # Never split below ``align_to`` (e.g. a single GPU-batched simulator step of N envs):
+            # splitting a SIMD/GPU batch multiplies worker-seconds without cutting latency.
+            floor = max(1, min(align_to, max_items))
+            raw = min(max_items, max(floor, total_pending // (2 * active_workers)))
+            target = max(floor, (raw // align_to) * align_to) if align_to > 1 else raw
         else:
             target = max_items
         first = self.claim(worker_id, preferred_group, spread_groups=spread_groups)
@@ -369,18 +365,30 @@ class WorkQueue:
         for path in paths:
             pending.setdefault(_path_group(path), []).append(path)
         running: dict[str, int] = {}
+        running_age: dict[str, float] = {}
+        now = time.time()
         if spread_groups:
             for path in self.running_dir.glob("worker-*-item-*.json"):
-                running[_path_group(path)] = running.get(_path_group(path), 0) + 1
+                token = _path_group(path)
+                running[token] = running.get(token, 0) + 1
+                try:
+                    age = max(0.0, now - path.stat().st_mtime)
+                except OSError:
+                    continue
+                if age > running_age.get(token, 0.0):
+                    running_age[token] = age
         if group_seconds:
             fallback = unmeasured_seconds if unmeasured_seconds is not None else max(group_seconds.values())
             if spread_groups:
-                # Online LPT + work-stealing: prioritize slowest/unmeasured groups with fewest
-                # active workers, while letting idle workers pile onto heavy stragglers.
+                # Online LPT + live running-age straggler stealing: use max(measured, live_age)
+                # so slow in-flight groups are stolen before their first batch even finishes.
+                def _est(token: str) -> float:
+                    return max(group_seconds.get(token, fallback), running_age.get(token, 0.0))
+
                 groups = sorted(
                     pending,
                     key=lambda token: (
-                        -(group_seconds.get(token, fallback) / (running.get(token, 0) + 1)),
+                        -(_est(token) / (running.get(token, 0) + 1)),
                         -len(pending[token]),
                         pending[token][0].name,
                     ),
