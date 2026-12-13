@@ -35,7 +35,6 @@
     "simulator_cuda_mps": true,
     "negotiated_camera_sizes": true,
     "fast_envs_per_worker": 3,
-    "fast_gpu_physx": false,
     "fast_reset": true,
     "fast_render_warmup_frames": 3
   },

@@ -574,7 +574,7 @@ def test_worker_batch_retries_dropped_layout_single_env(
         benchmark_root=root, output_dir=tmp_path / "out", unpaced_render=False,
         control_state_reuse=False, physics_threads=None, step_observation_updates=True,
         observation_stride=10, observation_queue_size=0, camera_size=[],
-        headless_experience=False, envs_per_worker=3, gpu_physx=False,
+        headless_experience=False, envs_per_worker=3,
         fast_reset=True, render_warmup_frames=1,
     )
     item = WorkItem(
@@ -602,7 +602,7 @@ def test_adapter_only_passes_fast_flags_in_fast_eval_mode(tmp_path: Path) -> Non
     adapter = RoboDojoBenchmarkAdapter(RoboDojoRuntimeConfig(
         python=Path("/py"), benchmark_root=Path("/rd"), suite="arx_x5",
         tasks=("cover_blocks",), episodes={"cover_blocks": 3}, episode_shard_size=25,
-        seed=1, cpu_threads=2, fast_envs_per_worker=3, fast_gpu_physx=False,
+        seed=1, cpu_threads=2, fast_envs_per_worker=3,
         fast_reset=True, fast_render_warmup_frames=1,
     ))
     base_ctx = dict(
@@ -625,20 +625,19 @@ def test_adapter_only_passes_fast_flags_in_fast_eval_mode(tmp_path: Path) -> Non
         ),
     )).command
 
-    for flag in ("--envs-per-worker", "--fast-reset", "--render-warmup-frames", "--gpu-physx"):
+    for flag in ("--envs-per-worker", "--fast-reset", "--render-warmup-frames"):
         assert flag not in strict_cmd
     assert "--envs-per-worker" in fast_cmd and fast_cmd[fast_cmd.index("--envs-per-worker") + 1] == "3"
     assert "--fast-reset" in fast_cmd
     assert "--render-warmup-frames" in fast_cmd
     assert fast_cmd[fast_cmd.index("--render-warmup-frames") + 1] == "1"
-    assert "--gpu-physx" not in fast_cmd
 
 
-def test_enable_fast_torch_tf32_respects_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_xpolicylab_policy_tf32_flag() -> None:
     module = _load("examples/xpolicylab/xpolicylab_policy.py")
 
-    monkeypatch.setenv("ROBOSCOPE_FAST_TF32", "0")
-    assert module._enable_fast_torch_tf32() is False
+    assert module.XPolicyLabPolicy("Simate_beta", None).allow_tf32 is True
+    assert module.XPolicyLabPolicy("Simate_beta", None, allow_tf32=False).allow_tf32 is False
 
 
 @pytest.mark.parametrize(
@@ -769,9 +768,9 @@ def test_eval_one_episode_batch_high_rate_stride2_and_staggered_chunks_no_double
 
     # Every odd step (1, 3, 5) renders via warmup; every even step (0, 2, 4) renders via get_obs_batch.
     assert env.obs_manager.renders == [(1, 1), (3, 3), (5, 5)]
-    # Step 2 and 4 must not double-render via render_for_capture on top of get_obs_batch.
+    # Step 2 and 4 must render exactly once (combined need_act + need_observe in one get_obs_batch call).
     rendered_steps = [step for _, step in env.obs_steps] + env.obs_manager.renders
-    assert set(rendered_steps) == {(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)}
+    assert sorted(rendered_steps) == [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]
     assert client.observed == [("cover_blocks-1-1", 2), ("cover_blocks-1-1", 4)]
 
     # With stride=10 and staggered chunks (2 vs 6), steps 2 and 4 have observed_envs=[] while env 0
@@ -783,39 +782,40 @@ def test_eval_one_episode_batch_high_rate_stride2_and_staggered_chunks_no_double
     assert [step for _, step in env2.obs_steps] == [(0, 0), (2, 2), (4, 4)]
 
 
-def test_factory_allows_env_override_for_fast_render_warmup_frames(
+def test_act_many_waits_for_all_futures_before_raising(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from roboscope_kit.benchmark_specs import BenchmarkName
-    from roboscope_kit.runtime.benchmark.factories import BenchmarkRunRequest
-    from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
-    from roboscope_kit.runtime.benchmarks.robodojo.factory import RoboDojoBenchmarkFactory
+    client_mod = _load("benchmarks/robodojo/roboscope_policy/client.py")
+    monkeypatch.setenv("ROBOSCOPE_INFERENCE_SOCKET", str(tmp_path / "policy.sock"))
+    second_finished = threading.Event()
 
-    manifest_path = REPO_ROOT / "benchmarks/robodojo/benchmark-manifest.json"
-    manifest = load_benchmark_manifest(manifest_path)
-    request = BenchmarkRunRequest(
-        benchmark=BenchmarkName.ROBODOJO,
-        suite="arx_x5",
-        checkpoint_path=tmp_path,
-        output_dir=tmp_path,
-        episodes=3,
-        quick_test=False,
-        tasks=("cover_blocks",),
-    )
-    factory = RoboDojoBenchmarkFactory()
+    class _FakePolicyClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
 
-    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "-1")
-    adapter = factory.create(request, manifest)
-    assert adapter.config.fast_render_warmup_frames == -1
-    assert adapter.metadata()["runtime_options"]["fast_render_warmup_frames"] == -1
+        def __enter__(self):
+            return self
 
-    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "5")
-    adapter = factory.create(request, manifest)
-    assert adapter.config.fast_render_warmup_frames == 5
+        def __exit__(self, *_args) -> None:
+            pass
 
-    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "not-an-int")
-    with pytest.raises(ValueError, match="ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES"):
-        factory.create(request, manifest)
+        def act(self, observation: Observation):
+            if observation.episode_id == "ep-0":
+                raise RuntimeError("boom on ep-0")
+            time.sleep(0.1)
+            second_finished.set()
+            return argparse.Namespace(actions=np.zeros((1, 14), dtype=np.float32))
+
+    monkeypatch.setattr(client_mod, "PolicyClient", _FakePolicyClient)
+    ws = client_mod.WsModelClient()
+    try:
+        obs0 = Observation(episode_id="ep-0", step=0, features={}, timestamp_s=None)
+        obs1 = Observation(episode_id="ep-1", step=0, features={}, timestamp_s=None)
+        with pytest.raises(RuntimeError, match="boom on ep-0"):
+            ws.act_many([obs0, obs1])
+        assert second_finished.is_set()
+    finally:
+        ws.close()
 
 
 def test_shard_stops_a_simulator_that_hangs_after_cuda_mps_teardown(

@@ -175,53 +175,58 @@ def eval_one_episode_batch(TASK_ENV, model_client):
                 break
 
             need_act = [env_idx for env_idx in still_running if not queued_actions[env_idx]]
-            if need_act:
-                raw_batch = TASK_ENV.get_obs_batch(env_idx_list=need_act)
-                observations = [
-                    _observation(episode_ids[env_idx], int(TASK_ENV.take_action_cnt[env_idx]), raw)
-                    for env_idx, raw in zip(need_act, raw_batch, strict=True)
+            need_observe = (
+                [
+                    env_idx
+                    for env_idx in still_running
+                    if queued_actions[env_idx]
+                    and int(TASK_ENV.take_action_cnt[env_idx]) > 0
+                    and int(TASK_ENV.take_action_cnt[env_idx]) % stride == 0
                 ]
-                chunks = model_client.act_many(observations)
-                for env_idx, raw_actions in zip(need_act, chunks, strict=True):
-                    queued_actions[env_idx].extend(_normalize_actions(raw_actions))
+                if step_updates
+                else []
+            )
+            need_obs = need_act + need_observe
+            if need_obs:
+                raw_batch = TASK_ENV.get_obs_batch(env_idx_list=need_obs)
+                raw_by_env = dict(zip(need_obs, raw_batch, strict=True))
+                for env_idx in need_observe:
+                    model_client.observe(
+                        _observation(
+                            episode_ids[env_idx],
+                            int(TASK_ENV.take_action_cnt[env_idx]),
+                            raw_by_env[env_idx],
+                        )
+                    )
+                if need_act:
+                    observations = [
+                        _observation(
+                            episode_ids[env_idx], int(TASK_ENV.take_action_cnt[env_idx]), raw_by_env[env_idx]
+                        )
+                        for env_idx in need_act
+                    ]
+                    chunks = model_client.act_many(observations)
+                    for env_idx, raw_actions in zip(need_act, chunks, strict=True):
+                        queued_actions[env_idx].extend(_normalize_actions(raw_actions))
+            elif step_updates:
+                should_render = warmup_frames < 0 or any(
+                    _steps_to_next_obs(
+                        int(TASK_ENV.take_action_cnt[env_idx]), stride, len(queued_actions[env_idx])
+                    )
+                    <= warmup_frames
+                    for env_idx in still_running
+                )
+                if should_render:
+                    _render_skipped_step(TASK_ENV)
 
             step_actions = [_action(queued_actions[env_idx].popleft(), representation) for env_idx in still_running]
             TASK_ENV.take_action_batch(step_actions, env_idx_list=still_running)
 
             now = time.monotonic()
-            continuing = []
             for env_idx in still_running:
                 if TASK_ENV.end_flag[env_idx]:
                     elapsed_by_env[env_idx] = now - started
                     model_client.end_episode_for_env(env_idx)
-                else:
-                    continuing.append(env_idx)
-            if not continuing:
-                break
-
-            if step_updates:
-                # Envs with remaining queued actions are on intermediate chunk steps.
-                mid_chunk = [env_idx for env_idx in continuing if queued_actions[env_idx]]
-                if mid_chunk:
-                    observed_envs = [
-                        env_idx for env_idx in mid_chunk if int(TASK_ENV.take_action_cnt[env_idx]) % stride == 0
-                    ]
-                    if observed_envs:
-                        obs_batch = TASK_ENV.get_obs_batch(env_idx_list=observed_envs)
-                        for env_idx, raw in zip(observed_envs, obs_batch, strict=True):
-                            model_client.observe(
-                                _observation(episode_ids[env_idx], int(TASK_ENV.take_action_cnt[env_idx]), raw)
-                            )
-                    elif not any(not queued_actions[env_idx] for env_idx in continuing):
-                        should_render = warmup_frames < 0 or any(
-                            _steps_to_next_obs(
-                                int(TASK_ENV.take_action_cnt[env_idx]), stride, len(queued_actions[env_idx])
-                            )
-                            <= warmup_frames
-                            for env_idx in mid_chunk
-                        )
-                        if should_render:
-                            _render_skipped_step(TASK_ENV)
     except BaseException as primary:
         try:
             model_client.end_all_episodes()

@@ -99,7 +99,7 @@ When `--eval-mode fast` is requested (`--eval-mode strict` leaves all of the fol
 additionally enables:
 
 - `fast_envs_per_worker` (default `3`): runs up to 3 layouts per Isaac Sim process via `eval_one_episode_batch`
-  while keeping CPU PhysX (`fast_gpu_physx: false`) across all 54 tasks; any layout missed by a batched pass is
+  with CPU PhysX across all 54 tasks; any layout missed by a batched pass is
   automatically retried one-by-one at `--num_envs 1`.
 - `fast_reset` (default `true`): keeps all 300 stability-check steps and all 200 post-stability `sim_step(render=False)`
   physics steps intact, replacing the 50 discarded intermediate reset renders/readbacks with 2 warmup renders.
@@ -108,11 +108,11 @@ additionally enables:
   denoising converges (`head MAE 2.69/255`, wrist `1.77–1.92/255`, `j_max=0.000000`) while cutting 60% of
   intermediate ray tracing. Higher-frequency policies (`observation_stride <= N + 1` or `chunk_len <= N + 1`,
   e.g., observing every 2 or 4 steps) automatically render every step (`100%`) without extra configuration.
-  Configurable via `benchmark-manifest.json` or `ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES` (set `-1` to render
-  every step, `10/10`, `head MAE 1.60/255`).
+  Configurable via `benchmark-manifest.json` (`fast_render_warmup_frames`; set `-1` to render every step,
+  `10/10`, `head MAE 1.60/255`).
 - PyTorch TF32 (`examples/xpolicylab/xpolicylab_policy.py`): enables `torch.backends.cuda.matmul.allow_tf32`
-  and `cudnn.allow_tf32` when `eval_mode == "fast"` without modifying model code (`ROBOSCOPE_FAST_TF32=0`
-  opts out), leaving other benchmarks' Policies untouched.
+  and `cudnn.allow_tf32` when `eval_mode == "fast"` without modifying model code (`--no-tf32` opts out),
+  leaving other benchmarks' Policies untouched.
 
 The manifest also exposes `physics_threads` (default `null`; optional 1, 4 or 8) and `observation_queue_size`
 (default 0, synchronous; optional 1–10 for bounded asynchronous step observation delivery). Pending updates

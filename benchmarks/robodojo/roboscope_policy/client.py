@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from roboscope_kit import EpisodeContext, PolicyClient
 
@@ -84,6 +84,7 @@ class WsModelClient:
                 return client.act(obs).actions
 
         futures = [self._batch_executor.submit(_call_one, obs) for obs in observations]
+        wait(futures)
         return [future.result() for future in futures]
 
     def _observe_after(self, previous, observation):

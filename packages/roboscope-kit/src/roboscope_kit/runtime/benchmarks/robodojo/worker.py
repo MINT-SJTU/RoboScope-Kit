@@ -71,7 +71,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--simulator-start-slots", type=int, default=0)
     parser.add_argument("--simulator-start-free-gpu-mib", type=int, default=0)
     parser.add_argument("--envs-per-worker", type=int, default=1)
-    parser.add_argument("--gpu-physx", action="store_true")
     parser.add_argument("--fast-reset", action="store_true")
     parser.add_argument("--render-warmup-frames", type=int, default=-1)
     parser.add_argument("--step-observation-updates", action="store_true")
@@ -462,7 +461,7 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         "ROBODOJO_UNPACED_RENDER", "ROBODOJO_CONTROL_STATE_REUSE",
         "ROBODOJO_PHYSICS_THREADS", "ROBODOJO_CAMERA_RESOLUTIONS",
         "ROBODOJO_DEFERRED_BATCH_PLANNER", "ROBODOJO_COMPACT_PHYSX_BUFFERS",
-        "ROBODOJO_SIM_DEVICE", "ROBODOJO_FAST_RESET", "ROBODOJO_EVAL_BATCH",
+        "ROBODOJO_FAST_RESET", "ROBODOJO_EVAL_BATCH",
         "ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES",
     ):
         env.pop(name, None)
@@ -478,8 +477,6 @@ def run_item(args: argparse.Namespace, item: WorkItem) -> WorkResult:
         env["ROBODOJO_DEFERRED_BATCH_PLANNER"] = "1"
     if getattr(args, "compact_physx_buffers", False):
         env["ROBODOJO_COMPACT_PHYSX_BUFFERS"] = "1"
-    if getattr(args, "gpu_physx", False):
-        env["ROBODOJO_SIM_DEVICE"] = "cuda:0"
     if getattr(args, "fast_reset", False):
         env["ROBODOJO_FAST_RESET"] = "1"
     warmup_frames = getattr(args, "render_warmup_frames", -1)

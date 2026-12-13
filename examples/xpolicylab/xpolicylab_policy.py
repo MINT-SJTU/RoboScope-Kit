@@ -26,7 +26,6 @@ episode at a time, so run it with as many replicas as Workers
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -109,8 +108,6 @@ def _action_row(action: dict, action_type: str) -> np.ndarray:
 
 def _enable_fast_torch_tf32() -> bool:
     """Enable PyTorch TF32 matmul/cuDNN tensor cores in fast eval mode without changing model code."""
-    if os.environ.get("ROBOSCOPE_FAST_TF32", "1") == "0":
-        return False
     try:
         import torch  # noqa: PLC0415
     except ImportError:
@@ -144,10 +141,18 @@ def _strided_history_interval(config: dict, stride: int) -> int:
 
 
 class XPolicyLabPolicy(Policy):
-    def __init__(self, policy_name: str, action_type: str | None, observation_stride: int = 1) -> None:
+    def __init__(
+        self,
+        policy_name: str,
+        action_type: str | None,
+        observation_stride: int = 1,
+        *,
+        allow_tf32: bool = True,
+    ) -> None:
         self.policy_name = policy_name
         self.action_type = action_type
         self.observation_stride = observation_stride
+        self.allow_tf32 = allow_tf32
         self.model = None
         self.scoped = False
         self.active_episode = ""
@@ -182,7 +187,7 @@ class XPolicyLabPolicy(Policy):
         )
         if self.observation_stride > 1:
             config["history_interval"] = _strided_history_interval(config, self.observation_stride)
-        if context.eval_mode == "fast":
+        if context.eval_mode == "fast" and self.allow_tf32:
             _enable_fast_torch_tf32()
         model_class = importlib.import_module(f"XPolicyLab.policy.{self.policy_name}.model").Model
         self.model = model_class(config)
@@ -244,13 +249,15 @@ def main() -> None:
                         help="defaults to the policy's deploy.yml action_type, else joint")
     parser.add_argument("--observation-stride", type=int, default=1,
                         help="deliver every Nth control-step observation; see the README")
+    parser.add_argument("--no-tf32", action="store_true",
+                        help="keep PyTorch FP32 matmul/cuDNN precision even in --eval-mode fast")
     args = parser.parse_args()
     if args.observation_stride < 1:
         parser.error("--observation-stride must be positive")
 
     from roboscope_kit.server import run  # noqa: PLC0415
 
-    run(XPolicyLabPolicy(args.policy, args.action_type, args.observation_stride))
+    run(XPolicyLabPolicy(args.policy, args.action_type, args.observation_stride, allow_tf32=not args.no_tf32))
 
 
 if __name__ == "__main__":

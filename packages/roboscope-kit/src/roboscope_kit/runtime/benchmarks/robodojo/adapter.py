@@ -37,7 +37,6 @@ class RoboDojoRuntimeConfig:
     simulator_start_free_gpu_mib: int = 0
     simulator_cuda_mps: bool = False
     fast_envs_per_worker: int = 1
-    fast_gpu_physx: bool = False
     fast_reset: bool = False
     fast_render_warmup_frames: int = -1
 
@@ -53,7 +52,7 @@ class RoboDojoRuntimeConfig:
         if any(type(value) is not bool for value in (
             self.unpaced_render, self.control_state_reuse, self.deferred_batch_planner,
             self.compact_physx_buffers, self.headless_experience, self.simulator_cuda_mps,
-            self.fast_gpu_physx, self.fast_reset,
+            self.fast_reset,
         )):
             raise ValueError("RoboDojo runtime switches must be booleans")
         if type(self.fast_envs_per_worker) is not int or self.fast_envs_per_worker < 1:
@@ -139,7 +138,6 @@ class RoboDojoBenchmarkAdapter:
                 "--simulator-start-free-gpu-mib", str(self.config.simulator_start_free_gpu_mib),
                 *(("--envs-per-worker", str(self.config.fast_envs_per_worker))
                   if fast_mode and self.config.fast_envs_per_worker > 1 else ()),
-                *(("--gpu-physx",) if fast_mode and self.config.fast_gpu_physx else ()),
                 *(("--fast-reset",) if fast_mode and self.config.fast_reset else ()),
                 *(("--render-warmup-frames", str(self.config.fast_render_warmup_frames))
                   if fast_mode and self.config.fast_render_warmup_frames >= 0 else ()),
@@ -201,7 +199,6 @@ class RoboDojoBenchmarkAdapter:
                 "simulator_start_free_gpu_mib": self.config.simulator_start_free_gpu_mib,
                 "simulator_cuda_mps": self.config.simulator_cuda_mps,
                 "fast_envs_per_worker": self.config.fast_envs_per_worker,
-                "fast_gpu_physx": self.config.fast_gpu_physx,
                 "fast_reset": self.config.fast_reset,
                 "fast_render_warmup_frames": self.config.fast_render_warmup_frames,
             },
