@@ -102,7 +102,11 @@ CI `[−2.93, +2.62] pp`; mean score Δ = `−0.0002`, 95% CI `[−0.025, +0.025
 `strict` vs `main`'s `87.2%` run-to-run floor; McNemar *p* = `1.0000`, `arx_x5` `116/502` vs `116/502`,
 `arx_x5_randomized` `33/144` vs `34/144`, proportional 50:25 slice `110/502` vs `117/502`, *p* = `0.4101`), while
 cutting total evaluation time from **31,300.2 s (8.69 h)** to **12,777.1 s (3.55 h)** (**2.45×** eval time /
-**2.47×** throughput vs `strict`; no pre-optimization `main` arm was run at 54-task scale).
+**2.47×** throughput vs `strict`; no pre-optimization `main` arm was run at 54-task scale). Re-running the
+144-episode `arx_x5_randomized` arm on `b0a45c2` (with fixed `fast_reset` + benchmark-agnostic Online LPT,
+live running-age work-stealing, and `align_to`-preserving Guided Self-Scheduling) further cut evaluation time
+from **3,813.3 s (63.6 min)** to **3,410.8 s (56.8 min)** (**−10.6%**, **2.52×** vs. `strict`, last-worker tail
+`368.9 s → 24.0 s`) while matching `strict` at **34/144 (23.61%, McNemar *p* = 1.0000)**.
 
 ## RoboInF
 
