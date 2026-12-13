@@ -238,25 +238,26 @@ baseline `a2bf7a7e`:
 | **16 `arx_x5` tasks × 2 eps (`--cuda-mps` isolation)** | `K=6, G=2 + MPS` (68.4 GiB) | `K=6, G=2` no MPS (68.6 GiB) | **2,095 s** vs 3,006 s | **11.55** vs 8.11 steps/s | **1.43×** e2e (1.61× in-ep) | 7/32 vs 7/32 successes |
 | **Single-worker (`cover_blocks` × 2 eps)** | `K=1, G=1` (5.48 GiB sim VRAM) | `K=1, G=1` (~9.6 GiB sim VRAM) | **161.1 s** vs 215.4 s (startup 26.6 vs 48.3 s) | **7.90** vs 6.36 in-ep steps/s | **1.34×** wall (-45% startup) | Exact steps (`531 + 532`), 2/2 vs 2/2 |
 | **All 42 `arx_x5` tasks × 3 layouts (126 eps, `strict`, 96 GB)** | `K=10, G=2 + MPS` (`simulator_cuda_mps=true`, `stride=10`, 90.6 GiB, 0 failures) | `K=6, G=2 + Policy-only MPS` (`simulator_cuda_mps=false`, `stride=1`, 88.0 GiB, 0 failures) | **5,590.5 s** (93.2 min) vs 9,115.9 s (151.9 min) | **14.82** vs 9.04 steps/s (**15.70** vs 8.95 steady) | **1.63×** eval time (**1.64×** throughput, **1.75×** steady) | 32/125 (25.6%, mean score 0.318) vs 32/125 (25.6%, mean score 0.319), 109/125 exact match, McNemar *p* = 1.0000; same 1 excluded layout (`deposit_coin-1-0001`) |
-| **All 42 `arx_x5` tasks × 3 layouts (126 eps, `fast` `4/10` default, 96 GB)** | `K=6, G=3 + MPS` (`N=3` CPU PhysX, `fast_reset`, `warmup=3`, TF32, 93.2 GiB, 0 failures) | Same `main`-parity baseline (`9,115.9 s`, `9.04 steps/s`, 32/125, mean score 0.319) | **2,257.8 s** (37.6 min) vs 9,115.9 s | **38.05** vs 9.04 steps/s | **4.04×** eval time (**4.21×** throughput, **2.48×** vs `strict`) | 29/126 (23.0%, mean score 0.316), 0 excluded; McNemar *p* = 0.6776 vs `main`, *p* = 0.6636 vs `strict`, *p* = 1.0000 vs `fast 10/10` |
+| **All 42 `arx_x5` tasks × 3 layouts (126 eps, `fast` `4/10` default, 96 GB)** | `K=6, G=3 + MPS` (`N=3` CPU PhysX, fixed `fast_reset`, `warmup=3`, TF32, 94.3 GiB, 0 failures) | Same `main`-parity baseline (`9,115.9 s`, `9.04 steps/s`, 32/125, mean score 0.319) | **2,480.4 s** (41.3 min) vs 9,115.9 s | **33.85** vs 9.04 steps/s | **3.68×** eval time (**3.74×** throughput, **2.25×** vs `strict`) | **33/126 (26.2%, mean score 0.323)**, 0 excluded; 112/125 (**89.6%**) exact match vs `strict`, McNemar *p* = 1.0000 vs `main` and `strict` |
 | **All 42 `arx_x5` tasks × 3 layouts (126 eps, `fast` `10/10` ablation, 96 GB)** | `K=6, G=3 + MPS` (`N=3` CPU PhysX, `fast_reset`, `warmup=-1`, TF32, 93.4 GiB, 0 failures) | Same `main`-parity baseline | **3,032.9 s** (50.5 min) vs 9,115.9 s | **27.83** vs 9.04 steps/s | **3.01×** eval time (**3.08×** throughput) | 29/126 (23.0%, mean score 0.310), 110/125 exact match, McNemar *p* = 0.6072 vs `main` |
 | **All 12 `arx_x5_randomized` tasks × 1 ep (`fast`, 96 GB)** | `K=6, G=2 + MPS` (1 ep/task so `num_envs` auto-caps to `1` per shard, 0 failures) | — (randomized fast-mode smoke) | 529.4 s | 18.21 steps/s | — | 3/12 (25.0%), 0 excluded, 0 overflows |
 | **All 12 `arx_x5_randomized` tasks × 1 ep (`strict`, 96 GB)** | `K=10, G=2 + MPS` (80.4 GiB) | — (54-task compact-buffer coverage) | 825.2 s | 10.55 steps/s | — | 5/12 (41.7%), 0 excluded, 0 overflows across all 54 tasks (<= 15.2% peak utilization) |
 
 #### Opt-in `--eval-mode fast` ablation and 54-task stratified comparison (non-equivalent; RTX warmup & `N=3` batching)
 
-**Denoiser warmup sweep (`arx_x5` 126 episodes, `K=6, G=3 + MPS`, `N=3` CPU PhysX + TF32):**
+**Denoiser warmup sweep (`arx_x5` 126 episodes, `K=6, G=3 + MPS`, `N=3` CPU PhysX + TF32; ablation rows collected prior to the `fast_reset` Step-0 warmup fix, plus the post-fix `6a16559` re-run):**
 
 | Render cadence (`warmup`) | Step 50 `head` / `lw` / `rw` MAE (p99) | Eval time | Throughput | Successes (mean score) | McNemar *p* vs `main` |
 |---|---:|---:|---:|---:|---:|
-| `10/10` (`w=-1`) | 1.60 (10) / 1.34 (8) / 1.29 (8) | 3,032.9 s | 27.83 steps/s | 29/126 (0.310) | 0.6072 |
-| **`4/10` (`w=3`, default)** | **2.69 (14) / 1.77 (10) / 1.92 (10)** | **2,257.8 s** | **38.05 steps/s** | **29/126 (0.316)** | **0.6776** |
-| `3/10` (`w=2`) | 3.38 (17) / 2.00 (10) / 2.05 (11) | 2,294.1 s | 37.79 steps/s | 20/126 (0.248) | 0.0042 |
-| `2/10` (`w=1`) | 4.41 (22) / 2.23 (11) / 2.45 (12) | 2,212.4 s | 38.76 steps/s | 25/126 (0.289) | 0.1185 |
+| **`4/10` (`w=3`, default, `6a16559`)** | **2.69 (14) / 1.77 (10) / 1.92 (10)** | **2,480.4 s** | **33.85 steps/s** | **33/126 (0.323)** | **1.0000** |
+| `10/10` (`w=-1`, pre-fix `fast_reset`) | 1.60 (10) / 1.34 (8) / 1.29 (8) | 3,032.9 s | 27.83 steps/s | 29/126 (0.310) | 0.6072 |
+| `4/10` (`w=3`, pre-fix `fast_reset`) | 2.69 (14) / 1.77 (10) / 1.92 (10) | 2,257.8 s | 38.05 steps/s | 29/126 (0.315) | 0.6776 |
+| `3/10` (`w=2`, pre-fix `fast_reset`) | 3.38 (17) / 2.00 (10) / 2.05 (11) | 2,294.1 s | 37.79 steps/s | 20/126 (0.248) | 0.0042 |
+| `2/10` (`w=1`, pre-fix `fast_reset`) | 4.41 (22) / 2.23 (11) / 2.45 (12) | 2,212.4 s | 38.76 steps/s | 25/126 (0.289) | 0.1185 |
 
-Below 3 warmup frames (`3/10` and `2/10`), RTX rendering is already hidden behind policy inference (no further wall-clock gain), while unconverged temporal denoising degrades closed-loop success (`3/10` *p* = 0.0042). At `4/10` (`w=3`), outcomes stay within single-run variance of `10/10` (*p* = 1.0000) and `main` (29/126 vs 32/125, −2.6 pp, *p* = 0.6776) at **4.04×** eval-time speedup.
+Below 3 warmup frames (`3/10` and `2/10`), RTX rendering is already hidden behind policy inference (no further wall-clock gain), while unconverged temporal denoising degrades closed-loop success (`3/10` *p* = 0.0042). On `6a16559` (with fixed Step-0 `fast_reset`), `4/10` (`w=3`) reaches `33/126` (26.2%, mean score `0.323`, `89.6%` exact match vs `strict`, McNemar *p* = `1.0000` vs both `main` and `strict`) at **3.68×** eval-time speedup; the first 41/42 tasks finished in `2,219.7 s` (`+5.6 s` vs pre-fix `2,214.1 s`), with the remaining `260.7 s` tail from `pour_liquid_into_cup` (400-step limit, scheduled last) running all 3 fluid layouts to full horizon.
 
-**All 54 tasks stratified scale-up (`42 arx_x5 + 12 arx_x5_randomized`, 12 layouts/task = 648 requested episodes/arm; 647 evaluated in `fast` / 646 in `strict`, 646 paired, 0 worker failures / 0 OOM on the reported runs):**
+**All 54 tasks stratified scale-up (collected prior to the `fast_reset` Step-0 warmup fix; `42 arx_x5 + 12 arx_x5_randomized`, 12 layouts/task = 648 requested episodes/arm; 647 evaluated in `fast` / 646 in `strict`, 646 paired, 0 worker failures / 0 OOM on the reported runs):**
 
 | Slice | Paired eps | `fast` `4/10` | `strict` `10/10` | Exact match | Δ success (95% CI) / McNemar *p* | Eval-time speedup vs `strict` |
 |---|---:|---|---|---:|---|---:|

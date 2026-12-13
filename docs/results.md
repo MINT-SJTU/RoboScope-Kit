@@ -92,9 +92,9 @@ evaluated episodes, 109/125 match exactly (8 opt-only, 8 baseline-only; McNemar 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Kit baseline (`K6/G2`, Policy-only CUDA MPS, `stride=1`) | 32/125 (25.6%) | 0.319 | 9,115.9 s (151.9 min) | 9.04 (8.95) steps/s | 1.00× | 88.0 GiB |
 | **Kit `strict`** (`K10/G2`, CUDA MPS incl. simulators, `stride=10`) | **32/125 (25.6%)** | **0.318** | **5,590.5 s (93.2 min)** | **14.82 (15.70) steps/s** | **1.63×** (1.64× sps, 1.75× steady) | 90.6 GiB |
-| **Kit `fast`** (`K6/G3`, `N=3` CPU PhysX, `4/10` render, TF32, McNemar *p* = 0.6776) | **29/126 (23.0%)** | **0.316** | **2,257.8 s (37.6 min)** | **38.05 steps/s** | **4.04×** (4.21× sps, 2.48× vs. `strict`) | 93.2 GiB |
+| **Kit `fast`** (`K6/G3`, `N=3` CPU PhysX, `4/10` render, TF32, McNemar *p* = 1.0000) | **33/126 (26.2%)** | **0.323** | **2,480.4 s (41.3 min)** | **33.85 steps/s** | **3.68×** (3.74× sps, 2.25× vs. `strict`) | 94.3 GiB |
 
-At larger stratified scale across **all 54 RoboDojo tasks** (`42 arx_x5` + `12 arx_x5_randomized`, 12 layouts/task =
+At larger stratified scale across **all 54 RoboDojo tasks** (collected prior to the `fast_reset` Step-0 warmup fix; `42 arx_x5` + `12 arx_x5_randomized`, 12 layouts/task =
 648 requested episodes/arm; 647 evaluated in `fast` / 646 in `strict`, 646 paired, 3 upstream-excluded layouts total,
 0 worker failures / 0 OOM on the reported runs): `fast` `4/10` stays within single-run variance of `strict` `10/10`
 at **149/646 (23.07%, mean score 0.3086)** vs **150/646 (23.22%, mean score 0.3088)** (Δ = `−0.15 pp`, 95% Newcombe
