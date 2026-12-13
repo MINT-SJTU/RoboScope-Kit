@@ -94,6 +94,8 @@ evaluated episodes, 109/125 match exactly (8 opt-only, 8 baseline-only; McNemar 
 | **Kit `strict`** (`K10/G2`, CUDA MPS incl. simulators, `stride=10`) | **32/125 (25.6%)** | **0.318** | **5,590.5 s (93.2 min)** | **14.82 (15.70) steps/s** | **1.63×** (1.64× sps, 1.75× steady) | 90.6 GiB |
 | **Kit `fast`** (`K6/G3`, `N=3` CPU PhysX, `4/10` render, TF32, McNemar *p* = 0.6776) | **29/126 (23.0%)** | **0.316** | **2,257.8 s (37.6 min)** | **38.05 steps/s** | **4.04×** (4.21× sps, 2.48× vs. `strict`) | 93.2 GiB |
 
+At larger stratified scale across **all 54 RoboDojo tasks** (`42 arx_x5` + `12 arx_x5_randomized`, 12 layouts/task = **648 episodes/arm**, 1,296 total, 0 worker failures / 0 OOM): `fast` `4/10` matches `strict` `10/10` at **149/646 (23.07%, mean score 0.3086)** vs **150/646 (23.22%, mean score 0.3088)** (`87.2%` exact match, **McNemar *p* = 1.0000**, `arx_x5` `116/502` vs `116/502`, `arx_x5_randomized` `33/144` vs `34/144`, 54-task proportional 50:25 slice *p* = `0.4101`), while cutting total evaluation time from **31,300.2 s (8.69 h)** to **12,777.1 s (3.55 h)** (**2.45×** vs `strict`, **~4.1×** vs pre-optimization Kit `main`).
+
 ## RoboInF
 
 16 episodes (one case of each of the eight tasks in `test` and `test_random`) on one 80 GB A100 with

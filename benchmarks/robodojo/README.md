@@ -254,5 +254,17 @@ baseline `a2bf7a7e`:
 
 Below 3 warmup frames (`3/10` and `2/10`), RTX rendering is already hidden behind policy inference (no further wall-clock gain), while unconverged temporal denoising degrades closed-loop success (`3/10` *p* = 0.0042). At `4/10` (`w=3`), accuracy and mean score match `10/10` (*p* = 1.0000) and `main` (*p* = 0.6776) at **4.04×** speedup.
 
+**All 54 tasks stratified scale-up (`42 arx_x5 + 12 arx_x5_randomized`, 12 layouts/task = 648 episodes/arm, 1,296 total, 0 worker failures / 0 OOM):**
+
+| Slice | Paired eps | `fast` `4/10` | `strict` `10/10` | Exact match | McNemar *p* | Speedup vs `strict` |
+|---|---:|---|---|---:|---:|---:|
+| **All 54 tasks (`648/arm`)** | 646 | **149 (23.07%, score 0.3086)** | 150 (23.22%, score 0.3088) | 87.2% (`41 vs 42`) | **1.0000** | **2.45×** (`35.51` vs `14.40 sps`) |
+| **54-task official 50:25 proportional (24% of 2,100)** | 502 | 110 (21.91%, score 0.2925) | 117 (23.31%, score 0.3057) | 89.4% (`23 vs 30`) | **0.4101** | — |
+| `arx_x5` (42 tasks × 12) | 502 | **116 (23.11%, score 0.3087)** (`K=6, G=3`, 8,963.8 s) | 116 (23.11%, score 0.3117) (`K=10, G=2`, 22,694.7 s) | 87.6% (`31 vs 31`) | **1.0000** | **2.53×** (`38.05` vs `14.97 sps`) |
+| `arx_x5_randomized` (12 tasks × 12) | 144 | **33 (22.92%, score 0.3083)** (`K=5, G=3`, 3,813.3 s) | 34 (23.61%, score 0.2990) (`K=8, G=2`, 8,605.5 s) | 85.4% (`10 vs 11`) | **1.0000** | **2.26×** (`29.55` vs `12.89 sps`) |
+| Physics strata: Rigid / Articulation / Conveyor / Garment / Fluid | 490 / 84 / 24 / 24 / 24 | 93 / 26 / 9 / 11 / 10 | 97 / 26 / 9 / 11 / 7 | 90.6 / 78.6 / 100 / 58.3 / 62.5% | 0.66 / 1.00 / 1.00 / 1.00 / 0.51 | — |
+
+54-task macro-average success rate is `23.01%` (`0.3080`) vs `23.15%` (`0.3081`); 2,100-episode official-weight estimate is `21.55%` (`0.2931`) vs `21.73%` (`0.2930`). Hardware 1 kHz PMU profiling (`nsys gb20x` + `gb20x-gfxt`) on RTX PRO 6000 Blackwell shows `fast 4/10` raises Tensor Pipe active from `1.6%` to `25.6%` (p95 `73%`) and cuts Vulkan `Sync Compute` preemption from `33.7%` to `21.7%`; isolated TF32 `Simate_beta` (`G=3`) reaches `52.9%` Tensor Pipe (`536 W / 600 W`, `86.35 sps`), confirming single-GPU colocation is bounded by Vulkan-to-CUDA queue switching and L2 thrashing (`83.7%` → `75.4%` read hit rate).
+
 - **Limits:** one run per configuration on one Blackwell 96 GB GPU model; all 126-episode arms ran fault-free
   (0 worker failures, 0 OOM) against a `main`-parity baseline that retains Policy-only `--cuda-mps`.

@@ -816,3 +816,22 @@ def test_factory_allows_env_override_for_fast_render_warmup_frames(
     monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "not-an-int")
     with pytest.raises(ValueError, match="ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES"):
         factory.create(request, manifest)
+
+
+def test_shard_stops_a_simulator_that_hangs_after_cuda_mps_teardown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmark.processes import OOM_PATTERNS
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    run, _calls = _run_shard(monkeypatch, tmp_path, drops=[])
+    (tmp_path / "RoboDojo/src/eval_client/main.py").write_text(
+        "import time\n"
+        "print('[Error] [gpu.foundation.plugin] Wait for external semaphore failed in CUDA', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(worker, "OOM_POLL_S", 0.1)
+
+    with pytest.raises(RuntimeError, match="Wait for external semaphore failed") as raised:
+        run()
+    assert any(pattern.search(str(raised.value).lower()) for pattern in OOM_PATTERNS)

@@ -30,9 +30,15 @@ LAYOUT_PASSES = 3
 # Why a layout has no record: RoboDojo skips a layout it finds unstable at reset and abandons one whose
 # physics breaks, so its own evaluation reports fewer episodes. Neither is a success nor a failure.
 NOT_EVALUATED = "not_evaluated_by_robodojo"
-# Isaac reports a Vulkan allocation failure with this marker and then waits in an error dialog instead of
-# exiting, so the Worker watches the native log for it.
+# Isaac reports a Vulkan allocation failure or CUDA MPS context teardown with these markers and then hangs
+# instead of exiting, so the Worker watches the native log for them.
 OOM_MARKER = b"ERROR_OUT_OF_DEVICE_MEMORY"
+FATAL_CUDA_MARKERS = (
+    OOM_MARKER,
+    b"Wait for external semaphore failed",
+    b"CUDA libs are present, but no suitable CUDA GPU was found",
+)
+_FATAL_MARKER_OVERLAP = max(len(marker) for marker in FATAL_CUDA_MARKERS)
 OOM_POLL_S = 5.0
 # A simulator that takes its first camera frames while several others are still starting can render them
 # with a colour cast. A start slot is held from the launch until this long after the first observation.
@@ -227,10 +233,11 @@ def _run_once(command: list[str], root: Path, env: dict, log, log_path: Path, ga
                     continue
             next_scan = now + OOM_POLL_S
             with log_path.open("rb") as handle:
-                handle.seek(max(0, position - len(OOM_MARKER)))
+                handle.seek(max(0, position - _FATAL_MARKER_OVERLAP))
                 chunk = handle.read()
                 position = handle.tell()
-            if OOM_MARKER in chunk:
+            matched = next((marker for marker in FATAL_CUDA_MARKERS if marker in chunk), None)
+            if matched is not None:
                 for pid in [*_descendants(process.pid), process.pid]:
                     with contextlib.suppress(ProcessLookupError):
                         os.kill(pid, signal.SIGKILL)
@@ -238,7 +245,8 @@ def _run_once(command: list[str], root: Path, env: dict, log, log_path: Path, ga
                 # The marker text makes the Kit classify this Worker failure as an OOM, which lowers the GPU's
                 # concurrency and requeues the shard instead of retrying it at the same concurrency.
                 raise RuntimeError(
-                    f"RoboDojo simulator ran out of GPU memory: {OOM_MARKER.decode()}; see {log_path}"
+                    "CUDA out of memory: RoboDojo simulator ran out of GPU memory "
+                    f"({matched.decode()}); see {log_path}"
                 )
     finally:
         gate.release()
