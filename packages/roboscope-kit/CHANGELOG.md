@@ -37,7 +37,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   - `bbox-cache.patch`, `unpaced_render`, `control_state_reuse`, `fast-inner-loop.patch`, and horizon-first shard ordering (`TASK_STEP_LIMITS`).
 - Add opt-in RoboDojo `--eval-mode fast` optimizations (`--eval-mode strict` unchanged; zero model code changes), delivering `4.04×` eval-time speedup vs pre-optimization Kit `main` on 126-ep `arx_x5` (*p* = 0.68) and `2.45×` vs `strict` across all 54 tasks (646 paired episodes, Δ = −0.15 pp, 95% CI [−2.93, +2.62] pp, McNemar *p* = 1.0000):
   - `fast_envs_per_worker` (default 3): batched per-worker evaluation (`eval_one_episode_batch`) with automatic single-env retry for missed layouts and aligned `N=3` autotune probes.
-  - `fast_reset` (default `true`): keeps all 300 stability-check and 200 post-stability physics steps while skipping 50 discarded reset renders/readbacks.
+  - `fast_reset` (default `true`): keeps the 10 pre-settle `render()` frames, all 300 stability-check steps, and all 200 post-stability settle physics steps (`198` unrendered + `2` rendered) plus 14 `render_for_capture()` warm-up frames (26 total reset renders vs. 250 in `strict`, eliminating 40 discarded reset `get_obs()` readbacks while preserving Step 0 lighting, textures, and cloth/fluid meshes).
   - `fast_render_warmup_frames` (default 3, 4-frame window, configurable in `benchmark-manifest.json`): renders the last `w` intermediate steps before each observed step so RTX denoising converges, automatically rendering 100% of steps for high-frequency Policies (`stride <= w + 1` or short chunks).
   - PyTorch TF32 in `examples/xpolicylab/xpolicylab_policy.py` when `eval_mode == "fast"` (`--no-tf32` CLI flag opts out).
 

@@ -2,24 +2,24 @@ diff --git a/src/eval_client/eval_env.py b/src/eval_client/eval_env.py
 index 0faf0db..47f64bf 100644
 --- a/src/eval_client/eval_env.py
 +++ b/src/eval_client/eval_env.py
-@@ -314,13 +314,19 @@ def create_eval_env(config, app, resume_state=None, **kwargs):
+@@ -314,13 +314,21 @@ def create_eval_env(config, app, resume_state=None, **kwargs):
                  except OSError as exc:
                      raise ResultStoreError(f"Could not save unstable simulator layouts: {exc}") from exc
                  raise UnStableError("All scene Unstable Error!")
--            for _ in range(10):
--                self.render()
+             for _ in range(10):
+                 self.render()
 -            for idx in range(200):
 -                self.sim_step()
 -                if idx % 5 == 0:
 +            if os.environ.get("ROBODOJO_FAST_RESET") == "1":
-+                for _ in range(200):
++                for _ in range(198):
 +                    self.sim_step(render=False)
 +                for _ in range(2):
++                    self.sim_step()
++                for _ in range(14):
                      self.obs_manager.render_for_capture()
 -                    self.obs_manager.get_obs()
 +            else:
-+                for _ in range(10):
-+                    self.render()
 +                for idx in range(200):
 +                    self.sim_step()
 +                    if idx % 5 == 0:
