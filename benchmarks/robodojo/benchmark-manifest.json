@@ -20,7 +20,7 @@
     "episodes": null,
     "seed": 1,
     "episode_shard_size": 1,
-    "max_episodes_per_launch": 6,
+    "max_episodes_per_launch": 10,
     "client_cpu_threads": 2,
     "probe_task_count": 3,
     "ready_timeout_s": 300,
@@ -35,7 +35,7 @@
     "simulator_start_free_gpu_mib": 0,
     "simulator_cuda_mps": true,
     "negotiated_camera_sizes": true,
-    "fast_envs_per_worker": 3,
+    "fast_envs_per_worker": 10,
     "fast_reset": true,
     "fast_render_warmup_frames": 3
   },

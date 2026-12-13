@@ -115,7 +115,13 @@ cutting total evaluation time from **31,300.2 s (8.69 h)** to **12,777.1 s (3.55
 `arx_x5_randomized` arm (12 layouts/task, fixed `fast_reset` + Online LPT, live running-age work-stealing, and
 `align_to`-preserving Guided Self-Scheduling) cut evaluation time from **3,813.3 s (63.6 min)** to
 **3,410.8 s (56.8 min)** (**−10.6%**, **2.52×** vs. `strict`, last-worker tail `368.9 s → 24.0 s`) while matching
-`strict` at **34/144 (23.61%, McNemar *p* = 1.0000)**.
+`strict` at **34/144 (23.61%, McNemar *p* = 1.0000)**. Scaling `fast_envs_per_worker` to the manifest default **`N=10`**
+(`max_episodes_per_launch: 10`; auto-capped to `--episodes` on smaller runs and to `5` on `_random` tasks by upstream
+RoboDojo) was validated post-fix across **all 54 tasks × 10 layouts (538 paired episodes vs. `strict` layouts `0..9`,
+`K=4, G=3 + MPS`)**: **125/538 (23.23%, score 0.3017)** vs. `strict` **130/538 (24.16%, score 0.3172)** (Δ = `−0.93 pp`,
+95% CI `[−4.18, +2.32] pp`, McNemar *p* = **`0.6530`**; vs. `N=3` `125/539` vs. `124/539`, *p* = **`1.0000`**;
+`arx_x5_randomized` `28/120` vs. `28/120`, *p* = **`1.0000`**), reaching **`47.30 steps/s`** steady throughput on
+`arx_x5` (`3.16×` vs. `strict`) and **`37.29 steps/s`** steady on `arx_x5_randomized`.
 
 ## RoboInF
 

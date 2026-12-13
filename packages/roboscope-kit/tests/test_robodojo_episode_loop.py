@@ -886,8 +886,21 @@ def test_create_probe_aligns_shard_size_to_fast_envs_per_worker(tmp_path: Path) 
         eval_mode="fast",
     )
     fast_probe = factory.create_probe(fast_req, manifest, concurrency=4)
-    assert fast_probe.config.episode_shard_size == 3
-    assert all(item.expected_results == 3 for item in fast_probe.work_items())
+    assert fast_probe.config.episode_shard_size == 10
+    assert all(item.expected_results == 10 for item in fast_probe.work_items())
+
+    small_fast_req = BenchmarkRunRequest(
+        benchmark=BenchmarkName.ROBODOJO,
+        suite="arx_x5",
+        checkpoint_path=tmp_path,
+        output_dir=tmp_path,
+        episodes=3,
+        quick_test=False,
+        eval_mode="fast",
+    )
+    small_fast_probe = factory.create_probe(small_fast_req, manifest, concurrency=4)
+    assert small_fast_probe.config.episode_shard_size == 3
+    assert all(item.expected_results == 3 for item in small_fast_probe.work_items())
 
 
 def test_run_batch_coalesces_single_episode_items_into_one_simulator_launch(

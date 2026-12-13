@@ -54,6 +54,8 @@ class RoboDojoBenchmarkFactory:
             if request.eval_mode == "fast"
             else 1
         )
+        if request.episodes is not None:
+            shard_size = min(shard_size, max(1, int(request.episodes)))
         available = SUITES[request.suite]
         wanted = max(
             int(manifest.defaults.get("probe_task_count", 3)),
