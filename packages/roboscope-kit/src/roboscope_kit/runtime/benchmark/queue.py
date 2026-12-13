@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
+import os
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -222,6 +224,8 @@ class WorkQueue:
                     if spread_groups:
                         break
                     continue
+                with contextlib.suppress(OSError):
+                    os.utime(claimed_path, None)
                 payload = json.loads(claimed_path.read_text(encoding="utf-8"))
                 return ClaimedWork(claimed_path, WorkItem.from_dict(payload))
             else:
@@ -271,6 +275,8 @@ class WorkQueue:
                 pending_path.replace(claimed_path)
             except FileNotFoundError:
                 continue
+            with contextlib.suppress(OSError):
+                os.utime(claimed_path, None)
             payload = json.loads(claimed_path.read_text(encoding="utf-8"))
             claimed.append(ClaimedWork(claimed_path, WorkItem.from_dict(payload)))
         return claimed
@@ -364,26 +370,33 @@ class WorkQueue:
         pending: dict[str, list[Path]] = {}
         for path in paths:
             pending.setdefault(_path_group(path), []).append(path)
-        running: dict[str, int] = {}
+        running_workers: dict[str, set[str]] = {}
         running_age: dict[str, float] = {}
         now = time.time()
         if spread_groups:
             for path in self.running_dir.glob("worker-*-item-*.json"):
-                token = _path_group(path)
-                running[token] = running.get(token, 0) + 1
                 try:
-                    age = max(0.0, now - path.stat().st_mtime)
+                    mtime = path.stat().st_mtime
                 except OSError:
                     continue
+                token = _path_group(path)
+                parts = path.name.split("-", 2)
+                worker_key = parts[1] if len(parts) >= 2 else path.name
+                running_workers.setdefault(token, set()).add(worker_key)
+                age = max(0.0, now - mtime)
                 if age > running_age.get(token, 0.0):
                     running_age[token] = age
+        running = {token: len(workers) for token, workers in running_workers.items()}
         if group_seconds:
             fallback = unmeasured_seconds if unmeasured_seconds is not None else max(group_seconds.values())
             if spread_groups:
-                # Online LPT + live running-age straggler stealing: use max(measured, live_age)
-                # so slow in-flight groups are stolen before their first batch even finishes.
+                # Online LPT + live running-age straggler stealing: measured groups use their
+                # per-episode duration; unmeasured groups use max(p75, live_age) so slow
+                # in-flight groups are stolen before their first batch even finishes.
                 def _est(token: str) -> float:
-                    return max(group_seconds.get(token, fallback), running_age.get(token, 0.0))
+                    if token in group_seconds:
+                        return group_seconds[token]
+                    return max(fallback, running_age.get(token, 0.0))
 
                 groups = sorted(
                     pending,

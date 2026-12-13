@@ -94,6 +94,7 @@ class WorkerLoop:
         self._write_state("ready")
         self._wait_for_start()
         preferred_group: str | None = None
+        preferred_width: int | None = None
         completed_records = 0
         while True:
             claimed = self.queue.claim_batch(
@@ -108,6 +109,17 @@ class WorkerLoop:
                     return
                 time.sleep(self.poll_interval_s)
                 continue
+            if (
+                self.recycle_on_context_change
+                and preferred_group is not None
+                and (
+                    claimed[0].item.group_id != preferred_group
+                    or sum(work.item.expected_results for work in claimed) != preferred_width
+                )
+            ):
+                # The orchestrator requeues this unevaluated batch claim when recycling.
+                self._write_state("recycling", completed_records=completed_records)
+                return
             self._write_state("running", item_id=claimed[0].item.item_id)
             results = list(evaluate_batch([work.item for work in claimed]))
             if len(results) != len(claimed):
@@ -124,6 +136,7 @@ class WorkerLoop:
                 self.queue.complete(work, result)
                 completed_records += len(result.records)
             preferred_group = claimed[-1].item.group_id
+            preferred_width = sum(work.item.expected_results for work in claimed)
             self._write_state("idle", completed_item_id=claimed[-1].item.item_id)
             if self.recycle_after_records is not None and completed_records >= self.recycle_after_records:
                 self._write_state("recycling", completed_records=completed_records)

@@ -299,3 +299,137 @@ def test_online_lpt_work_stealing_spreads_and_steals_slow_group(tmp_path: Path) 
     first = queue.claim_batch(0, max_items=1, spread_groups=True)
     second = queue.claim_batch(1, max_items=1, spread_groups=True)
     assert [first[0].item.group_id, second[0].item.group_id] == ["g2", "g2"]
+
+
+def test_claim_and_claim_batch_refresh_running_file_mtime(tmp_path: Path) -> None:
+    import os
+    import time
+
+    queue = _queue(tmp_path, groups=2, items_per_group=3)
+    old_ts = time.time() - 600.0
+    for path in queue.pending_dir.glob("item-*.json"):
+        os.utime(path, (old_ts, old_ts))
+
+    before = time.time() - 5.0
+    single = queue.claim(0)
+    assert single is not None
+    assert single.path.stat().st_mtime >= before
+
+    batch = queue.claim_batch(1, max_items=2)
+    assert len(batch) == 2
+    assert all(work.path.stat().st_mtime >= before for work in batch)
+
+
+def test_spread_groups_counts_distinct_workers_not_batched_items(tmp_path: Path) -> None:
+    queue = _queue(tmp_path, groups=3, items_per_group=12)
+    # Worker 0 claims a 6-item batch of g2 (200s); g0/g1 are 50s.
+    # Counting distinct workers gives 200 / (1 + 1) = 100 > 50, so worker 1 still steals g2.
+    queue.update_schedule(active_workers=2, group_seconds={"g0": 50.0, "g1": 50.0, "g2": 200.0})
+
+    batch0 = queue.claim_batch(0, max_items=6, spread_groups=True, align_to=3)
+    assert len(batch0) == 6 and batch0[0].item.group_id == "g2"
+
+    batch1 = queue.claim_batch(1, max_items=6, spread_groups=True, align_to=3)
+    assert batch1[0].item.group_id == "g2"
+
+
+def test_running_age_does_not_override_measured_group_seconds(tmp_path: Path) -> None:
+    import os
+
+    queue = _queue(tmp_path, groups=2, items_per_group=3)
+    queue.update_schedule(active_workers=2, group_seconds={"g0": 20.0, "g1": 60.0})
+    in_flight = queue.claim(0, preferred_group="g0")
+    assert in_flight is not None
+    old_ts = os.path.getmtime(in_flight.path) - 300.0
+    os.utime(in_flight.path, (old_ts, old_ts))
+
+    # g0 is already measured at 20s; its running-file age must not inflate it past g1 (60s).
+    chosen = queue.claim(1, spread_groups=True)
+    assert chosen is not None and chosen.item.group_id == "g1"
+
+
+def test_steady_throughput_drops_entire_first_completed_batch() -> None:
+    from roboscope_kit.runtime.benchmark.orchestrator import steady_throughput
+    from roboscope_kit.runtime.benchmark.schema import EvaluationRecord, WorkResult
+
+    # One worker completes a 3-item batch at t=10s (warm) and a 3-item batch at t=20s (100 steps each).
+    results = [
+        WorkResult(
+            item_id=f"item-{idx}",
+            group_id="g0",
+            worker_id=0,
+            records=(EvaluationRecord(record_id=f"r{idx}", success=True, steps=100, elapsed_s=10.0),),
+        )
+        for idx in range(6)
+    ]
+    completion_s = {f"item-{idx}": (10.0 if idx < 3 else 20.0) for idx in range(6)}
+    metrics = steady_throughput(results, completion_s)
+    assert metrics is not None
+    assert metrics["measured_items"] == 3
+    assert metrics["steps_per_s"] == pytest.approx(30.0)
+
+
+def test_worker_loop_run_batch_recycles_on_context_change(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmark.schema import EvaluationRecord, WorkResult
+    from roboscope_kit.runtime.benchmark.worker import WorkerLoop
+
+    queue = _queue(tmp_path, groups=2, items_per_group=2)
+    queue.start()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    evaluated: list[list[str]] = []
+
+    def evaluate_batch(items):
+        evaluated.append([item.group_id for item in items])
+        return [
+            WorkResult(
+                item_id=item.item_id,
+                group_id=item.group_id,
+                worker_id=0,
+                records=(EvaluationRecord(record_id=item.item_id, success=True, steps=1, elapsed_s=1.0),),
+            )
+            for item in items
+        ]
+
+    loop = WorkerLoop(
+        worker_id=0,
+        queue_dir=queue.root,
+        state_dir=state_dir,
+        poll_interval_s=0.01,
+        recycle_on_context_change=True,
+    )
+    loop.run_batch(evaluate_batch, max_batch_size=2)
+
+    assert evaluated == [["g0", "g0"]]
+    state = json.loads((state_dir / "worker-000.json").read_text(encoding="utf-8"))
+    assert state["state"] == "recycling"
+    assert queue.requeue_worker(0) == 2
+
+
+def test_online_schedule_preserves_seeded_group_seconds(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmark.schema import EvaluationRecord, WorkResult
+
+    queue = _queue(tmp_path, groups=2, items_per_group=2)
+    runtime = ParallelBenchmarkRuntime.__new__(ParallelBenchmarkRuntime)
+    runtime.queue = queue
+    runtime.workers = {0: _Worker(None), 1: _Worker(None)}
+    runtime.prior_item_ids = set()
+    runtime._seed_group_seconds = {"g0": 15.0, "g1": 180.0}
+    runtime._group_elapsed_sum = {}
+    runtime._group_record_count = {}
+    runtime._prioritized_item_ids = set()
+    runtime._last_schedule_workers = 2
+
+    done = WorkResult(
+        item_id="g0-0",
+        group_id="g0",
+        worker_id=0,
+        records=(EvaluationRecord(record_id="r0", success=True, steps=10, elapsed_s=22.0),),
+    )
+    runtime._update_online_schedule([done], {"g0-0"})
+
+    _, groups, _ = queue._read_schedule()
+    from roboscope_kit.runtime.benchmark.queue import group_token
+
+    assert groups[group_token("g0")] == pytest.approx(22.0)
+    assert groups[group_token("g1")] == pytest.approx(180.0)

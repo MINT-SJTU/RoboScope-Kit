@@ -179,6 +179,7 @@ class ParallelBenchmarkRuntime:
         self.prior_item_ids: set[str] = set()
         self.prior_record_ids: set[str] = set()
         # Online LPT duration tracker updated from completed WorkResults across all benchmarks.
+        self._seed_group_seconds: dict[str, float] = {}
         self._group_elapsed_sum: dict[str, float] = {}
         self._group_record_count: dict[str, int] = {}
         self._prioritized_item_ids: set[str] = set()
@@ -338,11 +339,22 @@ class ParallelBenchmarkRuntime:
                 self._wait_workers_ready(events_path, total_records, probe_deadline)
                 runtime_prepare_s = time.monotonic() - runtime_prepare_started
             append_event(events_path, {"type": "phase", "phase": "evaluation"})
+            self._seed_group_seconds.clear()
+            if task_seconds and self.config.probe_limits is None:
+                for item in items:
+                    task = item.payload.get("task")
+                    if task is not None and str(task) in task_seconds:
+                        self._seed_group_seconds.setdefault(
+                            item.group_id, float(task_seconds[str(task)])
+                        )
             self._group_elapsed_sum.clear()
             self._group_record_count.clear()
             self._prioritized_item_ids.clear()
             self._last_schedule_workers = len(self.workers)
-            self.queue.update_schedule(active_workers=self._last_schedule_workers)
+            self.queue.update_schedule(
+                active_workers=self._last_schedule_workers,
+                group_seconds=self._seed_group_seconds or None,
+            )
             self.queue.start()
             self.evaluation_started_s = time.monotonic()
             with benchmark_phase(phase_timing_callback, "evaluation_s"):
@@ -606,11 +618,11 @@ class ParallelBenchmarkRuntime:
                 )
                 changed = True
         if changed:
-            group_seconds = {
-                group_id: total / self._group_record_count[group_id]
-                for group_id, total in self._group_elapsed_sum.items()
-                if self._group_record_count.get(group_id, 0) > 0
-            }
+            group_seconds = dict(self._seed_group_seconds)
+            for group_id, total in self._group_elapsed_sum.items():
+                count = self._group_record_count.get(group_id, 0)
+                if count > 0:
+                    group_seconds[group_id] = total / count
             self.queue.update_schedule(active_workers=active_workers, group_seconds=group_seconds)
 
     def _resume_queue(self, previous: dict[str, Any], policy_io: dict[str, Any], events_path: Path) -> int:
@@ -1079,7 +1091,7 @@ def steady_throughput(
     measured_items = 0
     for items in by_worker.values():
         warm_s = items[0][0]
-        counted = [(done_s, steps) for done_s, steps in items[1:] if done_s <= window_end_s]
+        counted = [(done_s, steps) for done_s, steps in items if warm_s < done_s <= window_end_s]
         if not counted:
             continue
         span_s = counted[-1][0] - warm_s

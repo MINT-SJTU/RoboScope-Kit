@@ -943,3 +943,31 @@ def test_run_batch_coalesces_single_episode_items_into_one_simulator_launch(
     assert calls[0]["argv"][calls[0]["argv"].index("--num_envs") + 1] == "3"
     assert [r.item_id for r in results] == [item.item_id for item in items]
     assert [r.records[0].metadata["layout_id"] for r in results] == [0, 1, 2]
+
+
+def test_run_evaluator_ignores_stale_oom_marker_from_prior_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from roboscope_kit.runtime.benchmark.processes import OOM_PATTERNS
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    log_path = tmp_path / "attempt.log"
+    log_path.write_text("[Error] [gpu.foundation] VkResult: ERROR_OUT_OF_DEVICE_MEMORY\n", encoding="utf-8")
+
+    def _fake_run_once(_command, _root, _env, log, _log_path, _gate):
+        log.write("ValueError: unrelated policy bug\n")
+        return 1
+
+    monkeypatch.setattr(worker, "_run_once", _fake_run_once)
+    with log_path.open("a", encoding="utf-8") as log_handle, pytest.raises(RuntimeError) as raised:
+        worker._run_evaluator(
+            ("unused",),
+            tmp_path,
+            {},
+            log_handle,
+            log_path,
+            gate=None,
+            gpu_id="0",
+        )
+    assert "ValueError: unrelated policy bug" in str(raised.value)
+    assert not any(pattern.search(str(raised.value).lower()) for pattern in OOM_PATTERNS)

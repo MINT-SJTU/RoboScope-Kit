@@ -262,13 +262,15 @@ def _run_evaluator(
     # RoboDojo's resume manifest is keyed by run_id; preserve it across bounded
     # restarts for the upstream PhysX fatal-restart exit codes.
     for attempt in range(4):
+        log.flush()
+        attempt_start = log_path.stat().st_size
         returncode = _run_once(command, root, env, log, log_path, gate)
         if returncode == 0:
             return
         log.flush()
         with log_path.open("rb") as handle:
             handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - 8192))
+            handle.seek(max(attempt_start, handle.tell() - 8192))
             tail = handle.read().decode("utf-8", errors="replace")
         if "librtx.scenedb" in tail and (incompatible := _detect_blackwell_595_gpu(gpu_id)):
             gpu_name, cap, driver = incompatible
