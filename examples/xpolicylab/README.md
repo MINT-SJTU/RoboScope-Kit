@@ -31,8 +31,10 @@ others through `observe()`.
   `deploy.yml` `action_type`.
 - **Episode state.** A model that scopes its state by evaluation ID (it has `reset_evaluation`, as
   `Simate_beta` does) gets the kit's `episode_id` as that ID, so one replica can serve several Workers.
-  Any other model keeps one episode of state; the Policy refuses a second concurrent episode, so run it with
-  as many replicas as Workers: `--concurrency K --replicas K`.
+  Any other model keeps one episode of state; the Policy refuses a second concurrent episode, so run it in
+  `--eval-mode strict` with as many replicas as Workers: `--concurrency K --replicas K` (`--eval-mode fast`
+  opens multiple concurrent episodes per Worker via `fast_envs_per_worker`, so unscoped models must stay on
+  `strict` or set `fast_envs_per_worker: 1`).
 
 ## Run Simate_beta
 
@@ -136,3 +138,30 @@ discussion is in [#17](https://github.com/MINT-SJTU/RoboScope-Kit/issues/17).
 
 - Only `Simate_beta` has been compared with upstream. Other XPolicyLab policies use the same mapping.
 - RoboDojo episodes are not reproducible run to run, so compare runs statistically rather than episode by episode.
+
+## Skip observations the model never reads
+
+`--observation-stride N` makes the Policy declare `observation_strides={"robodojo": N}`, so `observe()` receives
+only every Nth control-step observation. In `--eval-mode strict`, RTX rendering still runs on every step
+(`render_for_capture()`) so temporal renderer state matches upstream (`--eval-mode fast` renders the last
+`fast_render_warmup_frames` steps before each observed step), while skipped intermediate steps omit GPU-to-CPU
+readbacks and RoboDojo's native video frame writes (native videos therefore contain only the sampled steps). Pass it
+in the `--policy` command:
+
+```bash
+--policy "... xpolicylab_policy.py --policy Simate_beta --observation-stride 10"
+```
+
+`Simate_beta` reads the newest observation when it infers, at the start of each 10-step chunk, and history
+frames 20 control steps apart, so steps 1 to 9 of a chunk are stored and never read. With stride 10 the example
+sets `history_interval` to 2, in delivered observations, and the model sees the same frames: over 56 chunks
+(560 steps) the actions matched exactly, while a wrong interval of 3 differed by 0.104.
+
+The stride is refused unless `exec_chunk_size` and `history_interval` are divisible by it. Divisibility is only
+a guard. Before using a stride with another model, confirm that it reads observations only at those steps.
+
+## Cap the Policy's CPU threads
+
+PyTorch starts one thread per core the host reports, not per core the container may use. On a host with a CPU
+quota below its core count, the Policy's threads can throttle the whole container, simulators included. Prefix
+the `--policy` command with `/usr/bin/env OMP_NUM_THREADS=4 MKL_NUM_THREADS=4` to cap them.

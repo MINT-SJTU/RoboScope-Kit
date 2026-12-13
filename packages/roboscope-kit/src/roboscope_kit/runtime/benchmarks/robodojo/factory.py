@@ -17,7 +17,7 @@ from roboscope_kit.runtime.benchmark.selection import Selection, select
 from .adapter import RoboDojoBenchmarkAdapter, RoboDojoRuntimeConfig
 from .tasks import SUITES, TASK_EPISODES
 
-SOURCE_REVISION = "f57e1633ffed59761bc8e568cfe7530c4b33381c"
+SOURCE_REVISION = "a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
 
 
 class RoboDojoBenchmarkFactory:
@@ -49,6 +49,13 @@ class RoboDojoBenchmarkFactory:
         self.validate_suite(request.suite)
         if concurrency < 1:
             raise ValueError("RoboDojo probe concurrency must be positive")
+        shard_size = (
+            max(1, int(manifest.defaults.get("fast_envs_per_worker", 1)))
+            if request.eval_mode == "fast"
+            else 1
+        )
+        if request.episodes is not None:
+            shard_size = min(shard_size, max(1, int(request.episodes)))
         available = SUITES[request.suite]
         wanted = max(
             int(manifest.defaults.get("probe_task_count", 3)),
@@ -56,9 +63,11 @@ class RoboDojoBenchmarkFactory:
         )
         indices = nested_task_prefix(len(available), wanted)
         tasks = tuple(available[index] for index in indices)
-        per_task = max(1, -(-wanted // len(tasks)))
-        counts = {task: min(per_task, TASK_EPISODES[task]) for task in tasks}
-        return self._create(manifest, request.suite, tasks, counts, 1)
+        per_task_shards = max(1, -(-wanted // len(tasks)))
+        counts = {task: min(per_task_shards * shard_size, TASK_EPISODES[task]) for task in tasks}
+        return self._create(
+            manifest, request.suite, tasks, counts, shard_size, max_episodes_per_launch=shard_size,
+        )
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
         self._validate_manifest(manifest)
@@ -82,9 +91,14 @@ class RoboDojoBenchmarkFactory:
 
     def _create(
         self, manifest: BenchmarkManifest, suite: str, tasks: tuple[str, ...],
-        counts: dict[str, int], shard_size: int,
+        counts: dict[str, int], shard_size: int, *, max_episodes_per_launch: int | None = None,
     ) -> RoboDojoBenchmarkAdapter:
         self._validate_manifest(manifest)
+        launch_cap = (
+            max_episodes_per_launch
+            if max_episodes_per_launch is not None
+            else int(manifest.defaults.get("max_episodes_per_launch", 1))
+        )
         return RoboDojoBenchmarkAdapter(RoboDojoRuntimeConfig(
             python=manifest.runtime_path("python"),
             benchmark_root=manifest.runtime_path("benchmark_root"),
@@ -94,9 +108,18 @@ class RoboDojoBenchmarkFactory:
             episode_shard_size=shard_size,
             seed=int(manifest.defaults.get("seed", 1)),
             cpu_threads=int(manifest.defaults.get("client_cpu_threads", 2)),
-            async_video=manifest.defaults.get("async_video", False),
             unpaced_render=manifest.defaults.get("unpaced_render", False),
             control_state_reuse=manifest.defaults.get("control_state_reuse", False),
             physics_threads=manifest.defaults.get("physics_threads"),
             observation_queue_size=manifest.defaults.get("observation_queue_size", 0),
+            deferred_batch_planner=manifest.defaults.get("deferred_batch_planner", False),
+            compact_physx_buffers=manifest.defaults.get("compact_physx_buffers", False),
+            headless_experience=manifest.defaults.get("headless_experience", False),
+            simulator_start_slots=manifest.defaults.get("simulator_start_slots", 2),
+            simulator_start_free_gpu_mib=manifest.defaults.get("simulator_start_free_gpu_mib", 0),
+            simulator_cuda_mps=manifest.defaults.get("simulator_cuda_mps", False),
+            fast_envs_per_worker=manifest.defaults.get("fast_envs_per_worker", 1),
+            fast_reset=manifest.defaults.get("fast_reset", False),
+            fast_render_warmup_frames=manifest.defaults.get("fast_render_warmup_frames", -1),
+            max_episodes_per_launch=launch_cap,
         ))

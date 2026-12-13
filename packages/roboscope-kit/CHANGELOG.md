@@ -4,6 +4,31 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- RoboDojo honors `PolicyCapabilities.observation_strides`: `observe()` receives every Nth control-step observation (default 1), and `examples/xpolicylab` gains `--observation-stride`. Skipped intermediate steps still call `obs_manager.render_for_capture()` every step to preserve RTX temporal state while omitting unused GPU-to-CPU readbacks, deep copies, and native video frame writes.
+- RoboDojo re-evaluates layouts abandoned after a PhysX break or unstable reset (up to three passes per shard), watches simulator logs for Vulkan `ERROR_OUT_OF_DEVICE_MEMORY` and CUDA MPS teardown hangs (`Wait for external semaphore failed`, `CUDA libs are present, but no suitable CUDA GPU was found`) to classify hangs as OOM and scale down concurrency, and gates concurrent simulator launches per GPU through `simulator_start_slots` (default 2) and optional `simulator_start_free_gpu_mib` (default 0).
+
+### Changed
+
+- Pin RoboDojo to `a2bf7a7e` and its asset dataset revision `72891601` (the previous asset revision is no longer published). Removed the obsolete `async_video` switch and patch (upstream now writes videos on a background thread itself). Rebuild RoboDojo runtimes; results are not comparable with the previous pin.
+- RoboDojo episodes that raise inside the simulator count as failed episodes (recording `error` in metadata), and layouts RoboDojo still does not evaluate after three passes are excluded rather than failing the run (`excluded` in `result.json`, `result.excluded_episodes`, and shard merges; success rates count evaluated episodes only). Other benchmarks still fail if a Worker returns fewer records than expected.
+
+### Performance
+
+- `--cuda-mps` also runs RoboDojo's simulator Workers under the run's CUDA MPS daemon (manifest default `simulator_cuda_mps: true`), recording `cuda_mps.simulator_workers` in `result.json`. Other benchmarks still attach only Policy replicas.
+- Enable RoboDojo's pixel- and physics-equivalent optimization stack by default in `benchmark-manifest.json` and `build-runtime.sh`:
+  - `headless_experience` (`roboscope.headless.exact.kit`): preserves exact RTX, Fabric and PhysX settings while removing the unused 1280 × 720 editor viewport and GUI extensions, cutting Vulkan↔CUDA MPS preemption.
+  - `deferred_batch_planner`: lazily constructs each arm's `CuroboPlanner` (and batch planner) on first `ik_solver`/`planner` lookup, eliminating cuRobo startup warm-up and VRAM for joint-position Policies while constructing identically on demand for end-effector Policies.
+  - `compact_physx_buffers`: sizes PhysX GPU buffers for one table with per-step overflow checks (audited across all 54 tasks, <= 15.2% peak utilization, 0 overflows).
+  - `bbox-cache.patch`, `unpaced_render`, `control_state_reuse`, `fast-inner-loop.patch`, and horizon-first shard ordering (`TASK_STEP_LIMITS`).
+- Add benchmark-agnostic runtime scheduling (`WorkQueue.update_schedule` / `claim_batch` + `WorkerLoop.run_batch` + live orchestrator duration tracking seeded from `run_cache` `task_seconds`) combining Online LPT (`queue/schedule.json`, p75 fallback for unmeasured groups), live running-age straggler work-stealing, and `align_to`-preserving Guided Self-Scheduling. Wired into RoboDojo (`episode_shard_size: 1`, `group_id=task`, `max_episodes_per_launch: 10`), cutting cold 144-ep `arx_x5_randomized` evaluation time from `3,813.3 s` to `3,410.8 s` (−10.6%, last-worker tail `368.9 s → 24.0 s`, mean worker idle `459.9 s → 74.1 s`, `2.52×` vs. `strict` at identical `34/144` successes) and warm `--run-cache use` 126-ep `arx_x5` evaluation time from `2,480.4 s` to `2,262.5 s` (last-worker tail `260.7 s → 14.0 s`, `4.03×` vs. `main`).
+- Add opt-in RoboDojo `--eval-mode fast` optimizations (`--eval-mode strict` unchanged; zero model code changes), delivering `4.03×` eval-time speedup vs pre-optimization Kit `main` on 126-ep `arx_x5` (`--run-cache use`, `2,262.5 s`, `31/126` vs `32/125`, `92.0%` exact match vs `strict`, McNemar *p* = 0.75 vs `strict` / 0.77 vs `main`; `3.68×` / `2,480.4 s` cold `--run-cache off`, `33/126`, *p* = 1.00) and `2.45×` vs `strict` across all 54 tasks (646 paired episodes at `N=3`, Δ = −0.15 pp, *p* = 1.0000; validated post-fix at `N=10` across all 54 tasks / 538 paired episodes: `125/538` vs `130/538`, Δ = −0.93 pp, 95% CI [−4.18, +2.32] pp, McNemar *p* = 0.6530, `47.30 steps/s` steady on `arx_x5`):
+  - `fast_envs_per_worker` (default 10): batched per-worker evaluation (`eval_one_episode_batch`) with automatic single-env retry for missed layouts and `--episodes`-clamped autotune probes (auto-capped to `--episodes` on smaller runs and to `5` on `_random` tasks by upstream RoboDojo).
+  - `fast_reset` (default `true`): keeps the 10 pre-settle `render()` frames, all 300 stability-check steps, and all 200 post-stability settle physics steps (`198` unrendered + `2` rendered) plus 14 `render_for_capture()` warm-up frames (26 total reset renders vs. 250 in `strict`, eliminating 40 discarded reset `get_obs()` readbacks while preserving Step 0 lighting, textures, and cloth/fluid meshes).
+  - `fast_render_warmup_frames` (default 3, 4-frame window, configurable in `benchmark-manifest.json`): renders the last `w` intermediate steps before each observed step so RTX denoising converges, automatically rendering 100% of steps for high-frequency Policies (`stride <= w + 1` or short chunks).
+  - PyTorch TF32 in `examples/xpolicylab/xpolicylab_policy.py` when `eval_mode == "fast"` (`--no-tf32` CLI flag opts out).
+
 ## 0.14.0 - 2026-12-13
 
 ### Added

@@ -129,5 +129,10 @@ configuration, and Kit version:
   with one Worker and 94% with twelve, which run 2.09x faster; Policy wait is under 5% of Worker
   time. Spreading recycling Workers across tasks (0.8.0b71, 2026-11-19, three runs) reaches 2.33x with eight Workers.
   Measured from Kit timing records and GPU sampling, not an Nsight capture.
+- [RoboDojo `Simate_beta` Blackwell PMU profiling & 100%-equivalent optimization stack](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md#2026-12-11-simate_beta-end-to-end-profiling-and-100-equivalent-optimization-stack):
+  Nsight GB20x PMU counters (`GR Active 95.6%` vs `SMs Active 50.9%` / `SM Issue 17.4%`) pinpoint Vulkan RTX ↔
+  CUDA MPS preemption from the unused 1280 × 720 editor viewport, per-step `deepcopy` in `LayoutManager`, and eager
+  cuRobo startup; removing them alongside `--cuda-mps` and horizon-first sharding improves throughput on RTX PRO 6000
+  96 GB with open-loop pixel and physics equivalence (2026-12-11).
 - [RoboDojo](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md#profiling):
   `arx_x5` keeps the GPU busy only about 11% of an episode (2026-11-05).
