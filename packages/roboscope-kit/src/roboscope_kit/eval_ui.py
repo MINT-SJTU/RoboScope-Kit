@@ -181,6 +181,7 @@ class EvalDashboard:
         self.finished_at: float | None = None
         self.failed = False
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._stages: list[_Stage] = [
             _Stage("server", "Load Policy replicas", "running", started_at=self.started_at),
             _Stage("workers", "Start simulator Workers", "pending"),
@@ -188,8 +189,11 @@ class EvalDashboard:
         ]
         self._stage_map: dict[str, _Stage] = {s.id: s for s in self._stages}
         self._concurrency: int | None = None
+        self._initial_concurrency: int | None = None
+        self._oom_events = 0
         self._replicas: int | None = None
         self._episodes = 0
+        self._excluded_episodes = 0
         self._total_episodes: int | None = None
         self._resumed_episodes = 0
         self._successes = 0
@@ -239,13 +243,30 @@ class EvalDashboard:
     def update_execution(self, concurrency: int | None, replicas: int | None) -> None:
         with self._lock:
             if concurrency:
-                self._concurrency = int(concurrency)
-                if "workers" in self._stage_map:
+                val = int(concurrency)
+                if self._initial_concurrency is None:
+                    self._initial_concurrency = val
+                if self._oom_events == 0:
+                    self._concurrency = val
+                if "workers" in self._stage_map and self._concurrency is not None:
                     self._stage_map["workers"].detail = f"K={self._concurrency}"
             if replicas:
                 self._replicas = int(replicas)
                 if "server" in self._stage_map:
                     self._stage_map["server"].detail = f"g={self._replicas}"
+
+    def complete_autotune(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            stage = self._stage_map.get("autotune")
+            if stage is None or stage.state == "done":
+                return
+            stage.state = "done"
+            if stage.started_at is None:
+                stage.started_at = now
+            stage.ended_at = now
+            if self._concurrency is not None and self._replicas is not None:
+                stage.detail = f"selected K={self._concurrency}, g={self._replicas}"
 
     def update_autotune(
         self,
@@ -266,7 +287,10 @@ class EvalDashboard:
                     stage.started_at = now
                 stage.ended_at = now
                 stage.detail = f"selected K={selected_k}, g={selected_g}"
-                self._concurrency = selected_k
+                if self._initial_concurrency is None:
+                    self._initial_concurrency = selected_k
+                if self._oom_events == 0:
+                    self._concurrency = selected_k
                 self._replicas = selected_g
             elif probing_k is not None and probing_g is not None:
                 ep_note = (
@@ -300,14 +324,36 @@ class EvalDashboard:
                 conc = event.get("concurrency")
                 reps = event.get("replicas")
                 if isinstance(conc, int) and conc > 0:
-                    self._concurrency = conc
+                    if self._initial_concurrency is None:
+                        self._initial_concurrency = conc
+                    if self._oom_events == 0:
+                        self._concurrency = conc
                 if isinstance(reps, int) and reps > 0:
                     self._replicas = reps
                 completed_ep = event.get("completed_episodes")
                 if isinstance(completed_ep, int) and completed_ep > 0:
                     self._resumed_episodes = completed_ep
+            elif kind == "worker-oom-scale-down":
+                self._oom_events += 1
+                before = event.get("active_workers_before")
+                after = event.get("active_workers_after")
+                if isinstance(before, int) and isinstance(after, int) and after < before:
+                    if self._concurrency is not None:
+                        if self._initial_concurrency is None:
+                            self._initial_concurrency = self._concurrency
+                        self._concurrency = max(1, self._concurrency - (before - after))
+                    else:
+                        self._initial_concurrency = before
+                        self._concurrency = max(1, after)
+                    if "workers" in self._stage_map:
+                        self._stage_map["workers"].detail = (
+                            f"K={self._initial_concurrency}→{self._concurrency}"
+                            if self._initial_concurrency and self._concurrency < self._initial_concurrency
+                            else f"K={self._concurrency}"
+                        )
             elif kind in ("progress", "complete"):
                 episodes = int(event.get("episodes") or 0)
+                excluded = max(0, int(event.get("excluded_episodes") or 0))
                 total = event.get("total_episodes")
                 if isinstance(total, int) and total > 0:
                     self._total_episodes = total
@@ -315,9 +361,10 @@ class EvalDashboard:
                     self._baseline_captured = True
                     if self._resumed_episodes > 0:
                         self._initial_steps_at_resume = int(event.get("total_steps") or 0)
-                    elif episodes > 0 and self._eval_started_at is None:
+                    elif (episodes + excluded) > 0 and self._eval_started_at is None:
                         self._eval_started_at = now
                 self._episodes = episodes
+                self._excluded_episodes = excluded
                 self._successes = int(event.get("successes") or 0)
                 self._failures = int(event.get("failures") or 0)
                 rate = event.get("success_rate")
@@ -353,8 +400,11 @@ class EvalDashboard:
                 for s in self._stages
             ]
             concurrency = self._concurrency
+            initial_concurrency = self._initial_concurrency
+            oom_events = self._oom_events
             replicas = self._replicas
             episodes = self._episodes
+            excluded_episodes = self._excluded_episodes
             total_episodes = self._total_episodes
             resumed = self._resumed_episodes
             successes = self._successes
@@ -399,7 +449,11 @@ class EvalDashboard:
         lines.append(row(f"{_GRAY}Output  {_RESET} {out_str}"))
         cfg_items: list[str] = []
         if concurrency is not None and replicas is not None:
-            cfg_items.append(f"K={concurrency} workers")
+            if initial_concurrency is not None and concurrency < initial_concurrency:
+                reason = ", OOM" if oom_events > 0 else ""
+                cfg_items.append(f"K={concurrency} (from {initial_concurrency}{reason}) workers")
+            else:
+                cfg_items.append(f"K={concurrency} workers")
             cfg_items.append(f"g={replicas} replicas")
         cfg_items.extend(self.base_config_tags)
         if cfg_items:
@@ -432,23 +486,29 @@ class EvalDashboard:
             lines.append(row(f"{left}{' ' * gap}{dur_txt}"))
 
         # Evaluation progress bar and live score / throughput strip
-        if total_episodes is not None or episodes > 0:
+        done_episodes = episodes + excluded_episodes
+        if total_episodes is not None or done_episodes > 0:
             lines.append(divider())
-            frac = (episodes / total_episodes) if (total_episodes and total_episodes > 0) else None
+            frac = (
+                min(1.0, done_episodes / total_episodes)
+                if (total_episodes and total_episodes > 0)
+                else None
+            )
             pct = f"{frac * 100:5.1f}%" if frac is not None else "  --%"
-            ep_txt = f"{episodes}/{total_episodes} ep" if total_episodes else f"{episodes} ep"
+            ep_txt = f"{done_episodes}/{total_episodes} ep" if total_episodes else f"{done_episodes} ep"
 
             eval_elapsed = (now - eval_started_at) if eval_started_at is not None else 0.0
-            new_episodes = max(0, episodes - resumed)
+            new_episodes = max(0, done_episodes - resumed)
             eta_txt = ""
             if (
-                total_episodes
+                not finished
+                and total_episodes
                 and new_episodes > 0
-                and episodes < total_episodes
+                and done_episodes < total_episodes
                 and eval_elapsed > 0.2
             ):
                 ep_per_s = new_episodes / eval_elapsed
-                eta_txt = f"ETA {format_short_duration((total_episodes - episodes) / ep_per_s)}"
+                eta_txt = f"ETA {format_short_duration((total_episodes - done_episodes) / ep_per_s)}"
 
             right_parts = [f"{_BOLD}{pct}{_RESET}", ep_txt]
             if eta_txt:
@@ -460,7 +520,7 @@ class EvalDashboard:
             bar = _render_bar(frac, bar_w, frame)
             lines.append(row(f"{bar}  {right}"))
 
-            # Second stats line: success rate, steps, throughput
+            # Second stats line: success rate, excluded count, steps, throughput
             stat_parts: list[str] = []
             scored = successes + failures
             if success_rate is not None and scored > 0:
@@ -471,43 +531,148 @@ class EvalDashboard:
                 )
             elif episodes > 0:
                 stat_parts.append(f"{_GRAY}Completed{_RESET} {_BOLD}{episodes}{_RESET} ep")
+            if excluded_episodes > 0:
+                stat_parts.append(f"{_YELLOW}{excluded_episodes} excl{_RESET}")
             if total_steps > 0:
                 stat_parts.append(f"{_GRAY}Steps{_RESET} {total_steps:,}")
                 new_steps = max(0, total_steps - initial_steps)
                 if eval_elapsed > 0.2 and new_steps > 0:
                     stat_parts.append(f"{_CYAN}{new_steps / eval_elapsed:.1f} steps/s{_RESET}")
             if stat_parts:
-                lines.append(row(f"  {_GRAY}·{_RESET}  ".join(stat_parts)))
+                stat_line = f"  {_GRAY}·{_RESET}  ".join(stat_parts)
+                if _display_width(stat_line) > inner:
+                    stat_line = _truncate_plain(_strip_ansi(stat_line), inner)
+                lines.append(row(stat_line))
 
         lines.append(f"{_BORDER}╰{'─' * (box_w - 2)}╯{_RESET}")
         return lines
+
+    def format_plain_progress(self) -> str:
+        """Render a single compact plain-text progress line for non-TTY logs."""
+
+        now = self.finished_at or time.monotonic()
+        with self._lock:
+            episodes = self._episodes
+            excluded = self._excluded_episodes
+            total_episodes = self._total_episodes
+            resumed = self._resumed_episodes
+            successes = self._successes
+            failures = self._failures
+            total_steps = self._total_steps
+            eval_started_at = self._eval_started_at
+            initial_steps = self._initial_steps_at_resume
+            running = next((s for s in self._stages if s.state == "running"), None)
+            stage_title = running.title if running else None
+            stage_detail = running.detail if running else ""
+
+        prefix = f"roboscope eval {self.benchmark}/{self.suite}"
+        done = episodes + excluded
+        if done > 0 or (total_episodes is not None and total_episodes > 0):
+            ep_part = f"{done}/{total_episodes} ep" if total_episodes else f"{done} ep"
+            parts = [ep_part]
+            scored = successes + failures
+            if scored > 0:
+                parts.append(f"{successes}/{scored} ok")
+            if excluded > 0:
+                parts.append(f"{excluded} excl")
+            eval_elapsed = (now - eval_started_at) if eval_started_at is not None else 0.0
+            new_steps = max(0, total_steps - initial_steps)
+            if eval_elapsed > 0.2 and new_steps > 0:
+                parts.append(f"{new_steps / eval_elapsed:.1f} steps/s")
+            new_ep = max(0, done - resumed)
+            if total_episodes and new_ep > 0 and done < total_episodes and eval_elapsed > 0.2:
+                eta = format_short_duration((total_episodes - done) / (new_ep / eval_elapsed))
+                parts.append(f"ETA {eta}")
+            return f"{prefix}: {', '.join(parts)}"
+
+        elapsed = format_duration(now - self.started_at)
+        if stage_title:
+            detail = f" ({stage_detail})" if stage_detail else ""
+            return f"{prefix}: {stage_title}{detail}, elapsed {elapsed}"
+        return f"{prefix}: running, elapsed {elapsed}"
+
+    def write_external(self, text: str) -> None:
+        """Write external stderr text cleanly above the live dashboard without ghost borders."""
+
+        if not text:
+            return
+        with self._io_lock:
+            if self.rich and self._last_rendered_lines > 0:
+                self.stream.write(f"\x1b[{self._last_rendered_lines}A\r\x1b[J")
+                self._last_rendered_lines = 0
+            self.stream.write(text)
+            self.stream.flush()
 
     def draw(self) -> None:
         if not self.rich:
             return
         lines = self.render_frame_lines()
-        buf: list[str] = []
-        if not self._cursor_hidden:
-            buf.append("\x1b[?25l")
-            self._cursor_hidden = True
-        if self._last_rendered_lines > 0:
-            buf.append(f"\x1b[{self._last_rendered_lines}A\r")
-        for line in lines:
-            buf.append(f"\x1b[2K{line}\n")
-        if self._last_rendered_lines > len(lines):
-            extra = self._last_rendered_lines - len(lines)
-            for _ in range(extra):
-                buf.append("\x1b[2K\n")
-            buf.append(f"\x1b[{extra}A")
-        self._last_rendered_lines = len(lines)
-        self.stream.write("".join(buf))
-        self.stream.flush()
+        with self._io_lock:
+            buf: list[str] = []
+            if not self._cursor_hidden:
+                buf.append("\x1b[?25l")
+                self._cursor_hidden = True
+            if self._last_rendered_lines > 0:
+                buf.append(f"\x1b[{self._last_rendered_lines}A\r")
+            for line in lines:
+                buf.append(f"\x1b[2K{line}\n")
+            if self._last_rendered_lines > len(lines):
+                extra = self._last_rendered_lines - len(lines)
+                for _ in range(extra):
+                    buf.append("\x1b[2K\n")
+                buf.append(f"\x1b[{extra}A")
+            self._last_rendered_lines = len(lines)
+            self.stream.write("".join(buf))
+            self.stream.flush()
 
     def close(self) -> None:
-        if self._cursor_hidden:
-            self.stream.write("\x1b[?25h")
-            self.stream.flush()
-            self._cursor_hidden = False
+        with self._io_lock:
+            if self._cursor_hidden:
+                self.stream.write("\x1b[?25h")
+                self.stream.flush()
+                self._cursor_hidden = False
+
+
+class _DashboardStderrProxy:
+    """Line-buffered ``sys.stderr`` wrapper that keeps runtime notices from colliding with redraws."""
+
+    def __init__(self, wrapped: TextIO, dashboard: EvalDashboard) -> None:
+        self._wrapped = wrapped
+        self._dashboard = dashboard
+        self._buf = ""
+        self._buf_lock = threading.Lock()
+
+    def write(self, text: str) -> int:
+        if not text:
+            return 0
+        with self._buf_lock:
+            self._buf += text
+            if "\n" not in self._buf:
+                return len(text)
+            idx = self._buf.rfind("\n") + 1
+            complete = self._buf[:idx]
+            self._buf = self._buf[idx:]
+        self._dashboard.write_external(complete)
+        return len(text)
+
+    def flush(self) -> None:
+        self._wrapped.flush()
+
+    def flush_partial(self) -> None:
+        with self._buf_lock:
+            rem = self._buf
+            self._buf = ""
+        if rem:
+            self._dashboard.write_external(rem if rem.endswith("\n") else f"{rem}\n")
+
+    def isatty(self) -> bool:
+        return bool(self._wrapped.isatty())
+
+    def fileno(self) -> int:
+        return self._wrapped.fileno()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._wrapped, name)
 
 
 class EvalProgressWatcher:
@@ -523,9 +688,16 @@ class EvalProgressWatcher:
         config_tags: Sequence[str] = (),
         enabled: bool = True,
         stream: TextIO | None = None,
+        plain_interval_s: float = 60.0,
     ) -> None:
         self.output_dir = output_dir
-        self.enabled = enabled and is_rich_tty(stream)
+        self._explicit_stream = stream is not None
+        self.rich = enabled and is_rich_tty(stream)
+        self.enabled = enabled
+        self._plain_interval_s = max(0.01, float(plain_interval_s))
+        self._last_plain_emit = 0.0
+        self._orig_stderr: TextIO | None = None
+        self._stderr_proxy: _DashboardStderrProxy | None = None
         self.dashboard = EvalDashboard(
             benchmark,
             suite,
@@ -533,7 +705,7 @@ class EvalProgressWatcher:
             suite_position=suite_position,
             config_tags=config_tags,
             stream=stream,
-            rich=self.enabled,
+            rich=self.rich,
         )
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -543,9 +715,23 @@ class EvalProgressWatcher:
 
     def __enter__(self) -> EvalProgressWatcher:
         if self.enabled:
+            self._last_plain_emit = time.monotonic()
+            if self.rich and not self._explicit_stream:
+                self._orig_stderr = sys.stderr
+                self._stderr_proxy = _DashboardStderrProxy(self._orig_stderr, self.dashboard)
+                sys.stderr = self._stderr_proxy  # type: ignore[assignment]
             self._thread = threading.Thread(target=self._loop, daemon=True)
             self._thread.start()
         return self
+
+    def _restore_stderr(self) -> None:
+        if self._orig_stderr is not None:
+            if sys.stderr is self._stderr_proxy:
+                sys.stderr = self._orig_stderr
+            if self._stderr_proxy is not None:
+                self._stderr_proxy.flush_partial()
+            self._stderr_proxy = None
+            self._orig_stderr = None
 
     def stop(self, *, ok: bool) -> None:
         if not self.enabled:
@@ -553,31 +739,66 @@ class EvalProgressWatcher:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        self._poll_once()
-        self.dashboard.finish(ok=ok)
-        self.dashboard.draw()
-        self.dashboard.close()
+        self._restore_stderr()
+        if self.rich:
+            self._poll_once()
+            self.dashboard.finish(ok=ok)
+            self.dashboard.draw()
+            self.dashboard.close()
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         if not self._stop.is_set():
             self.stop(ok=(exc_type is None))
+        else:
+            self._restore_stderr()
+
+    @staticmethod
+    def _read_autotune_selection(autotune_dir: Path) -> tuple[int, int] | None:
+        sel_path = autotune_dir / "selection.json"
+        if sel_path.is_file():
+            try:
+                data = json.loads(sel_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("status") == "complete":
+                    sel = data.get("selected") if isinstance(data.get("selected"), dict) else data
+                    if sel.get("k") and sel.get("g"):
+                        return int(sel["k"]), int(sel["g"])
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+        legacy_path = autotune_dir / "autotune-summary.json"
+        if legacy_path.is_file():
+            try:
+                summary = json.loads(legacy_path.read_text(encoding="utf-8"))
+                sel = summary.get("selected") if isinstance(summary, dict) else None
+                if isinstance(sel, dict) and sel.get("k") and sel.get("g"):
+                    return int(sel["k"]), int(sel["g"])
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+        return None
 
     def _poll_once(self) -> None:
-        # 1. Check autotune probes while formal manifest hasn't started yet.
+        # 1. Read execution K/g from manifest.json once written.
+        manifest_path = self.output_dir / "manifest.json"
+        manifest_exists = manifest_path.is_file()
+        if not self._manifest_loaded and manifest_exists:
+            try:
+                mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+                exe = mdata.get("execution") if isinstance(mdata, dict) else None
+                if isinstance(exe, dict) and exe.get("concurrency") and exe.get("replicas"):
+                    self.dashboard.update_execution(int(exe["concurrency"]), int(exe["replicas"]))
+                    self._manifest_loaded = True
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+        # 2. Check autotune probes while autotune hasn't finished.
         autotune_dir = self.output_dir / "autotune"
         if not self._autotune_done and autotune_dir.is_dir():
-            summary_path = autotune_dir / "autotune-summary.json"
-            if summary_path.is_file():
-                try:
-                    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-                    sel = summary.get("selected") or {}
-                    if sel.get("k") and sel.get("g"):
-                        self.dashboard.update_autotune(
-                            selected_k=int(sel["k"]), selected_g=int(sel["g"]),
-                        )
-                        self._autotune_done = True
-                except (OSError, json.JSONDecodeError, ValueError):
-                    pass
+            selected = self._read_autotune_selection(autotune_dir)
+            if selected is not None:
+                self.dashboard.update_autotune(selected_k=selected[0], selected_g=selected[1])
+                self._autotune_done = True
+            elif manifest_exists:
+                self.dashboard.complete_autotune()
+                self._autotune_done = True
             else:
                 candidates = sorted(
                     (p for p in autotune_dir.iterdir() if p.is_dir() and _CANDIDATE_RE.match(p.name)),
@@ -592,7 +813,9 @@ class EvalProgressWatcher:
                         if prog_path.is_file():
                             try:
                                 pdata = json.loads(prog_path.read_text(encoding="utf-8"))
-                                ep = int(pdata.get("episodes") or 0)
+                                ep = int(pdata.get("episodes") or 0) + int(
+                                    pdata.get("excluded_episodes") or 0
+                                )
                                 tot = int(pdata["total_episodes"]) if pdata.get("total_episodes") else None
                             except (OSError, json.JSONDecodeError, ValueError):
                                 pass
@@ -602,18 +825,6 @@ class EvalProgressWatcher:
                             probe_episodes=ep,
                             probe_total=tot,
                         )
-
-        # 2. Read execution K/g from manifest.json once written.
-        manifest_path = self.output_dir / "manifest.json"
-        if not self._manifest_loaded and manifest_path.is_file():
-            try:
-                mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
-                exe = mdata.get("execution") if isinstance(mdata, dict) else None
-                if isinstance(exe, dict) and exe.get("concurrency") and exe.get("replicas"):
-                    self.dashboard.update_execution(int(exe["concurrency"]), int(exe["replicas"]))
-                    self._manifest_loaded = True
-            except (OSError, json.JSONDecodeError, ValueError):
-                pass
 
         # 3. Tail events.jsonl incrementally.
         events_path = self.output_dir / "events.jsonl"
@@ -638,10 +849,23 @@ class EvalProgressWatcher:
                 pass
 
     def _loop(self) -> None:
-        while not self._stop.is_set():
+        if self.rich:
+            while not self._stop.is_set():
+                self._poll_once()
+                self.dashboard.draw()
+                self._stop.wait(0.12)
+            return
+        poll_step = min(1.0, self._plain_interval_s)
+        while not self._stop.wait(poll_step):
             self._poll_once()
-            self.dashboard.draw()
-            self._stop.wait(0.12)
+            now = time.monotonic()
+            if now - self._last_plain_emit >= self._plain_interval_s:
+                self._last_plain_emit = now
+                try:
+                    self.dashboard.stream.write(self.dashboard.format_plain_progress() + "\n")
+                    self.dashboard.stream.flush()
+                except OSError:
+                    pass
 
 
 @dataclass
@@ -679,6 +903,9 @@ class MultiHostEvalDashboard:
         self._last_lines = 0
         self._cursor_hidden = False
         self._shard_progress: dict[int, _ShardProgress] = {}
+        self._baseline_captured = False
+        self._baseline_steps = 0
+        self._baseline_at = self.started_at
 
     def _box_width(self) -> int:
         if self._fixed_width is not None:
@@ -751,7 +978,7 @@ class MultiHostEvalDashboard:
             agg_total = sum(known_totals)
             frac = agg_done / agg_total if agg_total > 0 else 0.0
             eta_txt = ""
-            if agg_done > 0 and agg_done < agg_total and elapsed_s > 1.0:
+            if any_running and agg_done > 0 and agg_done < agg_total and elapsed_s > 1.0:
                 rem_s = (agg_total - agg_done) / (agg_done / elapsed_s)
                 eta_txt = f"  {_GRAY}ETA {format_short_duration(rem_s)}{_RESET}"
             right = f"{_BOLD}{frac * 100:5.1f}%{_RESET}  {agg_done}/{agg_total} {agg_unit}{eta_txt}"
@@ -772,8 +999,16 @@ class MultiHostEvalDashboard:
                 )
             if agg_steps > 0:
                 stat_parts.append(f"{_GRAY}Steps{_RESET} {agg_steps:,}")
-                if elapsed_s > 1.0:
-                    stat_parts.append(f"{_CYAN}{agg_steps / elapsed_s:.1f} steps/s{_RESET}")
+                now_mono = self.started_at + elapsed_s
+                if not self._baseline_captured:
+                    self._baseline_captured = True
+                    if elapsed_s < 5.0:
+                        self._baseline_steps = agg_steps
+                        self._baseline_at = now_mono
+                delta_steps = max(0, agg_steps - self._baseline_steps)
+                rate_elapsed = (now_mono - self._baseline_at) if self._baseline_steps > 0 else elapsed_s
+                if rate_elapsed > 1.0 and delta_steps > 0:
+                    stat_parts.append(f"{_CYAN}{delta_steps / rate_elapsed:.1f} steps/s{_RESET}")
             if stat_parts:
                 lines.append(row(f"  {_GRAY}·{_RESET}  ".join(stat_parts)))
             lines.append(f"{_BORDER}├{'─' * (box_w - 2)}┤{_RESET}")
