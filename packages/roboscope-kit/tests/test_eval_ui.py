@@ -210,6 +210,10 @@ def test_eval_watcher_completes_autotune_from_selection_json(
     (cand / "progress.json").write_text(
         json.dumps({"episodes": 6, "total_episodes": 12}), encoding="utf-8",
     )
+    # Runtime writes a pre-autotune manifest.json (without "execution") before autotune starts.
+    (out_dir / "manifest.json").write_text(
+        json.dumps({"sdk_version": 1, "request": {"benchmark": "robodojo"}}), encoding="utf-8",
+    )
     (out_dir / "autotune" / "selection.json").write_text(
         json.dumps({"status": "running", "candidates": []}), encoding="utf-8",
     )
@@ -217,9 +221,11 @@ def test_eval_watcher_completes_autotune_from_selection_json(
     stream = FakeTTY()
     watcher = eval_ui.EvalProgressWatcher("robodojo", "arx_x5", out_dir, stream=stream)
     watcher._poll_once()
+    assert watcher._autotune_done is False
     assert watcher.dashboard._stage_map["autotune"].state == "running"
 
-    # Runtime writes status=complete with top-level k/g, then starts formal evaluation.
+    # Runtime writes status=complete with top-level k/g, then starts formal evaluation
+    # (including a formal-pass server-starting event that must not re-open server stage).
     (out_dir / "autotune" / "selection.json").write_text(
         json.dumps({"status": "complete", "k": 4, "g": 3}), encoding="utf-8",
     )
@@ -227,11 +233,14 @@ def test_eval_watcher_completes_autotune_from_selection_json(
         json.dumps({"execution": {"concurrency": 4, "replicas": 3}}), encoding="utf-8",
     )
     (out_dir / "events.jsonl").write_text(
-        json.dumps({"type": "phase", "phase": "evaluation"}) + "\n", encoding="utf-8",
+        json.dumps({"type": "phase", "phase": "server-starting"}) + "\n"
+        + json.dumps({"type": "phase", "phase": "evaluation"}) + "\n",
+        encoding="utf-8",
     )
     watcher._poll_once()
     watcher._poll_once()
     assert watcher._autotune_done is True
+    assert watcher.dashboard._stage_map["server"].state == "done"
     assert watcher.dashboard._stage_map["autotune"].state == "done"
     assert watcher.dashboard._stage_map["autotune"].detail == "selected K=4, g=3"
     assert watcher.dashboard._stage_map["eval"].state == "running"
@@ -286,13 +295,19 @@ def test_eval_watcher_stderr_proxy_and_non_tty_periodic_progress(
     tty_buf = FakeTTY()
     monkeypatch.setattr("sys.stderr", tty_buf)
     with eval_ui.EvalProgressWatcher("robodojo", "arx_x5", out_dir) as watcher:
+        cached_stderr = eval_ui.sys.stderr
         watcher.dashboard.draw()
         print("robodojo: reduced run notice", file=eval_ui.sys.stderr)
         watcher.stop(ok=True)
     assert eval_ui.sys.stderr is tty_buf
-    raw = tty_buf.getvalue()
-    assert "\x1b[J" in raw
-    assert "robodojo: reduced run notice\n" in eval_ui._strip_ansi(raw)
+    before_late = tty_buf.getvalue()
+    # Late write through a cached stderr reference must bypass clear-frame sequences.
+    cached_stderr.write("late stderr line\n")
+    after_late = tty_buf.getvalue()[len(before_late):]
+    assert "\x1b[J" not in after_late
+    assert after_late == "late stderr line\n"
+    assert "\x1b[J" in before_late
+    assert "robodojo: reduced run notice\n" in eval_ui._strip_ansi(before_late)
 
     # 2. Non-TTY mode emits compact periodic plain-text progress without ANSI codes.
     plain_dir = tmp_path / "plain-run"
@@ -324,14 +339,52 @@ def test_multi_host_dashboard_suppresses_reattach_spike_and_finished_eta() -> No
         {"index": 0, "host": "gpu1", "state": "running"},
         {"index": 1, "host": "gpu2", "state": "running"},
     ]
-    mh = eval_ui.MultiHostEvalDashboard("robodojo", "arx_x5", shards, rich=True, width=86)
-    mh.started_at = time.monotonic() - 1.5
+    mh = eval_ui.MultiHostEvalDashboard("robodojo", "arx_x5", shards, rich=True, width=78)
+    mh.started_at = time.monotonic() - 10.0
     mh.update_shard(0, 40, 100, "40/100 ep", successes=10, failures=30, total_steps=20000)
     mh.update_shard(1, 40, 100, "40/100 ep", successes=12, failures=28, total_steps=20000)
-    first = "\n".join(eval_ui._strip_ansi(line) for line in mh.render_lines())
+    first_lines = mh.render_lines()
+    first = "\n".join(eval_ui._strip_ansi(line) for line in first_lines)
     assert "steps/s" not in first
+    assert "ETA" not in first
+    assert all(eval_ui._display_width(line) == 78 for line in first_lines)
 
     shards[0]["state"] = "failed"
     shards[1]["state"] = "succeeded"
-    finished = "\n".join(eval_ui._strip_ansi(line) for line in mh.render_lines())
+    mh.update_shard(
+        0, 44, 100, "lost (its process ended without an exit status)",
+        successes=11, failures=33, total_steps=21200,
+    )
+    finished_lines = mh.render_lines()
+    finished = "\n".join(eval_ui._strip_ansi(line) for line in finished_lines)
     assert "ETA" not in finished
+    assert all(eval_ui._display_width(line) == 78 for line in finished_lines)
+
+
+def test_eval_dashboard_resume_replay_and_pre_manifest_multi_gpu_oom(tmp_path: Path) -> None:
+    # 1. Real orchestrator resume replays old events before a resume event lacking completed_episodes.
+    dash = eval_ui.EvalDashboard("robodojo", "arx_x5", tmp_path / "run", rich=True, width=78)
+    dash.apply_event({"type": "worker-oom-scale-down", "active_workers_before": 4, "active_workers_after": 3})
+    dash.apply_event({"type": "progress", "episodes": 100, "total_episodes": 420, "total_steps": 60000})
+    dash.apply_event({"type": "resume", "concurrency": 4, "replicas": 3, "completed_items": 12})
+    dash.apply_event({
+        "type": "progress", "episodes": 120, "total_episodes": 420,
+        "successes": 30, "failures": 90, "success_rate": 0.25, "total_steps": 80000,
+    })
+    dash._eval_started_at = time.monotonic() - 100.0
+    dash.apply_event({
+        "type": "progress", "episodes": 130, "total_episodes": 420,
+        "successes": 33, "failures": 97, "success_rate": 33 / 130, "total_steps": 84000,
+    })
+    plain = "\n".join(eval_ui._strip_ansi(line) for line in dash.render_frame_lines())
+    assert "K=4 workers" in plain
+    assert "OOM" not in plain
+    assert "↺120" in plain
+    assert "40.0 steps/s" in plain
+
+    # 2. Multi-GPU OOM event arriving before manifest.json still subtracts from total K.
+    mgpu = eval_ui.EvalDashboard("robodojo", "arx_x5", tmp_path / "mgpu", rich=True, width=78)
+    mgpu.apply_event({"type": "worker-oom-scale-down", "active_workers_before": 4, "active_workers_after": 3})
+    mgpu.update_execution(8, 4)
+    m_plain = "\n".join(eval_ui._strip_ansi(line) for line in mgpu.render_frame_lines())
+    assert "K=7 (from 8, OOM) workers" in m_plain
