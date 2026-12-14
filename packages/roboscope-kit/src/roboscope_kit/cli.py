@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
-from roboscope_kit.build_fetch import CONNECTIONS_ENV, DEFAULT_CONNECTIONS, JOBS_ENV
+from roboscope_kit.build_fetch import CONNECTIONS_ENV, JOBS_ENV
 from roboscope_kit.build_ui import is_rich_tty, run_build_command
 from roboscope_kit.eval_ui import EvalProgressWatcher
 from roboscope_kit.licenses import (
@@ -1422,7 +1422,6 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
             mirrors_summary = ", ".join(f"{ch}={lbl}" for ch, lbl in selection.selected.items())
         if not use_rich and (notice := selection.format_notice(benchmark)):
             print(notice, file=sys.stderr, flush=True)
-    effective_streams = jobs if jobs is not None else DEFAULT_CONNECTIONS
     log_path: Path | None = None
     error_tail: list[str] = []
     if use_rich:
@@ -1433,7 +1432,7 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
                 benchmark=benchmark.value,
                 install_dir=install_dir,
                 mirrors_summary=mirrors_summary,
-                concurrency_summary=f"{effective_streams} streams",
+                concurrency_summary=f"{jobs} streams" if jobs is not None else None,
                 verbose=verbose,
             )
         finally:
