@@ -41,9 +41,11 @@ Isaac Sim does not exit when Vulkan runs out of GPU memory; it waits in an error
 native log for `ERROR_OUT_OF_DEVICE_MEMORY`, stops the simulator and reports an OOM, so the Kit lowers the GPU's
 concurrency and requeues the shard.
 
-Simulators start through per-GPU start slots (`simulator_start_slots`, default 2; 0 disables the gate): at most
-that many simulators on the same GPU are between launch and 15 s after their first observation, avoiding the
-colour cast that can appear when five or more simulators initialize concurrently. With
+Simulators start through per-GPU start slots (`simulator_start_slots`, default 4; 0 disables the gate): at most
+that many simulators on the same GPU are between launch and 5 s after their first observation, avoiding the
+colour cast that can appear when five or more simulators initialize concurrently. Each concurrent Worker also
+receives its own seeded copy of NVIDIA's Vulkan `GLCache` via `driverShaderCachePath` to prevent exclusive lock
+contention and multi-core shader recompilation stalls at `K >= 4`. With
 `simulator_start_free_gpu_mib` (default 0, off), a simulator also waits until its GPU has that much free memory
 for each simulator currently starting on that GPU.
 
@@ -100,9 +102,19 @@ The manifest enables the following pixel- and physics-equivalent runtime optimiz
   in `fast`, capped by `--episodes`; `10 → 1` in `strict`) as the queue drains, while the core orchestrator publishes live
   measured per-group episode durations (`queue/schedule.json`, plus live `running/` mtime age) so idle workers
   automatically steal slow tasks without any hardcoded task-duration priors.
+- `persistent_simulator` (`persistent-worker.patch`, default `true`): keeps one warm `SimulationApp` process alive
+  per Worker across tasks over a Unix control socket, replacing `~31–36 s` cold process restarts with `~0.16 s`
+  stage swaps while cleanly resetting `SimulationContext`, Replicator, PhysX buffer handles, and CUDA cache between
+  tasks.
 
 When `--eval-mode fast` is requested (`--eval-mode strict` leaves all of the following off), the manifest
 additionally enables:
+
+- `fast_rigid_physics` (`fast-rigid-physics.patch`, default `true`): enables `use_fabric=True` and CPU PhysX
+  (`overwrite_gpu_setting(0)`) on pure rigid-body tasks (43/55) to avoid per-substep USD writeback (`65.6%` of
+  step time), automatically falling back to the upstream GPU PhysX path on all 12 Garment/Fluid/Articulation/
+  Deformable tasks. The zero-approximation per-step `RewardManager` pose/polygon cache and fast CPU joint-target
+  write stay active in both `strict` and `fast`.
 
 - `fast_envs_per_worker` (default `10`): runs up to 10 layouts per Isaac Sim process via `eval_one_episode_batch`
   with CPU PhysX across all 54 tasks (auto-capped to `--episodes` when fewer layouts are requested per task, and to `5`
@@ -177,10 +189,11 @@ Profiled with the Kit's `--profile`; how to run and read a capture is in the
 | **`PyRUA-Lean` Opt (`strict`, on-demand)** | 24.90 s (`1.03×`) | 16.71 s | 0.60 s | **8 (`12.4×` fewer)** | **`0.0000 mm`**, `exact_json=True` | `0.42 / 0.55 / 0.78 / 1.28` |
 | **`PyRUA-Lean` Opt (`fast`, on-demand + `warmup=3`)** | **19.47 s (`1.31×`)** | **10.12 s (`1.78×`)** | 1.91 s | **8 (`12.4×` fewer)** | **`0.0000 mm`**, `exact_json=True` | `1.41 / 1.42 / 1.90 / 2.33` |
 
-- **Single-GPU L4 multi-worker scaling (`HexaShell`, 4 episodes × 24 s simulated LLM think = 96 s serial wait, `228` steps, `0` `ffmpeg`):**
-  - `K=1, G=1` baseline (`strict`, no on-demand): **`238.88 s`** wall (`3,932 MiB` peak VRAM).
-  - `K=2, G=2` optimized (`strict`, on-demand): **`185.08 s`** wall (**`1.29×`** end-to-end, `7,697 MiB` = 33% of L4).
-  - `K=2, G=2` optimized (`fast`, on-demand): **`166.08 s`** wall (**`1.44×`** end-to-end, `7,697 MiB` = 33% of L4).
+- **Single-GPU L4 multi-worker scaling & cross-task combined stack (`persistent_simulator` + `fast_rigid_physics` + per-worker `GLCache` isolation):**
+  - `HexaShell` single-ep (`cover_blocks`, 86 steps): `strict` eval `17.61 s` → `fast` **`6.97 s` (`2.53×`)**, all 4 cells character-identical (`0.000 mm`), `head_MAE 1.43–2.52/255`.
+  - `PyRUA-Lean` single-ep (`cover_blocks`, 98 steps): `strict` `ep_wall 23.87 s` (`step_wait 15.65 s`) → `fast` **`12.98 s` (`1.84×`; `step_wait 3.60 s` / `4.35×`)**, 98/98 steps identical, max pose diff `0.00018 mm`, `head_MAE 1.20–2.18/255`.
+  - 3-task cross-task persistent warm switch (`make_toast` rigid → `cover_blocks` rigid → `store_laptop_and_headphones` articulation/non-rigid, 254 steps): cold `fast` `223.69 s` → warm `strict` **`139.54 s` (`1.60×`)** / warm `fast` **`107.61 s` (`2.08×`)** (`0.16 s` stage switch, zero errors on rigid↔non-rigid transitions).
+  - 8-episode LLM-wait scaling (`HexaShell`, 8 × 24 s simulated LLM wait = 192 s serial wait, 456/456 steps, 0 errors): `K=1` serial `~400–419 s` → `strict K=4` **`204.58 s`** (`~2.0×`, `15.7 GiB`) / `fast K=4` **`146.23 s`** (`~2.7×`, `15.1 GiB`, `0` `ffmpeg`).
 
 ### 2026-11-05: `arx_x5` keeps the GPU busy only about 11% of the time
 

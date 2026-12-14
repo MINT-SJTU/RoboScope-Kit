@@ -921,6 +921,9 @@ def diagonal_strategy(controller: BenchmarkAutotuneController) -> dict[str, Any]
         if controller.max_workers_per_replica is not None:
             k_cap = min(k_cap, g_next * controller.max_workers_per_replica)
         k_next = max(incumbent.k, min(round(workers_per_replica * g_next), k_cap))
+        if g_next > k_next and k_next == incumbent.k:
+            stop_reason += f"; worker cap {k_cap} reached before g={g_next}"
+            break
         memory = controller.predicted_memory_limit(incumbent, k_next, g_next)
         if memory is None:
             k_options = [k_next]
