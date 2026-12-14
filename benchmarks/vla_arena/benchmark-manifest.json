@@ -1,0 +1,49 @@
+{
+  "schema_version": 3,
+  "supported_benchmarks": ["vla_arena"],
+  "protocol_versions": {"vla_arena": "vla-arena-v1"},
+  "supported_suites": {
+    "vla_arena": [
+      "safety_static_obstacles",
+      "safety_cautious_grasp",
+      "safety_hazard_avoidance",
+      "safety_state_preservation",
+      "safety_dynamic_obstacles",
+      "distractor_static_distractors",
+      "distractor_dynamic_distractors",
+      "extrapolation_preposition_combinations",
+      "extrapolation_task_workflows",
+      "extrapolation_unseen_objects",
+      "long_horizon"
+    ]
+  },
+  "runtime": {
+    "python": "env/bin/python",
+    "benchmark_root": "VLA-Arena"
+  },
+  "defaults": {
+    "episodes": 10,
+    "chunk_size": 1,
+    "seed": 10,
+    "settle_steps": 10,
+    "safety_cost_threshold": 10.0,
+    "render_backend": "egl",
+    "client_cpu_threads": 1,
+    "policy_encoding": "msgpack",
+    "chunk_camera_rendering": true,
+    "ready_timeout_s": 300
+  },
+  "benchmark_protocols": {
+    "vla_arena": {
+      "upstream_repo": "https://github.com/PKU-Alignment/VLA-Arena",
+      "upstream_commit": "babe582ebffc82b979b77964a7e56417d02f63a4",
+      "license": "Apache-2.0",
+      "levels": [0, 1, 2],
+      "total_suites": 11,
+      "total_tasks": 170,
+      "total_episodes": 1700,
+      "safety_cost_threshold": 10.0,
+      "aggregation": "equal-weight mean across levels L0/L1/L2 per suite, then equal-weight mean across 11 suites"
+    }
+  }
+}

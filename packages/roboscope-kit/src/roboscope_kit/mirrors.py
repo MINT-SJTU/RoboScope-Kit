@@ -230,6 +230,7 @@ BENCHMARK_MIRROR_CHANNELS: dict[BenchmarkName, tuple[str, ...]] = {
     BenchmarkName.ROBOMIMIC: ("pypi", "python_standalone", "github"),
     BenchmarkName.ROBOTWIN: ("pypi", "pytorch", "conda", "github", "huggingface"),
     BenchmarkName.SIMPLER_ENV: ("pypi", "python_standalone", "github"),
+    BenchmarkName.VLA_ARENA: ("pypi", "pytorch", "conda", "github"),
 }
 
 

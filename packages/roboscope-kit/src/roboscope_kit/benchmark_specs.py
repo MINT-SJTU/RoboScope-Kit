@@ -17,6 +17,7 @@ class BenchmarkName(str, Enum):  # noqa: UP042 -- benchmark environments include
     LIBERO = "libero"
     LIBERO_PLUS = "libero_plus"
     LIBERO_PRO = "libero_pro"
+    VLA_ARENA = "vla_arena"
     ROBOCASA = "robocasa"
     ROBOCASA365 = "robocasa365"
     ROBOTWIN = "robotwin"
@@ -131,6 +132,22 @@ class LiberoPlusBenchmarkDefinition(LiberoBenchmarkDefinition):
 class LiberoProBenchmarkDefinition(LiberoBenchmarkDefinition):
     name = BenchmarkName.LIBERO_PRO
     protocol_version = "libero-pro-v1"
+
+
+class VlaArenaBenchmarkDefinition(LiberoBenchmarkDefinition):
+    name = BenchmarkName.VLA_ARENA
+    protocol_version = "vla-arena-v1"
+    supported_action_representations = ("vla_arena.delta-eef-v1", "vla_arena.absolute-eef-v1")
+    default_action_representation = "vla_arena.delta-eef-v1"
+
+    def action(self, _suite: str) -> ActionSpec:
+        return ActionSpec(
+            "action.robot",
+            "VLA-Arena 6-DoF end-effector delta (vla_arena.delta-eef-v1) or absolute target position and "
+            "axis-angle (vla_arena.absolute-eef-v1), and gripper command.",
+            7,
+            additional_dtypes=("float64",),
+        )
 
 
 class ManiSkillBenchmarkDefinition(BenchmarkDefinition):
@@ -657,6 +674,7 @@ _DEFINITIONS: dict[BenchmarkName, BenchmarkDefinition] = {
         LiberoBenchmarkDefinition(),
         LiberoPlusBenchmarkDefinition(),
         LiberoProBenchmarkDefinition(),
+        VlaArenaBenchmarkDefinition(),
 
 
         ManiSkillBenchmarkDefinition(),
@@ -752,7 +770,11 @@ def benchmark_camera_support(
     """
 
     table = fixed_camera_support(benchmark)
-    if benchmark.name in {BenchmarkName.LIBERO.value, BenchmarkName.LIBERO_PRO.value}:
+    if benchmark.name in {
+        BenchmarkName.LIBERO.value,
+        BenchmarkName.LIBERO_PRO.value,
+        BenchmarkName.VLA_ARENA.value,
+    }:
         backend = str((defaults or {}).get("render_backend", "egl"))
         maximum = LIBERO_OSMESA_MAX_IMAGE_SIZE if backend == "osmesa" else LIBERO_MAX_IMAGE_SIZE
         for feature in ("images.primary", "images.wrist"):

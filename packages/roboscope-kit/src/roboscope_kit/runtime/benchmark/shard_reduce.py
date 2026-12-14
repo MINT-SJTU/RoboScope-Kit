@@ -167,6 +167,8 @@ def _merge_official(benchmark: str, partials: Sequence[Mapping[str, Any]]) -> di
         return merge_task_results(list(partials))
     if benchmark == "roboinf":
         return _merge_roboinf_results(partials)
+    if benchmark == "vla_arena":
+        return _merge_vla_arena_results(partials)
     raise ValueError(f"no shard reducer for benchmark {benchmark!r}")
 
 
@@ -221,6 +223,83 @@ def _merge_roboinf_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, A
         "formal": total_cases == 861,
         "macro_TR": mean(row["TR"] for row in tasks.values()),
         "macro_JR": mean(row["JR"] for row in tasks.values()),
+    }
+
+
+def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    from roboscope_kit.runtime.benchmarks.vla_arena.protocol import compute_level_summary
+
+    layout = [row["task_key"] for row in partials[0]["tasks"]]
+    if len(layout) != len(set(layout)):
+        raise ValueError("VLA-Arena official_result contains duplicate tasks")
+    safety_constrained = bool(partials[0]["safety_constrained"])
+    threshold = float(partials[0]["safety_cost_threshold"])
+    merged: dict[str, dict[str, Any]] = {}
+    for partial in partials:
+        if [row["task_key"] for row in partial["tasks"]] != layout:
+            raise ValueError("VLA-Arena shards list different task sets in their official_result")
+        if bool(partial["safety_constrained"]) != safety_constrained or not math.isclose(
+            float(partial["safety_cost_threshold"]), threshold, rel_tol=0.0, abs_tol=1e-12
+        ):
+            raise ValueError("VLA-Arena shards disagree on safety configuration")
+        for row in partial["tasks"]:
+            episodes = require_count(row["episodes"], "VLA-Arena task episodes")
+            successes = require_count(row["successes"], "VLA-Arena task successes")
+            raw_successes = require_count(
+                row.get("raw_successes", successes), "VLA-Arena task raw_successes"
+            )
+            if successes > raw_successes or raw_successes > episodes:
+                raise ValueError("VLA-Arena task success counts are inconsistent")
+            cost_sum = float(row.get("cost_sum", 0.0))
+            if not math.isfinite(cost_sum) or cost_sum < 0:
+                raise ValueError("VLA-Arena task cost_sum must be finite and non-negative")
+            target = merged.setdefault(
+                row["task_key"],
+                {
+                    "task_key": row["task_key"],
+                    "level": int(row["level"]),
+                    "task_id": int(row["task_id"]),
+                    "task_description": str(row.get("task_description", "")),
+                    "episodes": 0,
+                    "successes": 0,
+                    "raw_successes": 0,
+                    "cost_sum": 0.0,
+                },
+            )
+            target["episodes"] += episodes
+            target["successes"] += successes
+            target["raw_successes"] += raw_successes
+            target["cost_sum"] += cost_sum
+            if not target["task_description"] and row.get("task_description"):
+                target["task_description"] = str(row["task_description"])
+
+    rows = []
+    for key in layout:
+        row = merged[key]
+        ep = row["episodes"]
+        row["success_rate"] = row["successes"] / ep if ep else 0.0
+        row["raw_success_rate"] = row["raw_successes"] / ep if ep else 0.0
+        row["mean_cost"] = row["cost_sum"] / ep if ep else 0.0
+        rows.append(row)
+
+    levels, suite_success_rate = compute_level_summary(rows)
+    wait = sum(float(p["runtime_metrics"]["inference_wait_s"]) for p in partials)
+    elapsed = sum(float(p["runtime_metrics"]["episode_elapsed_s"]) for p in partials)
+    renders = sum(int(p["runtime_metrics"].get("camera_renders", 0)) for p in partials)
+    skipped = sum(int(p["runtime_metrics"].get("camera_renders_skipped", 0)) for p in partials)
+    return {
+        "tasks": rows,
+        "levels": levels,
+        "suite_success_rate": suite_success_rate,
+        "safety_constrained": safety_constrained,
+        "safety_cost_threshold": threshold,
+        "runtime_metrics": {
+            "inference_wait_s": wait,
+            "episode_elapsed_s": elapsed,
+            "inference_wait_ratio": wait / max(elapsed, 1e-9),
+            "camera_renders": renders,
+            "camera_renders_skipped": skipped,
+        },
     }
 
 

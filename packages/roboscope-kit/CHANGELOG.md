@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- Add VLA-Arena (`vla_arena`, protocol `vla-arena-v1`) benchmark integration covering all 11 upstream suites across 3 difficulty levels (170 tasks, 1,700 episodes), including `ArenaChunkCameraGate` for lossless chunk-level render gating on `robosuite==1.5.1`, deterministic `RandomizationError` reset retries, official safety-cost gating (`cost <= 10.0` on the 5 `safety_*` suites), equal-weight level aggregation, shard result reduction, and video recording support.
+
 ## 0.15.0b1 - 2026-12-14
 
 ### Added

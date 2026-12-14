@@ -85,6 +85,7 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.ROBOMIMIC: 12,
     BenchmarkName.ROBOTWIN: 45,
     BenchmarkName.SIMPLER_ENV: 15,
+    BenchmarkName.VLA_ARENA: 15,
 }
 
 # Benchmarks that ship complete in the package. ``build`` copies their runtime (the manifest and the files

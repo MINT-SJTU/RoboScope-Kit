@@ -1,0 +1,22 @@
+# VLA-Arena simulator runtime requirements (CPython 3.11, CPU-only torch for init-state loading).
+# Pinned against upstream PKU-Alignment/VLA-Arena (robosuite==1.5.1, numpy==1.26.4).
+
+bddl==1.0.1
+cloudpickle==3.1.1
+easydict==1.13
+gym==0.26.2
+h5py==3.12.1
+imageio==2.36.1
+imageio-ffmpeg==0.5.1
+matplotlib==3.9.4
+msgpack==1.1.0
+mujoco==3.2.6
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+pillow==11.0.0
+pyopengl==3.1.7
+robosuite==1.5.1
+scipy==1.14.1
+termcolor==2.5.0
+torch==2.5.1+cpu
+tqdm==4.67.1

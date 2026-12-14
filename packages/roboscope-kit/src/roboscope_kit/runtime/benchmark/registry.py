@@ -31,6 +31,10 @@ def benchmark_factory(name: BenchmarkName) -> BenchmarkFactory:
         from roboscope_kit.runtime.benchmarks.libero_pro import LiberoProBenchmarkFactory
 
         return LiberoProBenchmarkFactory()
+    if name is BenchmarkName.VLA_ARENA:
+        from roboscope_kit.runtime.benchmarks.vla_arena import VlaArenaBenchmarkFactory
+
+        return VlaArenaBenchmarkFactory()
     if name is BenchmarkName.ROBOTWIN:
         from roboscope_kit.runtime.benchmarks.robotwin import RoboTwinBenchmarkFactory
 
