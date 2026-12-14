@@ -151,7 +151,7 @@ publishing.
    every supported Python version, uploads them to PyPI with the `PYPI_API_TOKEN` repository secret, verifies
    the published hashes and a clean install, and creates the GitHub Release with attached artifacts and
    changelog notes.
-4. On `main`, follow the release by bumping `pyproject.toml` and `uv.lock` back to the next `.dev0` version.
+4. On `main`, follow the release by bumping `pyproject.toml` and `uv.lock` to the next unreleased beta version (for example `0.15.0b2` after `0.15.0b1`, or `0.15.1b1` / `0.16.0b1` after `0.15.0`).
 
 A version already on PyPI is skipped on upload while hash verification, install verification, and GitHub
 Release asset syncing still run. To retry a failed release, run the `SDK compatibility` workflow manually on
