@@ -248,6 +248,7 @@ def fetch(
     sources: list[tuple[str, LfsBatch | None]],
     connections: Connections,
     on_bytes=None,
+    stop: threading.Event | None = None,
 ) -> tuple[str, int]:
     target = root / entry["path"]
     if valid_file(target, entry):
@@ -256,6 +257,8 @@ def fetch(
     partial = target.with_name(target.name + ".partial")
     refresh = False
     for attempt in range(8):
+        if stop is not None and stop.is_set():
+            return "cancelled", 0
         url = ""
         attempt_bytes = 0
         try:
@@ -291,6 +294,9 @@ def fetch(
                 raise ValueError("asset server returned an incorrect content range")
             with partial.open("ab" if append else "wb") as stream:
                 while block := response.read(1024 * 1024):
+                    if stop is not None and stop.is_set():
+                        connections.drop(url)
+                        return "cancelled", attempt_bytes
                     stream.write(block)
                     attempt_bytes += len(block)
                     if on_bytes is not None:
@@ -305,6 +311,8 @@ def fetch(
                 on_bytes(-attempt_bytes)
             if url:
                 connections.drop(url)
+            if stop is not None and stop.is_set():
+                return "cancelled", 0
             if attempt == 7:
                 raise RuntimeError(
                     f"asset download failed: {entry['path']}: {type(error).__name__}: {error}"
@@ -316,7 +324,11 @@ def fetch(
                 if error.code == 429:
                     retry_after = error.headers.get("Retry-After", "60")
                     delay = max(delay, min(int(retry_after) if retry_after.isdigit() else 60, 300))
-            time.sleep(delay)
+            if stop is not None:
+                if stop.wait(delay):
+                    return "cancelled", 0
+            else:
+                time.sleep(delay)
     raise AssertionError("unreachable")
 
 
@@ -338,6 +350,7 @@ def main() -> None:
     events_env = os.environ.get("ROBOSCOPE_BUILD_EVENTS")
     events_path = Path(events_env) if events_env else None
     event_lock = threading.Lock()
+    stop = threading.Event()
     transfer_started_at: float | None = None
     last_emit = 0.0
     verified_bytes = 0
@@ -378,6 +391,8 @@ def main() -> None:
     def on_chunk_bytes(delta: int) -> None:
         nonlocal in_flight_bytes, transfer_started_at
         with event_lock:
+            if stop.is_set():
+                return
             if delta > 0 and transfer_started_at is None:
                 transfer_started_at = time.monotonic()
             in_flight_bytes = max(0, in_flight_bytes + delta)
@@ -392,7 +407,6 @@ def main() -> None:
         sources += [(server, LfsBatch(server, connections, oids)), (server, None)]
     locks = {(row["algorithm"], row["hash"], row["bytes"]): threading.Lock() for row in files}
     verified: dict[tuple, Path] = {}
-    stop = threading.Event()
 
     def download(entry: dict) -> tuple[str, int, int]:
         if stop.is_set():
@@ -412,9 +426,10 @@ def main() -> None:
                 partial.replace(target)
                 return "copied", entry["bytes"], 0
             outcome, streamed = fetch(
-                entry, root, endpoint, sources, connections, on_bytes=on_chunk_bytes,
+                entry, root, endpoint, sources, connections, on_bytes=on_chunk_bytes, stop=stop,
             )
-            verified[key] = target
+            if outcome != "cancelled":
+                verified[key] = target
             return outcome, entry["bytes"], streamed
 
     with event_lock:
@@ -435,8 +450,8 @@ def main() -> None:
                 if count % 100 == 0 or count == len(files):
                     print(f"RoboDojo assets verified: {count}/{len(files)}", flush=True)
         except BaseException:
-            stop.set()
             with event_lock:
+                stop.set()
                 _write_progress_locked("failed", streams=0, force=True)
             for future in futures:
                 future.cancel()
