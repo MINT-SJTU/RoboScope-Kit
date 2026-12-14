@@ -32,6 +32,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
   - `fast_render_warmup_frames` (default 3, 4-frame window, configurable in `benchmark-manifest.json`): renders the last `w` intermediate steps before each observed step so RTX denoising converges, automatically rendering 100% of steps for high-frequency Policies (`stride <= w + 1` or short chunks).
   - PyTorch TF32 in `examples/xpolicylab/xpolicylab_policy.py` when `eval_mode == "fast"` (`--no-tf32` CLI flag opts out).
 
+### Fixed
+
+- `roboscope eval` live progress UI: read `autotune/selection.json` (`status: "complete"`, top-level `k`/`g`) and stop scanning probe directories once `manifest.json` exists so the autotune stage marks complete instead of overriding evaluation; count `excluded_episodes` toward completion progress and hide `ETA` once finished; reflect `worker-oom-scale-down` concurrency drops live in the Config line; proxy `sys.stderr` while the TTY dashboard is active so runtime notices print cleanly above the frame without leaving ghost borders; emit compact periodic plain-text progress lines on non-TTY streams; and avoid inflated `steps/s` spikes when re-attaching `MultiHostEvalDashboard` to an in-progress run.
+
 ## 0.14.0 - 2026-12-13
 
 ### Added
