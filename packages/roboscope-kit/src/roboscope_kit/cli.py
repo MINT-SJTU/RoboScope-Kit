@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
-from roboscope_kit.build_fetch import CONNECTIONS_ENV, DEFAULT_CONNECTIONS, JOBS_ENV
+from roboscope_kit.build_fetch import CONNECTIONS_ENV, JOBS_ENV
 from roboscope_kit.build_ui import is_rich_tty, run_build_command
 from roboscope_kit.eval_ui import EvalProgressWatcher
 from roboscope_kit.licenses import (

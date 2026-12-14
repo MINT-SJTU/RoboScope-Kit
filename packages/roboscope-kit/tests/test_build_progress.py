@@ -593,7 +593,8 @@ finally:
 def test_build_dashboard_sanitizes_backspaces_and_respects_explicit_stages(tmp_path: Path) -> None:
     dash = build_ui.BuildDashboard("robodojo", tmp_path, rich=True, width=80)
     dash.apply_event({"type": "stage", "id": "env", "state": "running", "title": "Create Python environment"})
-    # Conda spinner backspaces + "Downloading and Extracting Packages" must not trigger regex stage or break borders.
+    # Conda spinner backspaces and download log hints must not trigger regex stages
+    # or break box borders.
     dash.ingest_log_line("Downloading and Extracting Packages: |\b/\b-\b\\ done\rFetching\x07 ok\b\bOK")
     frames = dash.render_frame_lines()
     assert all(build_ui._display_width(line) == 80 for line in frames)
