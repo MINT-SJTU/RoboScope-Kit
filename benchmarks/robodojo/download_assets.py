@@ -241,22 +241,29 @@ def valid_file(path: Path, entry: dict) -> bool:
     return digest.hexdigest() == entry["hash"]
 
 
-def fetch(entry: dict, root: Path, endpoint: str, sources: list[tuple[str, LfsBatch | None]],
-          connections: Connections) -> str:
+def fetch(
+    entry: dict,
+    root: Path,
+    endpoint: str,
+    sources: list[tuple[str, LfsBatch | None]],
+    connections: Connections,
+    on_bytes=None,
+) -> tuple[str, int]:
     target = root / entry["path"]
     if valid_file(target, entry):
-        return "reused"
+        return "reused", 0
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".partial")
     refresh = False
     for attempt in range(8):
         url = ""
+        attempt_bytes = 0
         try:
             offset = partial.stat().st_size if partial.exists() else 0
             if offset >= entry["bytes"]:
                 if valid_file(partial, entry):
                     partial.replace(target)
-                    return "downloaded"
+                    return "downloaded", 0
                 partial.unlink(missing_ok=True)
                 offset = 0
             server, batch = sources[attempt % len(sources)]
@@ -285,12 +292,17 @@ def fetch(entry: dict, root: Path, endpoint: str, sources: list[tuple[str, LfsBa
             with partial.open("ab" if append else "wb") as stream:
                 while block := response.read(1024 * 1024):
                     stream.write(block)
+                    attempt_bytes += len(block)
+                    if on_bytes is not None:
+                        on_bytes(len(block))
             if not valid_file(partial, entry):
                 partial.unlink(missing_ok=True)
                 raise ValueError(f"asset checksum or size mismatch: {entry['path']}")
             partial.replace(target)
-            return "downloaded"
+            return "downloaded", attempt_bytes
         except (HTTPStatusError, OSError, http.client.HTTPException, ValueError) as error:
+            if attempt_bytes and on_bytes is not None:
+                on_bytes(-attempt_bytes)
             if url:
                 connections.drop(url)
             if attempt == 7:
@@ -323,46 +335,53 @@ def main() -> None:
     root = args.root.resolve()
     total_bytes = sum(row["bytes"] for row in files)
     print(f"RoboDojo assets: {len(files)} files, {total_bytes} bytes", flush=True)
-    events_path = Path(os.environ["ROBOSCOPE_BUILD_EVENTS"]) if os.environ.get("ROBOSCOPE_BUILD_EVENTS") else None
+    events_env = os.environ.get("ROBOSCOPE_BUILD_EVENTS")
+    events_path = Path(events_env) if events_env else None
     event_lock = threading.Lock()
-    started_at = time.monotonic()
+    transfer_started_at: float | None = None
     last_emit = 0.0
+    verified_bytes = 0
+    reused_bytes = 0
+    transferred_bytes = 0
+    in_flight_bytes = 0
 
-    def emit_progress(
-        state: str,
-        *,
-        verified_bytes: int,
-        reused_bytes: int,
-        transferred_bytes: int,
-        streams: int,
-        force: bool = False,
-    ) -> None:
+    def _write_progress_locked(state: str, *, streams: int, force: bool = False) -> None:
         nonlocal last_emit
         if events_path is None:
             return
         now = time.monotonic()
+        if not force and now - last_emit < 0.25:
+            return
+        last_emit = now
+        live_transferred = max(0, transferred_bytes + in_flight_bytes)
+        speed_bps = 0.0
+        if transfer_started_at is not None and live_transferred > 0:
+            speed_bps = live_transferred / max(0.001, now - transfer_started_at)
+        payload = {
+            "type": "download",
+            "id": "robodojo-assets",
+            "label": "Assets",
+            "state": state,
+            "unit": "bytes",
+            "downloaded": min(total_bytes, max(0, verified_bytes + in_flight_bytes)),
+            "total": total_bytes,
+            "resumed": reused_bytes,
+            "speed_bps": speed_bps,
+            "streams": streams,
+        }
+        try:
+            with events_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        except OSError:
+            pass
+
+    def on_chunk_bytes(delta: int) -> None:
+        nonlocal in_flight_bytes, transfer_started_at
         with event_lock:
-            if not force and now - last_emit < 0.25:
-                return
-            last_emit = now
-            elapsed = max(0.001, now - started_at)
-            payload = {
-                "type": "download",
-                "id": "robodojo-assets",
-                "label": "Assets",
-                "state": state,
-                "unit": "bytes",
-                "downloaded": verified_bytes,
-                "total": total_bytes,
-                "resumed": reused_bytes,
-                "speed_bps": transferred_bytes / elapsed if transferred_bytes > 0 else 0.0,
-                "streams": streams,
-            }
-            try:
-                with events_path.open("a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
-            except OSError:
-                pass
+            if delta > 0 and transfer_started_at is None:
+                transfer_started_at = time.monotonic()
+            in_flight_bytes = max(0, in_flight_bytes + delta)
+            _write_progress_locked("downloading", streams=args.workers)
 
     oids = list(dict.fromkeys((row["hash"], row["bytes"]) for row in files if row["algorithm"] == "sha256"))
     connections = Connections()
@@ -375,14 +394,14 @@ def main() -> None:
     verified: dict[tuple, Path] = {}
     stop = threading.Event()
 
-    def download(entry: dict) -> tuple[str, int]:
+    def download(entry: dict) -> tuple[str, int, int]:
         if stop.is_set():
-            return "cancelled", 0
+            return "cancelled", 0, 0
         target = root / entry["path"]
         key = (entry["algorithm"], entry["hash"], entry["bytes"])
         with locks[key]:
             if stop.is_set():
-                return "cancelled", 0
+                return "cancelled", 0, 0
             source = verified.get(key)
             if source is not None and not valid_file(target, entry):
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -391,58 +410,41 @@ def main() -> None:
                 if not valid_file(partial, entry):
                     raise ValueError(f"local asset copy failed validation: {entry['path']}")
                 partial.replace(target)
-                return "copied", entry["bytes"]
-            outcome = fetch(entry, root, endpoint, sources, connections)
+                return "copied", entry["bytes"], 0
+            outcome, streamed = fetch(
+                entry, root, endpoint, sources, connections, on_bytes=on_chunk_bytes,
+            )
             verified[key] = target
-            return outcome, entry["bytes"]
+            return outcome, entry["bytes"], streamed
 
-    emit_progress(
-        "downloading", verified_bytes=0, reused_bytes=0, transferred_bytes=0, streams=args.workers, force=True,
-    )
-    verified_bytes = 0
-    reused_bytes = 0
-    transferred_bytes = 0
+    with event_lock:
+        _write_progress_locked("downloading", streams=args.workers, force=True)
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
         futures = [executor.submit(download, entry) for entry in files]
         try:
             for count, future in enumerate(as_completed(futures), 1):
-                outcome, nbytes = future.result()
-                verified_bytes += nbytes
-                if outcome == "reused":
-                    reused_bytes += nbytes
-                elif outcome == "downloaded":
-                    transferred_bytes += nbytes
-                emit_progress(
-                    "downloading",
-                    verified_bytes=verified_bytes,
-                    reused_bytes=reused_bytes,
-                    transferred_bytes=transferred_bytes,
-                    streams=args.workers,
-                )
+                outcome, nbytes, streamed = future.result()
+                with event_lock:
+                    verified_bytes += nbytes
+                    in_flight_bytes = max(0, in_flight_bytes - streamed)
+                    if outcome == "reused":
+                        reused_bytes += nbytes
+                    elif outcome == "downloaded":
+                        transferred_bytes += nbytes
+                    _write_progress_locked("downloading", streams=args.workers)
                 if count % 100 == 0 or count == len(files):
                     print(f"RoboDojo assets verified: {count}/{len(files)}", flush=True)
         except BaseException:
             stop.set()
-            emit_progress(
-                "failed",
-                verified_bytes=verified_bytes,
-                reused_bytes=reused_bytes,
-                transferred_bytes=transferred_bytes,
-                streams=0,
-                force=True,
-            )
+            with event_lock:
+                _write_progress_locked("failed", streams=0, force=True)
             for future in futures:
                 future.cancel()
             raise
     final_state = "cached" if transferred_bytes == 0 and reused_bytes == total_bytes else "done"
-    emit_progress(
-        final_state,
-        verified_bytes=verified_bytes,
-        reused_bytes=reused_bytes,
-        transferred_bytes=transferred_bytes,
-        streams=0,
-        force=True,
-    )
+    with event_lock:
+        in_flight_bytes = 0
+        _write_progress_locked(final_state, streams=0, force=True)
     batch_requests = sum(batch.requests for _, batch in sources if batch)
     print(f"RoboDojo assets downloaded and verified ({batch_requests} Git LFS batch requests)", flush=True)
 

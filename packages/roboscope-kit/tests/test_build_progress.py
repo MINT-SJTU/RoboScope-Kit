@@ -591,14 +591,22 @@ finally:
 
 
 def test_build_dashboard_sanitizes_backspaces_and_respects_explicit_stages(tmp_path: Path) -> None:
-    dash = build_ui.BuildDashboard("robodojo", tmp_path, rich=True, width=80)
+    dash = build_ui.BuildDashboard("robodojo", tmp_path, rich=True, width=78)
+    dash.set_stage("build", "running", "Build robodojo runtime", placeholder=True)
     dash.apply_event({"type": "stage", "id": "env", "state": "running", "title": "Create Python environment"})
+    dash.apply_event({
+        "type": "download", "id": "robodojo-assets", "label": "Assets", "state": "downloading",
+        "unit": "bytes", "downloaded": 22_500_000_000, "total": 41_312_024_836,
+        "resumed": 0, "speed_bps": 210_000_000, "streams": 32,
+    })
     # Conda spinner backspaces and download log hints must not trigger regex stages
     # or break box borders.
     dash.ingest_log_line("Downloading and Extracting Packages: |\b/\b-\b\\ done\rFetching\x07 ok\b\bOK")
     frames = dash.render_frame_lines()
-    assert all(build_ui._display_width(line) == 80 for line in frames)
+    assert all(build_ui._display_width(line) == 78 for line in frames)
     plain = "\n".join(build_ui._strip_ansi(line) for line in frames)
+    assert "Build robodojo runtime" not in plain
     assert "Create Python environment" in plain
     assert "Download & verify assets" not in plain
+    assert "ETA " in plain
     assert "Fetching OK" in plain

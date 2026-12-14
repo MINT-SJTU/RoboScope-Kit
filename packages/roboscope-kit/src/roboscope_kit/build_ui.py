@@ -267,6 +267,7 @@ class BuildDashboard:
         self._log_tail: deque[str] = deque(maxlen=_LOG_TAIL_LIMIT)
         self._error_tail: deque[str] = deque(maxlen=_ERROR_TAIL_LIMIT)
         self._has_explicit_stages = False
+        self._placeholder_stage_id: str | None = None
         self._frame = 0
         self._last_rendered_lines = 0
         self._cursor_hidden = False
@@ -278,10 +279,26 @@ class BuildDashboard:
         return max(_MIN_BOX_WIDTH, min(_MAX_BOX_WIDTH, cols - 2))
 
     def set_stage(
-        self, stage_id: str, state: str, title: str | None = None, detail: str | None = None,
+        self,
+        stage_id: str,
+        state: str,
+        title: str | None = None,
+        detail: str | None = None,
+        *,
+        placeholder: bool = False,
     ) -> None:
         now = time.monotonic()
         with self._lock:
+            if (
+                state == "running"
+                and not placeholder
+                and self._placeholder_stage_id is not None
+                and stage_id != self._placeholder_stage_id
+            ):
+                ph_id = self._placeholder_stage_id
+                self._stages = [item for item in self._stages if item.id != ph_id]
+                self._stage_map.pop(ph_id, None)
+                self._placeholder_stage_id = None
             if state == "running":
                 # Auto-close any previously running stage when a new one starts.
                 for item in self._stages:
@@ -297,6 +314,8 @@ class BuildDashboard:
                 if title:
                     stage.title = title
                 stage.state = state
+            if placeholder and state == "running":
+                self._placeholder_stage_id = stage_id
             if detail is not None:
                 stage.detail = detail
             if state == "running" and stage.started_at is None:
@@ -575,11 +594,11 @@ class BuildDashboard:
         if dl.resumed > 0 and dl.unit == "bytes":
             optional_parts.append(f"{_GREEN}↺{format_bytes(dl.resumed, compact=True)}{_RESET}")
 
-        # Keep as many optional metrics as fit while preserving at least a 14-cell bar.
+        # Keep as many optional metrics as fit while preserving at least a 10-cell bar.
         chosen = list(core_parts)
         for opt in optional_parts:
             candidate = " ".join([*chosen, opt])
-            if width - name_w - _display_width(candidate) - 6 >= 14:
+            if width - name_w - _display_width(candidate) - 6 >= 10:
                 chosen.append(opt)
         right = " ".join(chosen)
         bar_w = max(8, width - name_w - _display_width(right) - 6)
@@ -723,7 +742,7 @@ def run_build_command(
         rich=True,
     )
     dashboard.set_stage("preflight", "done", "Preflight & mirrors")
-    dashboard.set_stage("build", "running", f"Build {benchmark} runtime")
+    dashboard.set_stage("build", "running", f"Build {benchmark} runtime", placeholder=True)
 
     stop_render = threading.Event()
     event_offset = 0
