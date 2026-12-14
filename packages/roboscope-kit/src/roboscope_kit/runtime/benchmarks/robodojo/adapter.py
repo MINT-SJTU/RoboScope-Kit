@@ -114,6 +114,10 @@ class RoboDojoBenchmarkAdapter:
         if self.config.observation_queue_size and not context.execution_contract.step_observation_updates:
             raise ValueError("RoboDojo observation overlap requires a Policy that declares step updates")
         fast_mode = getattr(context.execution_contract, "eval_mode", "strict") == "fast"
+        interactive = getattr(context.execution_contract, "interactive", False)
+        if interactive and self.config.observation_queue_size:
+            raise ValueError("interactive RoboDojo policies do not support observation overlap")
+        envs_per_worker = 1 if interactive else (self.config.fast_envs_per_worker if fast_mode else 1)
         max_batch = max(1, self.config.max_episodes_per_launch // self.config.episode_shard_size)
         return ProcessSpec(
             command=(
@@ -126,6 +130,7 @@ class RoboDojoBenchmarkAdapter:
                 "--observation-stride", str(context.execution_contract.observation_stride),
                 *(("--step-observation-updates",)
                   if context.execution_contract.step_observation_updates else ()),
+                *(("--interactive-policy",) if interactive else ()),
                 "--benchmark-python", str(self.config.python),
                 "--benchmark-root", str(self.config.benchmark_root),
                 "--queue-dir", str(context.queue_dir),
@@ -140,8 +145,7 @@ class RoboDojoBenchmarkAdapter:
                 *(("--headless-experience",) if self.config.headless_experience else ()),
                 "--simulator-start-slots", str(self.config.simulator_start_slots),
                 "--simulator-start-free-gpu-mib", str(self.config.simulator_start_free_gpu_mib),
-                *(("--envs-per-worker", str(self.config.fast_envs_per_worker))
-                  if fast_mode and self.config.fast_envs_per_worker > 1 else ()),
+                *(("--envs-per-worker", str(envs_per_worker)) if envs_per_worker > 1 else ()),
                 *(("--fast-reset",) if fast_mode and self.config.fast_reset else ()),
                 *(("--render-warmup-frames", str(self.config.fast_render_warmup_frames))
                   if fast_mode and self.config.fast_render_warmup_frames >= 0 else ()),

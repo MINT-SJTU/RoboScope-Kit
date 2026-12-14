@@ -76,6 +76,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--render-warmup-frames", type=int, default=-1)
     parser.add_argument("--max-batch-size", type=int, default=1)
     parser.add_argument("--step-observation-updates", action="store_true")
+    parser.add_argument("--interactive-policy", action="store_true")
     parser.add_argument("--observation-stride", type=int, default=1)
     parser.add_argument("--observation-queue-size", type=int, choices=range(0, 11), default=0)
     parser.add_argument(
@@ -85,6 +86,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.observation_queue_size and not args.step_observation_updates:
         parser.error("observation overlap requires step observation updates")
+    if args.interactive_policy and (args.envs_per_worker != 1 or args.observation_queue_size):
+        parser.error("interactive policies require one environment and no observation overlap")
     if args.simulator_start_slots < 0 or args.simulator_start_free_gpu_mib < 0:
         parser.error("simulator start slots and free GPU memory must be nonnegative")
     if args.simulator_start_free_gpu_mib and not args.simulator_start_slots:
@@ -471,6 +474,8 @@ def run_batch(args: argparse.Namespace, items: Sequence[WorkItem]) -> list[WorkR
         "ROBOSCOPE_POLICY_ENCODING": "msgpack",
         "ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION": args.action_representation,
         "ROBOSCOPE_ROBODOJO_STEP_UPDATES": "1" if args.step_observation_updates else "0",
+        "ROBOSCOPE_ROBODOJO_INTERACTIVE": "1" if getattr(args, "interactive_policy", False) else "0",
+        "ROBOSCOPE_ROBODOJO_SKIP_VIDEO": "1",
         "ROBOSCOPE_ROBODOJO_OBSERVATION_QUEUE_SIZE": str(args.observation_queue_size),
         "ROBOSCOPE_ROBODOJO_OBSERVATION_STRIDE": str(args.observation_stride),
         # The user accepted these terms, as checked above.

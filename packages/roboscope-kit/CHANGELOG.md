@@ -4,6 +4,21 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- Interactive Policy protocol (`EpisodeControl("wait" | "observe" | "finish")`, `ActionChunk.observe_images`, `Observation.metadata`, `Policy.poll()`, `Policy.episode_outcome()`, and `PolicyCapabilities.interactive_benchmarks` / `max_workers_per_replica`) for asynchronous multi-turn Robot-Use Agent (RUA) Policies whose tool calls drive simulator steps directly. `RoboDojoBenchmarkAdapter` wires `--interactive-policy` (`ROBOSCOPE_ROBODOJO_INTERACTIVE=1`), forces `envs_per_worker=1` for interactive Policies even under `--eval-mode fast` while keeping `fast_reset` and `fast_render_warmup_frames`, `InferencePool` skips the CUDA MPS attach requirement for interactive CPU/API-driven Policy replicas while still passing MPS client env to replicas and Workers, and `BenchmarkAutotuneController` enforces `max_workers_per_replica` during diagonal `K`/`G` scaling (`K=1, G=1 -> K=2, G=2`).
+- `examples/hexashell/` and `examples/pyrua_lean/`: thin, model-agnostic RoboDojo RUA Policy adapters built on unmodified `HexaFuture/HexaShell` (`main` / HexaRUA) and `DAGroup-PKU/PyRUA-Lean` (`main` `264862317e`, pure-RGB `robodojo_xpl_rgb`, Antigravity CLI `agy` default plus `codex`/`claude`/`openai` runtimes), with one-command `install.sh` under `~/.roboscope` and `--observe-on-demand` support.
+
+### Performance
+
+- General RoboDojo simulator and Kit runtime optimizations for RUA workloads (zero model-specific patches; verified on Colab NVIDIA L4 24 GB with RoboDojo `a2bf7a7e`):
+  - **Protocol-level on-demand visual capture (`ActionChunk(observe_images=False)` + `EpisodeControl("observe")`)**: during closed-loop motion trajectories, `_state_only_raw` temporarily suppresses `obs_manager.capture_manager` to return exact upstream joint/EE/gripper state without GPU→CPU camera readback or 2.76 MB frame IPC; `--eval-mode fast` skips intermediate RTX renders and flushes `fast_render_warmup_frames` (`3`) renders before each on-demand `get_obs()`, while `--eval-mode strict` renders every step for RTX temporal equivalence.
+  - **Disable unused native `ffmpeg` video streams (`ROBOSCOPE_ROBODOJO_SKIP_VIDEO=1`)**: Kit's RoboDojo Worker skips upstream's 3 per-worker `libx264` `ffmpeg` encoders when native scratch videos are discarded (`0` `ffmpeg` processes per worker).
+  - **Cross-method L4 verification (`cover_blocks` layout 0, 2-arm + gripper + 4-image traces, zero model edits):**
+    - `HexaShell` (`86` closed-loop steps): **`1.48×`** faster single-episode wall (`18.95 → 12.84 s`, `fast`; `step_wait 15.88 → 8.74 s` / **`1.82×`**; **`21.8×`** fewer full camera readbacks `87 → 4`; `strict` `17.77 s` / `1.07×`), with **100% identical** 8-move trajectory (`moves_equal=True`) and `head_MAE` `0.50–1.10/255` (`strict`) / `1.40–2.61/255` (`fast`).
+    - `PyRUA-Lean` (`98` closed-loop steps): **`1.31×`** faster single-episode wall (`25.58 → 19.47 s`, `fast`; `step_wait 18.04 → 10.12 s` / **`1.78×`**; **`12.4×`** fewer full camera readbacks `99 → 8`; `strict` `24.90 s` / `1.03×`), with **`0.0000 mm`** move error (`exact_json=True`) and `head_MAE` `0.42–1.28/255` (`strict`) / `1.41–2.33/255` (`fast`).
+    - Multi-worker scaling on one 24 GB L4 (`HexaShell`, 4 episodes × 24 s simulated LLM think = 96 s serial LLM wait): **`1.44×`** faster total wall (`238.88 → 166.08 s` at `K=2, G=2` `fast`; `strict` `185.08 s` / `1.29×`) at `7.5 GiB` peak VRAM (`33%` of L4, `0` `ffmpeg`).
+
 ## 0.15.0b1 - 2026-12-14
 
 ### Added

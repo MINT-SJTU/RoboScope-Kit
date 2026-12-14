@@ -142,6 +142,46 @@ the metadata service is unavailable, and `ROBODOJO_ASSET_WORKERS` controls downl
 Profiled with the Kit's `--profile`; how to run and read a capture is in the
 [profiling notes](../../packages/roboscope-kit/docs/profiling.md).
 
+### 2026-12-14: General simulator & protocol optimizations for RUA workloads (`HexaShell` + `PyRUA-Lean`)
+
+- **Machine:** Google Colab VM, 1× NVIDIA L4 24 GB, 12 vCPUs, driver 580.82.07; Kit `0.15.0b2`
+  (`perf/robodojo-agentic`), RoboDojo `a2bf7a7e` (assets `72891601`), unmodified `HexaFuture/HexaShell` (`main` /
+  HexaRUA) and `DAGroup-PKU/PyRUA-Lean` (`main` `264862317e`, pure-RGB `robodojo_xpl_rgb`).
+- **Workload characteristics common across RoboDojo RUA methods:**
+  - All RUA methods run `arx_x5` single-env (`eval_batch=false`), pure RGB + `state.joints` + `state.ee_pose`,
+    `robodojo.x5-joint-v1`, spending most wall time waiting on LLM API turns while executing bursty 10–60 step
+    closed-loop joint trajectories where intermediate motion steps read only proprioception (`112 B`) and camera
+    frames (`2.76 MB`, 3 × 480 × 640 RGB) are read only between motions/turns.
+- **General simulator & Kit runtime optimizations (zero model-specific patches):**
+  - **On-demand visual capture (`ActionChunk(observe_images=False)` + `EpisodeControl("observe")`)**: during
+    closed-loop motion steps, `deploy._state_only_raw` suppresses `obs_manager.capture_manager` around
+    `obs_manager.get_obs(env_idx_list=[0])` to return exact upstream joint/EE/gripper state with zero GPU→CPU
+    camera readback or 2.76 MB IPC copy. Under `--eval-mode strict`, intermediate steps still call
+    `obs_manager.render_for_capture()` every step for RTX temporal equivalence; under `--eval-mode fast`,
+    intermediate RTX renders are skipped and `fast_render_warmup_frames` (`3`) warmup renders are flushed right
+    before each on-demand `TASK_ENV.get_obs()`.
+  - **Disable unused native `ffmpeg` writers (`ROBOSCOPE_ROBODOJO_SKIP_VIDEO=1`)**: Kit's RoboDojo Worker skips
+    upstream's 3 background `libx264` `ffmpeg` encoders per worker (`0` `ffmpeg` processes), saving host CPU and
+    memory when scratch native videos are not retained.
+  - **Interactive Policy concurrency & MPS compatibility**: `BenchmarkAutotuneController` honors
+    `PolicyCapabilities.max_workers_per_replica=1` for 1:1 Worker-to-Replica scaling (`K=1, G=1 -> K=2, G=2`),
+    and `InferencePool` skips `cuda_mps.require_attached()` for interactive API/CPU-driven Policy replicas.
+- **Controlled 3-arm A/B & exact parity (`cover_blocks` layout 0, 2-arm motion + 2 grippers + 4 head images):**
+
+| Method & Arm | `ep_wall` | `step_wait` | `obs_wait` | Full RGB obs | Trajectory parity | Head RGB MAE (`/255`, `img0..3`) |
+|---|---:|---:|---:|---:|---|---|
+| **`HexaShell` Baseline (`strict`, no on-demand)** | 18.95 s | 15.88 s | 0.00 s | 87 (86 steps) | reference (8 moves) | reference |
+| **`HexaShell` Opt (`strict`, on-demand)** | 17.77 s (`1.07×`) | 14.48 s | 0.26 s | **4 (`21.8×` fewer)** | **`moves_equal=True`** | `0.50 / 0.48 / 0.66 / 1.10` |
+| **`HexaShell` Opt (`fast`, on-demand + `warmup=3`)** | **12.84 s (`1.48×`)** | **8.74 s (`1.82×`)** | 0.81 s | **4 (`21.8×` fewer)** | **`moves_equal=True`** | `1.40 / 1.90 / 2.23 / 2.61` |
+| **`PyRUA-Lean` Baseline (`strict`, no on-demand)** | 25.58 s | 18.04 s | 0.00 s | 99 (98 steps) | reference (4 moves + 2 grips + 2 homes) | reference |
+| **`PyRUA-Lean` Opt (`strict`, on-demand)** | 24.90 s (`1.03×`) | 16.71 s | 0.60 s | **8 (`12.4×` fewer)** | **`0.0000 mm`**, `exact_json=True` | `0.42 / 0.55 / 0.78 / 1.28` |
+| **`PyRUA-Lean` Opt (`fast`, on-demand + `warmup=3`)** | **19.47 s (`1.31×`)** | **10.12 s (`1.78×`)** | 1.91 s | **8 (`12.4×` fewer)** | **`0.0000 mm`**, `exact_json=True` | `1.41 / 1.42 / 1.90 / 2.33` |
+
+- **Single-GPU L4 multi-worker scaling (`HexaShell`, 4 episodes × 24 s simulated LLM think = 96 s serial wait, `228` steps, `0` `ffmpeg`):**
+  - `K=1, G=1` baseline (`strict`, no on-demand): **`238.88 s`** wall (`3,932 MiB` peak VRAM).
+  - `K=2, G=2` optimized (`strict`, on-demand): **`185.08 s`** wall (**`1.29×`** end-to-end, `7,697 MiB` = 33% of L4).
+  - `K=2, G=2` optimized (`fast`, on-demand): **`166.08 s`** wall (**`1.44×`** end-to-end, `7,697 MiB` = 33% of L4).
+
 ### 2026-11-05: `arx_x5` keeps the GPU busy only about 11% of the time
 
 - **Machine:** AutoDL, RTX 4090 48 GB, driver 580.105.08, 208 cores; Nsight Systems 2026.5.1.
