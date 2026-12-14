@@ -33,6 +33,8 @@ def runtime(tmp_path, monkeypatch):
     """Build any benchmark's adapter from its committed manifest, without a simulator runtime."""
 
     from roboscope_kit.runtime.benchmarks.calvin import adapter as calvin
+    from roboscope_kit.runtime.benchmarks.libero_max import factory as libero_max
+    from roboscope_kit.runtime.benchmarks.libero_max import protocol as libero_max_proto
     from roboscope_kit.runtime.benchmarks.roboinf import factory as roboinf
     from roboscope_kit.runtime.benchmarks.robotwin import factory as robotwin
 
@@ -44,6 +46,16 @@ def runtime(tmp_path, monkeypatch):
     tasks = tasks[::2] + tasks[1::2]  # a task's cases are not contiguous
     rows = [{"case_id": f"case-{index:03d}", "task": task} for index, task in enumerate(tasks)]
     monkeypatch.setattr(roboinf, "cases", lambda manifest: list(rows))
+    max_rows = [
+        {
+            "case_id": f"max-{idx:03d}",
+            "task_suite_name": libero_max_proto.LIBERO_MAX_BASE_SUITES[idx % 4],
+            "scenario": {"change_type": event, "scenario_id": f"s-{idx}", "seed": idx},
+            "substrate_variant": {"benchmark": "LIBERO-PRO"} if idx % 10 < 3 else None,
+        }
+        for idx, event in enumerate(libero_max_proto.LIBERO_MAX_EVENTS * 2)
+    ]
+    monkeypatch.setattr(libero_max, "load_cases", lambda manifest, suite: list(max_rows))
     validated: list[tuple[int, int]] = []
 
     def validate(*, generation_dir, tasks, episodes, **_):
@@ -94,6 +106,7 @@ UNCHANGED = {
     "libero": "a72a88669875526029e1b59dfe833f0a8e331b6d205c115c3e34494e890caf61",
     "libero_plus": "40af4cadefab4d6478711a3f859d608533740009d85c2957141c9ac02755b3bd",
     "libero_pro": "24c8c8b1b3156a5a7bf99c641d3ebb3e2b872ae5074b8efa01cb8a2039abae31",
+    "libero_max": "38c6f4a5fab649d255010feed400240a1a86737222decfb81ccebe8822fa2af6",
     "robocasa": "f7d269ceb815a2b9c3a9e8909f787c53bae71dd6051b01a9aa68cbc573187a91",
     "robocasa365": "5469ead7f76330e086e3552ae7484be0c76c4d68562c2b462c54e48bf246a67a",
     "robotwin": "d9e479fed80938fe73852de93e5923f0151837dabd7c785b9a6b626a1f7e8884",

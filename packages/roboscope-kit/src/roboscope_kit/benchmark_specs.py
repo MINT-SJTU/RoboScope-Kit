@@ -17,6 +17,7 @@ class BenchmarkName(str, Enum):  # noqa: UP042 -- benchmark environments include
     LIBERO = "libero"
     LIBERO_PLUS = "libero_plus"
     LIBERO_PRO = "libero_pro"
+    LIBERO_MAX = "libero_max"
     ROBOCASA = "robocasa"
     ROBOCASA365 = "robocasa365"
     ROBOTWIN = "robotwin"
@@ -131,6 +132,11 @@ class LiberoPlusBenchmarkDefinition(LiberoBenchmarkDefinition):
 class LiberoProBenchmarkDefinition(LiberoBenchmarkDefinition):
     name = BenchmarkName.LIBERO_PRO
     protocol_version = "libero-pro-v1"
+
+
+class LiberoMaxBenchmarkDefinition(LiberoBenchmarkDefinition):
+    name = BenchmarkName.LIBERO_MAX
+    protocol_version = "libero-max-v1"
 
 
 class ManiSkillBenchmarkDefinition(BenchmarkDefinition):
@@ -657,6 +663,7 @@ _DEFINITIONS: dict[BenchmarkName, BenchmarkDefinition] = {
         LiberoBenchmarkDefinition(),
         LiberoPlusBenchmarkDefinition(),
         LiberoProBenchmarkDefinition(),
+        LiberoMaxBenchmarkDefinition(),
 
 
         ManiSkillBenchmarkDefinition(),
@@ -781,7 +788,7 @@ def benchmark_camera_support(
                 max_size=RLBENCH_MAX_IMAGE_SIZE,
                 spatial_features=(f"state.{camera}_depth", f"state.{camera}_point_cloud"),
             )
-    elif benchmark.name == BenchmarkName.LIBERO_PLUS.value:
+    elif benchmark.name in {BenchmarkName.LIBERO_PLUS.value, BenchmarkName.LIBERO_MAX.value}:
         backend = str((defaults or {}).get("render_backend", "egl"))
         maximum = LIBERO_OSMESA_MAX_IMAGE_SIZE if backend == "osmesa" else LIBERO_MAX_IMAGE_SIZE
         table["images.primary"] = CameraSupport(

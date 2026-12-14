@@ -1,0 +1,67 @@
+{
+  "schema_version": 3,
+  "supported_benchmarks": ["libero_max"],
+  "protocol_versions": {"libero_max": "libero-max-v1"},
+  "supported_suites": {
+    "libero_max": [
+      "max8000",
+      "lite"
+    ]
+  },
+  "runtime": {
+    "upstream_root": "LIBERO-MAX",
+    "plus_python": "libero_plus/env/bin/python",
+    "pro_python": "libero_pro/env/bin/python",
+    "libero_plus_root": "libero_plus/LIBERO-plus",
+    "libero_pro_root": "libero_pro/LIBERO-PRO"
+  },
+  "defaults": {
+    "episodes": null,
+    "settle_steps": 10,
+    "render_backend": "egl",
+    "client_cpu_threads": 1,
+    "policy_encoding": "msgpack",
+    "ready_timeout_s": 300
+  },
+  "benchmark_protocols": {
+    "libero_max": {
+      "upstream_repo": "https://github.com/liberomax/LIBERO-MAX",
+      "upstream_commit": "01625e290b1aa07511bdc820781e635e851353cc",
+      "tracks": {
+        "max8000": {
+          "manifest": "benchmark/max8000/libero_max_8000.json",
+          "cases": 8000,
+          "sha256": "d26c38517b08709645a44b7fcf572f47eca056f7d01f1a7f5555dacf159dd1ed"
+        },
+        "lite": {
+          "manifest": "benchmark/lite/libero_max_lite.json",
+          "cases": 800,
+          "sha256": "0f2b7fc879e91f1ab85156f005adbb708c68966c631603f179f8153f4f2e22f7"
+        }
+      },
+      "query_interval": {
+        "libero_spatial": 9,
+        "libero_object": 15,
+        "libero_goal": 13,
+        "libero_10": 11
+      },
+      "max_steps": {
+        "libero_spatial": 220,
+        "libero_object": 280,
+        "libero_goal": 300,
+        "libero_10": 520
+      },
+      "events": [
+        "target_relocation",
+        "receptacle_relocation",
+        "camera_shift",
+        "sensor_noise_onset",
+        "illumination_switch",
+        "visual_theme_switch",
+        "distractor_burst",
+        "obstacle_insertion"
+      ],
+      "aggregation": "complete-denominator paired Base vs Dynamic success rates and conditional regression rate"
+    }
+  }
+}
