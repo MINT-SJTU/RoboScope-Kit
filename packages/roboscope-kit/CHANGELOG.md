@@ -4,6 +4,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+## 0.15.0b1 - 2026-12-14
+
 ### Added
 
 - RoboDojo honors `PolicyCapabilities.observation_strides`: `observe()` receives every Nth control-step observation (default 1), and `examples/xpolicylab` gains `--observation-stride`. Skipped intermediate steps still call `obs_manager.render_for_capture()` every step to preserve RTX temporal state while omitting unused GPU-to-CPU readbacks, deep copies, and native video frame writes.
