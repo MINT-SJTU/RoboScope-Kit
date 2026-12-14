@@ -16,6 +16,9 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Performance
 
+- Speed up `roboscope build robodojo` cold builds by **2.68×** on Colab L4 (`1,937.2 s → 722.6 s`, `roboscope check robodojo` passed, 15,018/15,018 assets SHA-256 verified, identical 302-line `pip freeze`) and cut weak-network small-file download time by **8.1×** (250 ms RTT / 20 Mbps: `82.3 s → 10.2 s` on 300 <1 MiB files, 600 → 10–35 TLS connections; shallow submodules `167 s / 360 MB → 80 s / 162 MB`):
+  - `benchmarks/robodojo/download_assets.py`: resolve deduplicated LFS blobs 100 at a time via the Git LFS batch API (`POST .../info/lfs/objects/batch`) over per-thread keep-alive HTTP(S) connections (default 32 workers, wired to `roboscope build -j`/`--jobs`), automatically refreshing expired signed URLs and falling back to per-file `/resolve/` with keep-alive when a mirror/server lacks LFS batch support.
+  - `benchmarks/robodojo/build-runtime.sh`: launch asset downloads immediately after source checkout in parallel with Miniforge/Conda/pip (`229.3 s` background vs. `1,317.2 s` serial, hidden behind env install), fetch each submodule's pinned commit shallowly (`--depth 1`), and pass `--no-fetch` to upstream's `submodule update --remote`.
 - `--cuda-mps` also runs RoboDojo's simulator Workers under the run's CUDA MPS daemon (manifest default `simulator_cuda_mps: true`), recording `cuda_mps.simulator_workers` in `result.json`. Other benchmarks still attach only Policy replicas.
 - Enable RoboDojo's pixel- and physics-equivalent optimization stack by default in `benchmark-manifest.json` and `build-runtime.sh`:
   - `headless_experience` (`roboscope.headless.exact.kit`): preserves exact RTX, Fabric and PhysX settings while removing the unused 1280 × 720 editor viewport and GUI extensions, cutting Vulkan↔CUDA MPS preemption.

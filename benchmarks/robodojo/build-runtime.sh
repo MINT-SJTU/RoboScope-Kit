@@ -71,14 +71,21 @@ fi
 
 # The upstream script uses `submodule update --remote`. Give it local
 # remote-tracking refs at the tested commits so that command remains pinned
-# even when the upstream main branches advance.
-git -C "${SOURCE_ROOT}" submodule update --init third_party/IsaacLab third_party/curobo XPolicyLab
+# even when the upstream main branches advance. Each submodule fetches only its
+# tested commit, without history.
 pin_submodule() {
   local path="$1" commit="$2" branch="roboscope-pinned-$2"
   local checkout="${SOURCE_ROOT}/$1"
-  if ! git -C "${checkout}" cat-file -e "${commit}^{commit}" 2>/dev/null; then
-    git -C "${checkout}" fetch origin "${commit}"
+  git -C "${SOURCE_ROOT}" submodule init "${path}"
+  if [[ ! -e "${checkout}/.git" ]]; then
+    mkdir -p "${checkout}" "$(dirname -- "${SOURCE_ROOT}/.git/modules/${path}")"
+    git init -q --separate-git-dir "${SOURCE_ROOT}/.git/modules/${path}" "${checkout}"
+    git -C "${checkout}" remote add origin "$(git -C "${SOURCE_ROOT}" config "submodule.${path}.url")"
   fi
+  if ! git -C "${checkout}" cat-file -e "${commit}^{commit}" 2>/dev/null; then
+    git -C "${checkout}" fetch --depth 1 origin "${commit}"
+  fi
+  git -C "${checkout}" checkout -q --detach "${commit}"
   git -C "${checkout}" config fetch.prune false
   git -C "${checkout}" config remote.origin.prune false
   git -C "${checkout}" update-ref "refs/remotes/origin/${branch}" "${commit}"
@@ -87,6 +94,20 @@ pin_submodule() {
 pin_submodule third_party/IsaacLab afca7b09d60d8beb9c1cb28b43066499940b969b
 pin_submodule third_party/curobo 895c6517243f8cb091c73c018c8167192d39599a
 pin_submodule XPolicyLab c7479d6fb014b0a23dfc292ef214eb1990f27029
+
+# Download the assets while the environment builds; the step that needs them waits below.
+# The downloader uses only the standard library, so the kit's Python runs it.
+# Verify every asset against the immutable upstream inventory. The optional
+# mirror is a byte transport only; it cannot change the accepted hashes.
+asset_workers="${ROBODOJO_ASSET_WORKERS:-${ROBOSCOPE_BUILD_CONNECTIONS:-32}}"
+(( asset_workers <= 32 )) || asset_workers=32
+asset_args=(--transport "${ROBODOJO_ASSET_TRANSPORT:-primary}" --workers "${asset_workers}")
+if [[ -n "${ROBODOJO_ASSET_INVENTORY:-}" ]]; then
+  asset_args+=(--inventory "${ROBODOJO_ASSET_INVENTORY}")
+fi
+"${KIT_PYTHON}" -I "${BUILDER_DIR}/download_assets.py" "${SOURCE_ROOT}" "${asset_args[@]}" &
+asset_pid=$!
+trap 'kill "${asset_pid}" 2>/dev/null || true' EXIT
 
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL PYTHONPATH PYTHONHOME VIRTUAL_ENV || true
 installer="${INSTALL_ROOT}/miniforge-installer.sh"
@@ -198,6 +219,9 @@ export ACCEPT_EULA=Y
 # Upstream activates $HOME/miniconda3 before the Conda hook; use only the hook.
 # shellcheck disable=SC2016 # Match the literal variable in the upstream script.
 sed -i 's#source "$HOME/miniconda3/bin/activate" RoboDojo 2>/dev/null || ##' "${SOURCE_ROOT}/scripts/install.sh"
+# The submodules are already at their pinned commits; do not fetch their full branches again.
+sed -i 's#git submodule update --init --remote --progress#git submodule update --init --remote --no-fetch --progress#' \
+  "${SOURCE_ROOT}/scripts/install.sh"
 ( cd "${SOURCE_ROOT}" && bash scripts/install.sh --from conda )
 for spec in \
   'third_party/IsaacLab:afca7b09d60d8beb9c1cb28b43066499940b969b' \
@@ -242,13 +266,11 @@ python="${ENV_ROOT}/bin/python"
 "${python}" -m pip uninstall -y roboscope-kit
 "${python}" -m pip check
 
-# Verify every asset against the immutable upstream inventory. The optional
-# mirror is a byte transport only; it cannot change the accepted hashes.
-asset_args=(--transport "${ROBODOJO_ASSET_TRANSPORT:-primary}" --workers "${ROBODOJO_ASSET_WORKERS:-8}")
-if [[ -n "${ROBODOJO_ASSET_INVENTORY:-}" ]]; then
-  asset_args+=(--inventory "${ROBODOJO_ASSET_INVENTORY}")
-fi
-"${python}" "${BUILDER_DIR}/download_assets.py" "${SOURCE_ROOT}" "${asset_args[@]}"
+wait "${asset_pid}" || {
+  echo "RoboDojo asset download failed; run the same build command again to resume it (verified files are kept)" >&2
+  exit 6
+}
+trap - EXIT
 ( cd "${SOURCE_ROOT}" && "${python}" utils/update_embodiment_config_path.py )
 if [[ -e "${INSTALL_ROOT}/env" && ! -L "${INSTALL_ROOT}/env" ]]; then
   echo "Existing env is not the RoboDojo environment symlink: ${INSTALL_ROOT}/env" >&2; exit 5
