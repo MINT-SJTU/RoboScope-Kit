@@ -60,7 +60,11 @@ SOURCE_URL="https://github.com/RoboDojo-Benchmark/RoboDojo.git"
 SOURCE_COMMIT="a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/24.11.3-2/Miniforge3-24.11.3-2-Linux-x86_64.sh"
 MINIFORGE_SHA256="65af53dad30b3fcbd1cb1d4ad62fd3a86221464754844544558aae3a28795189"
+emit_stage() {
+  "${KIT_PYTHON}" -I -m roboscope_kit.build_fetch stage "$@" || true
+}
 
+emit_stage source running "Fetch pinned sources"
 if [[ ! -d "${SOURCE_ROOT}/.git" ]]; then
   git clone --no-checkout "${SOURCE_URL}" "${SOURCE_ROOT}"
   git -C "${SOURCE_ROOT}" checkout --detach "${SOURCE_COMMIT}"
@@ -105,10 +109,12 @@ asset_args=(--transport "${ROBODOJO_ASSET_TRANSPORT:-primary}" --workers "${asse
 if [[ -n "${ROBODOJO_ASSET_INVENTORY:-}" ]]; then
   asset_args+=(--inventory "${ROBODOJO_ASSET_INVENTORY}")
 fi
-"${KIT_PYTHON}" -I "${BUILDER_DIR}/download_assets.py" "${SOURCE_ROOT}" "${asset_args[@]}" &
+asset_log="${INSTALL_ROOT}/assets-download.log"
+"${KIT_PYTHON}" -I "${BUILDER_DIR}/download_assets.py" "${SOURCE_ROOT}" "${asset_args[@]}" > "${asset_log}" 2>&1 &
 asset_pid=$!
 trap 'kill "${asset_pid}" 2>/dev/null || true' EXIT
 
+emit_stage env running "Create Python environment"
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL PYTHONPATH PYTHONHOME VIRTUAL_ENV || true
 installer="${INSTALL_ROOT}/miniforge-installer.sh"
 if [[ ! -x "${CONDA_ROOT}/bin/conda" ]]; then
@@ -210,6 +216,7 @@ if ! command -v gcc >/dev/null; then
   export PATH="${BUILD_TOOLS_ROOT}/bin:${PATH}"
 fi
 
+emit_stage deps running "Install Python dependencies"
 # IsaacLab briefly installs starlette 0.49.1 before upstream pins Isaac Sim's
 # 0.45.3. Constrain all other packages during installation and fix IsaacLab's
 # metadata after the unchanged upstream script has completed.
@@ -265,12 +272,20 @@ python="${ENV_ROOT}/bin/python"
 # The Worker imports the kit that runs the evaluation; earlier builds installed a copy here.
 "${python}" -m pip uninstall -y roboscope-kit
 "${python}" -m pip check
+emit_stage deps done "Install Python dependencies"
 
+if kill -0 "${asset_pid}" 2>/dev/null; then
+  emit_stage assets running "Finish asset downloads"
+fi
 wait "${asset_pid}" || {
-  echo "RoboDojo asset download failed; run the same build command again to resume it (verified files are kept)" >&2
+  emit_stage assets failed "Download & verify assets"
+  tail -n 10 "${asset_log}" >&2 || true
+  echo "RoboDojo asset download failed (full log: ${asset_log})" >&2
   exit 6
 }
+tail -n 1 "${asset_log}" || true
 trap - EXIT
+emit_stage check running "Self-test runtime"
 ( cd "${SOURCE_ROOT}" && "${python}" utils/update_embodiment_config_path.py )
 if [[ -e "${INSTALL_ROOT}/env" && ! -L "${INSTALL_ROOT}/env" ]]; then
   echo "Existing env is not the RoboDojo environment symlink: ${INSTALL_ROOT}/env" >&2; exit 5
@@ -279,4 +294,5 @@ ln -sfn "miniforge/envs/RoboDojo" "${INSTALL_ROOT}/env"
 install -m 0644 "${BUILDER_DIR}/benchmark-manifest.json" "${INSTALL_ROOT}/benchmark-manifest.json"
 rm -rf -- "${INSTALL_ROOT}/self-test"
 "${KIT_PYTHON}" -I -m roboscope_kit check robodojo "${INSTALL_ROOT}" --output-dir "${INSTALL_ROOT}/self-test"
+emit_stage check done "Self-test runtime"
 echo "RoboDojo runtime built at ${INSTALL_ROOT}"

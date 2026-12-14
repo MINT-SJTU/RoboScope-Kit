@@ -123,6 +123,25 @@ def _strip_ansi(text: str) -> str:
     return _ANSI_RE.sub("", text)
 
 
+def _sanitize_terminal_text(raw: str) -> str:
+    """Strip ANSI escapes, apply ``\\r`` / ``\\b`` terminal semantics, and drop C0 controls."""
+
+    stripped = _strip_ansi(raw)
+    if "\r" in stripped:
+        parts = [part for part in stripped.split("\r") if part.strip()]
+        stripped = parts[-1] if parts else ""
+    out: list[str] = []
+    for ch in stripped:
+        if ch == "\b":
+            if out:
+                out.pop()
+        elif ch == "\t":
+            out.append(" ")
+        elif ord(ch) >= 32 and ord(ch) != 127:
+            out.append(ch)
+    return "".join(out).strip()
+
+
 def _display_width(text: str) -> int:
     clean = _strip_ansi(text)
     width = 0
@@ -247,6 +266,7 @@ class BuildDashboard:
         self._download_map: dict[str, DownloadState] = {}
         self._log_tail: deque[str] = deque(maxlen=_LOG_TAIL_LIMIT)
         self._error_tail: deque[str] = deque(maxlen=_ERROR_TAIL_LIMIT)
+        self._has_explicit_stages = False
         self._frame = 0
         self._last_rendered_lines = 0
         self._cursor_hidden = False
@@ -289,6 +309,8 @@ class BuildDashboard:
     def apply_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
         if kind == "stage":
+            with self._lock:
+                self._has_explicit_stages = True
             self.set_stage(
                 str(event.get("id", "build")),
                 str(event.get("state", "running")),
@@ -335,13 +357,16 @@ class BuildDashboard:
                     dl.ended_at = now
 
     def ingest_log_line(self, raw_line: str) -> None:
-        cleaned = _strip_ansi(raw_line).replace("\r", "").strip()
+        cleaned = _sanitize_terminal_text(raw_line)
         if not cleaned:
             return
         with self._lock:
             self._log_tail.append(cleaned)
             self._error_tail.append(cleaned)
-        # Heuristic stage update only when script didn't emit explicit stage events for this line.
+            explicit = self._has_explicit_stages
+        if explicit:
+            return
+        # Heuristic stage update only when script didn't emit explicit stage events.
         for pattern, stage_id, title in _STAGE_HINTS:
             if pattern.search(cleaned):
                 with self._lock:

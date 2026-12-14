@@ -321,7 +321,49 @@ def main() -> None:
     endpoint = args.endpoint.rstrip("/")
     files = inventory(endpoint, args.inventory)
     root = args.root.resolve()
-    print(f"RoboDojo assets: {len(files)} files, {sum(row['bytes'] for row in files)} bytes", flush=True)
+    total_bytes = sum(row["bytes"] for row in files)
+    print(f"RoboDojo assets: {len(files)} files, {total_bytes} bytes", flush=True)
+    events_path = Path(os.environ["ROBOSCOPE_BUILD_EVENTS"]) if os.environ.get("ROBOSCOPE_BUILD_EVENTS") else None
+    event_lock = threading.Lock()
+    started_at = time.monotonic()
+    last_emit = 0.0
+
+    def emit_progress(
+        state: str,
+        *,
+        verified_bytes: int,
+        reused_bytes: int,
+        transferred_bytes: int,
+        streams: int,
+        force: bool = False,
+    ) -> None:
+        nonlocal last_emit
+        if events_path is None:
+            return
+        now = time.monotonic()
+        with event_lock:
+            if not force and now - last_emit < 0.25:
+                return
+            last_emit = now
+            elapsed = max(0.001, now - started_at)
+            payload = {
+                "type": "download",
+                "id": "robodojo-assets",
+                "label": "Assets",
+                "state": state,
+                "unit": "bytes",
+                "downloaded": verified_bytes,
+                "total": total_bytes,
+                "resumed": reused_bytes,
+                "speed_bps": transferred_bytes / elapsed if transferred_bytes > 0 else 0.0,
+                "streams": streams,
+            }
+            try:
+                with events_path.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(payload, separators=(",", ":")) + "\n")
+            except OSError:
+                pass
+
     oids = list(dict.fromkeys((row["hash"], row["bytes"]) for row in files if row["algorithm"] == "sha256"))
     connections = Connections()
     # Each server is tried through its Git LFS batch API, then through its per-file URLs.
@@ -333,14 +375,14 @@ def main() -> None:
     verified: dict[tuple, Path] = {}
     stop = threading.Event()
 
-    def download(entry: dict) -> str:
+    def download(entry: dict) -> tuple[str, int]:
         if stop.is_set():
-            return "cancelled"
+            return "cancelled", 0
         target = root / entry["path"]
         key = (entry["algorithm"], entry["hash"], entry["bytes"])
         with locks[key]:
             if stop.is_set():
-                return "cancelled"
+                return "cancelled", 0
             source = verified.get(key)
             if source is not None and not valid_file(target, entry):
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -349,23 +391,58 @@ def main() -> None:
                 if not valid_file(partial, entry):
                     raise ValueError(f"local asset copy failed validation: {entry['path']}")
                 partial.replace(target)
-                return "copied"
+                return "copied", entry["bytes"]
             outcome = fetch(entry, root, endpoint, sources, connections)
             verified[key] = target
-            return outcome
+            return outcome, entry["bytes"]
 
+    emit_progress(
+        "downloading", verified_bytes=0, reused_bytes=0, transferred_bytes=0, streams=args.workers, force=True,
+    )
+    verified_bytes = 0
+    reused_bytes = 0
+    transferred_bytes = 0
     with ThreadPoolExecutor(max_workers=args.workers) as executor:
         futures = [executor.submit(download, entry) for entry in files]
         try:
             for count, future in enumerate(as_completed(futures), 1):
-                future.result()
+                outcome, nbytes = future.result()
+                verified_bytes += nbytes
+                if outcome == "reused":
+                    reused_bytes += nbytes
+                elif outcome == "downloaded":
+                    transferred_bytes += nbytes
+                emit_progress(
+                    "downloading",
+                    verified_bytes=verified_bytes,
+                    reused_bytes=reused_bytes,
+                    transferred_bytes=transferred_bytes,
+                    streams=args.workers,
+                )
                 if count % 100 == 0 or count == len(files):
                     print(f"RoboDojo assets verified: {count}/{len(files)}", flush=True)
         except BaseException:
             stop.set()
+            emit_progress(
+                "failed",
+                verified_bytes=verified_bytes,
+                reused_bytes=reused_bytes,
+                transferred_bytes=transferred_bytes,
+                streams=0,
+                force=True,
+            )
             for future in futures:
                 future.cancel()
             raise
+    final_state = "cached" if transferred_bytes == 0 and reused_bytes == total_bytes else "done"
+    emit_progress(
+        final_state,
+        verified_bytes=verified_bytes,
+        reused_bytes=reused_bytes,
+        transferred_bytes=transferred_bytes,
+        streams=0,
+        force=True,
+    )
     batch_requests = sum(batch.requests for _, batch in sources if batch)
     print(f"RoboDojo assets downloaded and verified ({batch_requests} Git LFS batch requests)", flush=True)
 
