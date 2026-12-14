@@ -50,7 +50,7 @@ partial and do not claim full acceptance while tasks or native comparisons are m
 
 ## Branches, versioning, and releases
 
-`main` is the active development branch and keeps a `.dev0` development version (for example `0.12.0.dev0`)
+`main` is the active development branch and keeps the next unreleased beta version (for example `0.15.0b2`)
 in `packages/roboscope-kit/pyproject.toml` and `packages/roboscope-kit/uv.lock`. Regular pull requests keep
 that version unchanged and record user-visible changes under `## Unreleased` in
 `packages/roboscope-kit/CHANGELOG.md`, grouped under `### Added`, `### Changed`, `### Performance`, or
@@ -81,7 +81,7 @@ To cut a release:
    uploads to PyPI with `PYPI_API_TOKEN`, verifies hashes and a clean install, and creates the GitHub Release
    with the changelog notes and attached artifacts. To retry a failed release, run the `SDK compatibility`
    workflow manually on the same `v<version>` tag.
-4. On `main`, follow a release by bumping `pyproject.toml` and `uv.lock` back to the next `.dev0` version.
+4. On `main`, follow a release by bumping `pyproject.toml` and `uv.lock` to the next unreleased beta version (for example `0.15.0b2` after `0.15.0b1`, or `0.15.1b1` / `0.16.0b1` after `0.15.0`).
 
 To patch an earlier minor release after `main` has moved ahead, create an on-demand `release/0.X` branch
 from `v0.X.Y`, cherry-pick the fix via PR, prepare the patch release commit, and tag `v0.X.(Y+1)`.
