@@ -119,17 +119,18 @@ checkout_pinned "${SOURCE_ROOT}" "${SOURCE_URL}" "${SOURCE_REF}" LIBERO-MAX
 (cd -- "${SOURCE_ROOT}" && sha256sum --check --quiet --strict "${UPSTREAM_SUMS}") ||
   fail "LIBERO-MAX upstream files do not match upstream-files.sha256" 5
 
-# Substrate interpreters: reuse already-built Kit runtimes when registered, or build them.
+# Substrate interpreters: reuse already-built Kit runtimes when registered, or build them. A substrate build
+# writes its benchmark-manifest.json only after it finished, so an interrupted one is resumed here.
 PLUS_TARGET="${INSTALL_DIR}/libero_plus"
 if [[ -n "${ROBOSCOPE_RUNTIME_LIBERO_PLUS:-}" && -d "${ROBOSCOPE_RUNTIME_LIBERO_PLUS}" ]]; then
   ln -sfn "$(realpath -e "${ROBOSCOPE_RUNTIME_LIBERO_PLUS}")" "${PLUS_TARGET}"
-elif [[ ! -e "${PLUS_TARGET}" ]]; then
+elif [[ ! -f "${PLUS_TARGET}/benchmark-manifest.json" ]]; then
   bash "${SCRIPT_DIR}/../libero_plus/build-runtime.sh" "${PLUS_TARGET}"
 fi
 PRO_TARGET="${INSTALL_DIR}/libero_pro"
 if [[ -n "${ROBOSCOPE_RUNTIME_LIBERO_PRO:-}" && -d "${ROBOSCOPE_RUNTIME_LIBERO_PRO}" ]]; then
   ln -sfn "$(realpath -e "${ROBOSCOPE_RUNTIME_LIBERO_PRO}")" "${PRO_TARGET}"
-elif [[ ! -e "${PRO_TARGET}" ]]; then
+elif [[ ! -f "${PRO_TARGET}/benchmark-manifest.json" ]]; then
   bash "${SCRIPT_DIR}/../libero_pro/build-runtime.sh" "${PRO_TARGET}"
 fi
 PLUS_ROOT="${PLUS_TARGET}/LIBERO-plus"
