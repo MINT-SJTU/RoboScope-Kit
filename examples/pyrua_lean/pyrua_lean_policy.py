@@ -310,6 +310,106 @@ def _run_scripted_episode(
     }
 
 
+def _run_replay_episode(
+    host: _KitHost,
+    cell: Any,
+    out_dir: Path,
+    workload_path: Path,
+    *,
+    replay_think_delay: bool = True,
+    budget_s: float = 600.0,
+) -> dict[str, Any]:
+    """Replay recorded real-VLM PyRUA-Lean cells (and real LLM think delays) at zero LLM quota."""
+    from pyrualean._backend import Ledger
+    from pyrualean.arms import ArmToolkit
+    from pyrualean.hosts.common import stop_all
+    from pyrualean.robots import get_adapter
+
+    workload = json.loads(workload_path.read_text(encoding="utf-8"))
+    episodes = workload.get("episodes") or {}
+    key = f"{cell.task}_l{cell.seed}"
+    ep_data = episodes.get(key)
+    if not isinstance(ep_data, dict):
+        base_task = cell.task.removesuffix("_random")
+        same_task = [
+            v for k, v in sorted(episodes.items())
+            if isinstance(v, dict) and v.get("task") in (cell.task, base_task)
+        ]
+        if not same_task:
+            raise KeyError(f"Episode {key!r} (or task {cell.task!r}) not found in workload {workload_path}")
+        ep_data = same_task[int(cell.seed) % len(same_task)]
+
+    workspace = out_dir / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    started = time.perf_counter()
+    ledger = Ledger()
+    toolkit = None
+    daemons: list[Any] = []
+    arm_toolkit: ArmToolkit | None = None
+    think_slept_s = 0.0
+    cells_run = 0
+    try:
+        toolkit, daemons = host.boot(cell, out_dir)
+        backend = host.make_backend(toolkit)
+        host.dump_card(toolkit, cell, out_dir)
+        adapter = get_adapter("robodojo_xpl_rgb")
+        robo = adapter.robot_cls(backend, ledger=ledger, primitives="no-vla")
+        arm_toolkit = ArmToolkit(
+            robo,
+            arm="cells",
+            workspace=workspace,
+            program_timeout_s=budget_s,
+            images="on-demand",
+            feedback="pure",
+        )
+        for rec_cell in ep_data.get("cells") or []:
+            if backend.episode_over():
+                break
+            elapsed = time.perf_counter() - started
+            if budget_s > 0 and elapsed >= budget_s:
+                break
+            if replay_think_delay:
+                delay = float(rec_cell.get("think_s") or 0.0)
+                if budget_s > 0:
+                    delay = min(delay, max(0.0, budget_s - elapsed))
+                if delay > 0:
+                    time.sleep(delay)
+                    think_slept_s += delay
+            if backend.episode_over():
+                break
+            tool = rec_cell.get("tool")
+            if tool == "python":
+                arm_toolkit.execute_tool("python", {"code": str(rec_cell.get("code") or "")})
+                cells_run += 1
+            elif tool == "finish":
+                arm_toolkit.execute_tool("finish", dict(rec_cell.get("arguments") or {}))
+                break
+        backend.conclude()
+        return {
+            "status": "completed",
+            "mode": "replay",
+            "task": cell.task,
+            "seed": cell.seed,
+            "source_model": ep_data.get("model"),
+            "source_conversation_id": ep_data.get("conversation_id"),
+            "cells_run": cells_run,
+            "think_slept_s": round(think_slept_s, 3),
+            "policy_wall_s": round(time.perf_counter() - started, 4),
+            "calls": len(ledger),
+            "stateful_calls": ledger.stateful_calls(),
+            "env_steps_total": backend.env_steps(),
+            "environment_success": bool(backend.solved()),
+            "tool_turns": len(arm_toolkit.turns),
+        }
+    finally:
+        if arm_toolkit is not None:
+            (out_dir / "tool_turns.json").write_text(
+                json.dumps(arm_toolkit.turns, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        ledger.write_jsonl(out_dir / "calls.jsonl")
+        stop_all(toolkit, daemons)
+
+
 class PyRUALeanPolicy(Policy):
     """RoboScope Kit interactive Policy serving PyRUA-Lean on RoboDojo."""
 
@@ -378,7 +478,17 @@ class PyRUALeanPolicy(Policy):
 
             host = _KitHost(bridge, env_cls, self._sam3_client, colour_only=True)
             cell = Cell(suite="arx_x5", task=task, seed=layout, cuda_device=0)
-            if self.args.script:
+            if self.args.replay_workload:
+                res = _run_replay_episode(
+                    host,
+                    cell,
+                    ep_dir,
+                    Path(self.args.replay_workload),
+                    replay_think_delay=self.args.replay_think_delay,
+                    budget_s=self.args.budget_s,
+                )
+                (ep_dir / "result.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+            elif self.args.script:
                 res = _run_scripted_episode(host, cell, ep_dir, Path(self.args.script))
                 (ep_dir / "result.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
             elif self.args.runtime == "agy":
@@ -396,22 +506,63 @@ class PyRUALeanPolicy(Policy):
                     primitives="no-vla",
                     direct_mcp_hint=True,
                     early_stop_on_solved=True,
+                    record_workload=Path(self.args.record_workload) if self.args.record_workload else None,
                 )
             else:
+                from agy_runtime import save_recorded_workload_episode
+                from pyrualean.arms import ArmToolkit
                 from pyrualean.play import play_episode
 
-                play_episode(
-                    cell,
-                    ep_dir,
-                    arm="cells",
-                    robot="robodojo_xpl_rgb",
-                    primitives="no-vla",
-                    runtime=self.args.runtime,
-                    model=self.args.model,
-                    reasoning_effort=self.args.reasoning_effort,
-                    budget_s=self.args.budget_s,
-                    max_turns=self.args.max_turns,
-                )
+                recorded_cells: list[dict[str, Any]] = []
+                last_tool_end = [time.perf_counter()]
+                orig_execute = ArmToolkit.execute_tool
+                if self.args.record_workload:
+
+                    def _recording_execute(self_tk: Any, name: str, input_dict: dict[str, Any]) -> Any:
+                        now = time.perf_counter()
+                        think_s = round(max(0.0, now - last_tool_end[0]), 2)
+                        if name == "python":
+                            recorded_cells.append(
+                                {"tool": "python", "think_s": think_s, "code": str(input_dict.get("code") or "")}
+                            )
+                        elif name == "finish":
+                            recorded_cells.append(
+                                {"tool": "finish", "think_s": think_s, "arguments": dict(input_dict or {})}
+                            )
+                        try:
+                            return orig_execute(self_tk, name, input_dict)
+                        finally:
+                            last_tool_end[0] = time.perf_counter()
+
+                    ArmToolkit.execute_tool = _recording_execute  # type: ignore[method-assign]
+                res: Any = None
+                try:
+                    res = play_episode(
+                        cell,
+                        ep_dir,
+                        arm="cells",
+                        robot="robodojo_xpl_rgb",
+                        primitives="no-vla",
+                        runtime=self.args.runtime,
+                        model=self.args.model,
+                        reasoning_effort=self.args.reasoning_effort,
+                        budget_s=self.args.budget_s,
+                        max_turns=self.args.max_turns,
+                    )
+                finally:
+                    ArmToolkit.execute_tool = orig_execute  # type: ignore[method-assign]
+                    if self.args.record_workload and recorded_cells:
+                        save_recorded_workload_episode(
+                            Path(self.args.record_workload),
+                            task=cell.task,
+                            seed=int(cell.seed),
+                            model=self.args.model,
+                            runtime=self.args.runtime,
+                            cells=recorded_cells,
+                            solved=bool((res if isinstance(res, dict) else {}).get("environment_success")),
+                            env_steps=(res if isinstance(res, dict) else {}).get("env_steps_total"),
+                            policy_wall_s=(res if isinstance(res, dict) else {}).get("policy_wall_s"),
+                        )
         finally:
             bridge.finish()
 
@@ -486,6 +637,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sam3-endpoint", default="", help="Optional shared upstream sam3_http URL")
     parser.add_argument("--sam3-checkpoint", default="", help="Optional local sam3.pt path")
     parser.add_argument("--script", default="", help="Optional deterministic Python trace script")
+    parser.add_argument(
+        "--record-workload",
+        default="",
+        help="Optional output JSON path to record live tool cells and per-turn LLM think_s for zero-quota replay.",
+    )
+    parser.add_argument(
+        "--replay-workload",
+        default="",
+        help="Optional recorded PyRUA-Lean workload JSON to replay with zero LLM API calls.",
+    )
+    parser.add_argument(
+        "--replay-think-delay",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Sleep each recorded cell's real LLM think_s during --replay-workload.",
+    )
     parser.add_argument("--poll-s", type=float, default=5.0)
     parser.add_argument(
         "--observe-on-demand",

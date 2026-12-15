@@ -193,6 +193,19 @@ Profiled with the Kit's `--profile`; how to run and read a capture is in the
   - **6-category strict/fast parity (`PyRUA-Lean`, 3 cameras `head`/`left_wrist`/`right_wrist`, `t0..t3`, `K=1` + `K=4` 4 layouts):** `strict` achieves `0.000000 mm` / `0.0000000 rad` across rigid (`cover_blocks`, `make_toast`), dynamic conveyor (`match_and_pick_from_conveyor`), articulation (`store_laptop_and_headphones`), garment cloth (`fold_clothes`), and all 4 `K=4` workers, and `0.221 mm` on fluid (`pour_liquid_into_cup`, below native repeat variance `0.614 mm`); 3-camera pixel MAE (`head 0.39–0.49`, `lw 0.31–0.42`, `rw 0.29–0.43`, `p95=1, max=20, >10 0.01%`) matches the native repeat RTX noise floor (`head 0.39–0.53`, `p95=1, max=20, >10 0.01%`). `fast` matches all step counts identically (`0.000439 mm` on pure rigid, `0.000000 mm` auto-fallback on articulation/cloth, `0.350 mm` on fluid; 3-camera MAE `1.66–2.65/255`).
   - **20-ep 5-task pure simulation long-run (`HexaShell`, `cover_blocks`/`make_toast`/`align_blocks`/`store_laptop_and_headphones`/`fold_clothes`, `1,675` steps, `0` excluded):** native `K=1` `1,001.15 s` (`4.5 GiB`) → `strict K=4` **`400.75 s` (`2.50×`, `16.8 GiB`)** / `fast K=4` **`262.99 s` (`3.81×`, `16.5 GiB`)**.
   - **24-ep 3-task real LLM-wait long-run (`HexaShell`, 24 × 24 s LLM wait = 576 s serial wait, `1,299` steps, `0` excluded, `0` `ffmpeg`):** native `K=1` `1,469.69 s` (`4.2 GiB`) → `strict K=4` **`508.79 s` (`2.89×`, `16.0 GiB`)** / `fast K=4` **`430.73 s` (`3.41×`, `15.9 GiB`)**.
+  - **Recorded real-VLM closed-loop replay (`PyRUA-Lean` + shared `sam3_http`, 35 real `gemini-4-neon-medium` cells across all 4 Agent Track dimensions with exact recorded per-turn LLM think latency `1,000 s` / 8 ep, replayed via `--replay-workload --replay-think-delay`):**
+
+| Arm (Single 24 GB Colab L4 + shared `sam3_http`) | Wall (E2E speedup) | Sim total (`step` latency) | Success | Match vs `Native` | Peak VRAM |
+|---|---:|---:|---:|---:|---:|
+| **`Native K=1`** (cold per task, full-step RGB, no rigid fabric) | 2,289.2 s (`1.00×`) | 465.1 s (`189.7 ms/step`) | 5/8 (`62.5%`) | baseline | 10.9 GiB |
+| `strict K=1` (`persistent_simulator` + `--observe-on-demand`) | 2,157.5 s (`1.06×`) | 434.5 s (`175.8 ms/step`) | 5/8 (`62.5%`) | **8/8 (`100.0%`)** | 10.9 GiB |
+| `fast K=1` (+ `fast_rigid_physics` + `fast_reset`) | 1,898.8 s (`1.21×`) | 218.7 s (`45.3 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 10.6 GiB |
+| `fast K=2` | 999.5 s (`2.29×`) | 220.8 s (`46.1 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 15.0 GiB |
+| **`strict K=3`** | **955.7 s (`2.40×`)** | 549.0 s (`222.1 ms/step`) | 5/8 (`62.5%`) | **8/8 (`100.0%`)** | 19.4 GiB |
+| **`fast K=3`** | **806.9 s (`2.84×`)** | 239.9 s (`48.8 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 18.9 GiB |
+| **`fast K=4`** | **714.2 s (`3.21×`)** | 248.0 s (`51.0 ms/step`) | 4/8 (`50.0%`) | 7/8 (`87.5%`) | 22.1 GiB (0 OOM) |
+
+  - **High-volume 48-pair (96-ep) multi-layout replay (4 Agent Track dims × 12 layouts, `6,060 s` recorded LLM think latency/arm, `3,120+` live SAM3 calls):** `strict K=3` `4,210.6 s` (`2,094.8 s` sim, `223.6 ms/step`, 7/48) vs `fast K=3` **`3,690.1 s`** (`837.0 s` sim, **`47.5 ms/step` = `4.71×` step speedup**, 5/48), achieving **`46/48` (`95.8%`)** paired episode outcome agreement (`cover_blocks` 12/12 & exact `29.58%` mean score, `build_tower` 12/12, `classify_objects` & `stack_blocks` 11/12 each).
 
 ### 2026-11-05: `arx_x5` keeps the GPU busy only about 11% of the time
 

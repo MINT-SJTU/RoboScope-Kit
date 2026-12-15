@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -255,6 +256,60 @@ def run_agy_agent(
     return "completed", returncode, audit
 
 
+def save_recorded_workload_episode(
+    workload_path: Path,
+    *,
+    task: str,
+    seed: int,
+    model: str,
+    runtime: str,
+    cells: list[dict[str, Any]],
+    solved: bool,
+    env_steps: int | None,
+    policy_wall_s: float | None,
+) -> None:
+    """Atomically merge one recorded episode into a replayable workload JSON (multi-replica safe)."""
+    if not cells:
+        return
+    workload_path = workload_path.expanduser().resolve()
+    workload_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = workload_path.with_suffix(workload_path.suffix + ".lock")
+    key = f"{task}_l{int(seed)}"
+    record = {
+        "task": task,
+        "seed": int(seed),
+        "runtime": runtime,
+        "model": model,
+        "source_solved": bool(solved),
+        "source_steps": env_steps,
+        "source_wall_s": round(policy_wall_s or 0.0, 2),
+        "cells": cells,
+    }
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            data: dict[str, Any] = {
+                "schema": "roboscope-pyrualean-workload-v1",
+                "episodes": {},
+            }
+            if workload_path.is_file():
+                with contextlib.suppress(json.JSONDecodeError, OSError):
+                    loaded = json.loads(workload_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+            episodes = dict(data.get("episodes") or {})
+            prev = episodes.get(key)
+            if not isinstance(prev, dict) or record["source_solved"] or not prev.get("source_solved"):
+                episodes[key] = record
+            data["schema"] = "roboscope-pyrualean-workload-v1"
+            data["episodes"] = dict(sorted(episodes.items()))
+            tmp_path = workload_path.with_suffix(f"{workload_path.suffix}.tmp.{os.getpid()}")
+            tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            tmp_path.replace(workload_path)
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def play_episode_agy(
     cell: Any,
     out_dir: Path,
@@ -275,6 +330,7 @@ def play_episode_agy(
     early_stop_on_solved: bool = True,
     on_toolkit_ready: Callable[[Any], None] | None = None,
     host: Any | None = None,
+    record_workload: Path | None = None,
 ) -> dict[str, Any]:
     """Run one PyRUA-Lean episode driven by Antigravity CLI (``agy``) and write ``result.json``."""
 
@@ -366,6 +422,28 @@ def play_episode_agy(
             feedback=feedback,
             max_turns=max_turns,
         )
+        recorded_cells: list[dict[str, Any]] = []
+        last_tool_end = [time.perf_counter()]
+        if record_workload is not None:
+            orig_execute_tool = arm_toolkit.execute_tool
+
+            def _recording_execute_tool(name: str, input_dict: dict[str, Any]) -> Any:
+                now = time.perf_counter()
+                think_s = round(max(0.0, now - last_tool_end[0]), 2)
+                if name == "python":
+                    recorded_cells.append(
+                        {"tool": "python", "think_s": think_s, "code": str(input_dict.get("code") or "")}
+                    )
+                elif name == "finish":
+                    recorded_cells.append(
+                        {"tool": "finish", "think_s": think_s, "arguments": dict(input_dict or {})}
+                    )
+                try:
+                    return orig_execute_tool(name, input_dict)
+                finally:
+                    last_tool_end[0] = time.perf_counter()
+
+            arm_toolkit.execute_tool = _recording_execute_tool  # type: ignore[method-assign]
         server = ArmMcpServer(
             arm_toolkit,
             annotations={"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
@@ -394,6 +472,7 @@ def play_episode_agy(
         }
 
         policy_started = time.perf_counter()
+        last_tool_end[0] = policy_started
         status, returncode, generation = run_agy_agent(
             prompt,
             mcp_url,
@@ -447,6 +526,18 @@ def play_episode_agy(
                 json.dumps(arm_toolkit.turns, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
             )
         ledger.write_jsonl(out_dir / "calls.jsonl")
+        if record_workload is not None and recorded_cells:
+            save_recorded_workload_episode(
+                record_workload,
+                task=cell.task,
+                seed=int(cell.seed),
+                model=model,
+                runtime="agy",
+                cells=recorded_cells,
+                solved=bool(result.get("environment_success")),
+                env_steps=result.get("env_steps_total"),
+                policy_wall_s=result.get("policy_wall_s"),
+            )
         if server is not None:
             with contextlib.suppress(Exception):
                 server.stop()
