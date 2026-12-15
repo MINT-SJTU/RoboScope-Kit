@@ -286,10 +286,23 @@ def aggregate_paired_cells(
     by_source_acc: dict[str, list[int]] = {}
 
     for (src, suite, event), vals in sorted(cells.items()):
+        if (
+            src not in LIBERO_MAX_SOURCES
+            or suite not in LIBERO_MAX_BASE_SUITES
+            or event not in LIBERO_MAX_EVENTS
+        ):
+            raise ValueError(f"out-of-protocol LIBERO-Max cell dimensions: {(src, suite, event)!r}")
         c, b, d, reg, trig, resp = (int(v) for v in vals)
         if c < 0 or b < 0 or d < 0 or reg < 0 or trig < 0 or resp < 0:
             raise ValueError("LIBERO-Max counts must be non-negative")
-        if b > c or d > c or reg > b or trig > c or resp > trig:
+        if (
+            b > c
+            or d > c
+            or reg < max(0, b - d)
+            or reg > min(b, c - d)
+            or trig > c
+            or resp > trig
+        ):
             raise ValueError(f"inconsistent LIBERO-Max cell counts for {(src, suite, event)}: {vals}")
         for idx, val in enumerate((c, b, d, reg, trig, resp)):
             tot[idx] += val

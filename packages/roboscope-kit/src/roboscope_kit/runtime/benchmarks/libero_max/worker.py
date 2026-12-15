@@ -38,6 +38,7 @@ from .protocol import (
     case_source,
     load_track,
     verify_pro_dataset,
+    verify_substrate_revisions,
     verify_upstream_tree,
 )
 
@@ -335,9 +336,14 @@ class _SubstrateChild:
             self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=self.env, text=True, bufsize=1
         )
         assert process.stdout is not None
-        ready = process.stdout.readline()
-        if not ready or not json.loads(ready).get("ready"):
+        try:
+            ready = process.stdout.readline()
+            parsed = json.loads(ready) if ready else None
+        except json.JSONDecodeError:
+            parsed = None
+        if not isinstance(parsed, dict) or not parsed.get("ready"):
             process.kill()
+            process.wait()
             raise RuntimeError(f"LIBERO-Max substrate child failed to start: {' '.join(self.command)}")
         return process
 
@@ -358,10 +364,23 @@ class _SubstrateChild:
         return dict(reply["result"])
 
     def close(self) -> None:
-        if self.process is not None and self.process.poll() is None:
-            assert self.process.stdin is not None
-            self.process.stdin.close()
-            self.process.wait(timeout=60)
+        process = self.process
+        if process is None:
+            return
+        self.process = None
+        if process.poll() is not None:
+            return
+        try:
+            if process.stdin is not None and not process.stdin.closed:
+                process.stdin.close()
+            process.wait(timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def substrate_environment(
@@ -476,6 +495,7 @@ def main() -> int:
 
     verify_upstream_tree(args.upstream_root, args.upstream_checksums)
     verify_pro_dataset(args.pro_data_root, args.pro_checksums)
+    verify_substrate_revisions({"plus": args.libero_plus_root, "pro": args.libero_pro_root})
     by_id = {str(case["case_id"]): case for case in load_track(args.upstream_root, args.track)}
     base_env = dict(os.environ)
     children = {

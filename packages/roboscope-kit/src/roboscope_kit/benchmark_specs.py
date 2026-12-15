@@ -788,7 +788,7 @@ def benchmark_camera_support(
                 max_size=RLBENCH_MAX_IMAGE_SIZE,
                 spatial_features=(f"state.{camera}_depth", f"state.{camera}_point_cloud"),
             )
-    elif benchmark.name in {BenchmarkName.LIBERO_PLUS.value, BenchmarkName.LIBERO_MAX.value}:
+    elif benchmark.name == BenchmarkName.LIBERO_PLUS.value:
         backend = str((defaults or {}).get("render_backend", "egl"))
         maximum = LIBERO_OSMESA_MAX_IMAGE_SIZE if backend == "osmesa" else LIBERO_MAX_IMAGE_SIZE
         table["images.primary"] = CameraSupport(
@@ -802,6 +802,17 @@ def benchmark_camera_support(
             min_size=LIBERO_MIN_IMAGE_SIZE,
             max_size=maximum,
         )
+    elif benchmark.name == BenchmarkName.LIBERO_MAX.value:
+        # Upstream LIBERO-MAX renders both cameras at one square resolution, and 70% of its cases run on
+        # LIBERO-Plus where the primary-view corruptions require square sizes up to 256x256.
+        for feature in ("images.primary", "images.wrist"):
+            table[feature] = CameraSupport(
+                canonical=LIBERO_CANONICAL_IMAGE_SIZE,
+                min_size=LIBERO_MIN_IMAGE_SIZE,
+                max_size=LIBERO_PLUS_PRIMARY_MAX_IMAGE_SIZE,
+                square=True,
+                size_group="libero_max",
+            )
     elif benchmark.name == BenchmarkName.MANISKILL.value and protocol:
         # Imported here because the ManiSkill runtime imports this module; the profile module reads
         # the manifest protocol without the simulator.

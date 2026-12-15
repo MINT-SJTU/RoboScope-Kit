@@ -613,3 +613,133 @@ def test_libero_max_worker_hands_policies_upright_frames() -> None:
     # Same orientation as the shared LIBERO worker, so LIBERO Policies run unchanged.
     assert np.array_equal(features["images.primary"], agent[::-1, ::-1])
     assert np.array_equal(features["images.wrist"], wrist[::-1, ::-1])
+
+
+def test_libero_max_camera_support_shares_square_size_group() -> None:
+    from roboscope_kit.benchmark_specs import benchmark_camera_support
+
+    spec = get_benchmark_spec(BenchmarkName.LIBERO_MAX, "lite")
+    for backend in ("egl", "osmesa"):
+        support = benchmark_camera_support(spec, {"render_backend": backend})
+        assert support["images.primary"] == support["images.wrist"]
+        assert support["images.primary"].square is True
+        assert support["images.primary"].max_size == (256, 256)
+        assert support["images.primary"].size_group == "libero_max"
+
+    support = benchmark_camera_support(spec, {"render_backend": "egl"})
+    caps_ok = PolicyCapabilities(("libero_max",), (), image_sizes=[(224, 224)])
+    contract = negotiate_policy_action_contract(spec, caps_ok, camera_support=support)
+    assert contract.image_sizes == {"images.primary": (224, 224), "images.wrist": (224, 224)}
+    assert libero_max_adapter.env_resolution(contract.image_sizes) == 224
+
+    for bad_sizes in (
+        {"images.primary": [(224, 224)], "images.wrist": [(128, 128)]},
+        [(240, 320)],
+        [(360, 360)],
+    ):
+        caps_bad = PolicyCapabilities(("libero_max",), (), image_sizes=bad_sizes)
+        with pytest.raises(ValueError):
+            negotiate_policy_action_contract(spec, caps_bad, camera_support=support)
+
+
+def test_libero_max_paired_counts_and_shard_reduce_reject_impossible_cells() -> None:
+    # Exact 2x2 contingency table bounds: max(0, base - dyn) <= reg <= min(base, cases - dyn).
+    with pytest.raises(ValueError, match="inconsistent LIBERO-Max cell counts"):
+        libero_max_protocol.aggregate_paired_cells(
+            {("plus", "libero_spatial", "camera_shift"): (1, 1, 1, 1, 1, 1)}, formal_target=800
+        )
+    with pytest.raises(ValueError, match="inconsistent LIBERO-Max cell counts"):
+        libero_max_protocol.aggregate_paired_cells(
+            {("plus", "libero_spatial", "camera_shift"): (1, 1, 0, 0, 1, 1)}, formal_target=800
+        )
+    with pytest.raises(ValueError, match="out-of-protocol"):
+        libero_max_protocol.aggregate_paired_cells(
+            {("unknown", "libero_spatial", "camera_shift"): (1, 1, 1, 0, 1, 1)}, formal_target=800
+        )
+
+    build = {"kit_version": "0.15.0b2", "manifest_sha256": "a" * 64}
+
+    def make_shard(cell: dict, *, track: str = "lite", formal_target: int = 800, key: str | None = None):
+        cell_key = key or f"{cell['source']}|{cell['task_suite_name']}|{cell['change_type']}"
+        rec = EvaluationRecord("c0", bool(cell["dynamic_success"]), steps=10, elapsed_s=0.1, metadata={})
+        res = WorkResult("c0", cell["change_type"], 0, (rec,), {})
+        return {
+            "sdk_version": 1,
+            "shard": shard_info(0, 1, 1, 1, True, build),
+            "benchmark": {"benchmark": "libero_max", "suite": track},
+            "result": aggregate_standard_results([res], 1),
+            "official_result": {
+                "partial": True,
+                "formal": False,
+                "track": track,
+                "expected_cases": 1,
+                "formal_target": formal_target,
+                "cells": {cell_key: cell},
+            },
+        }
+
+    base_cell = {
+        "source": "plus",
+        "task_suite_name": "libero_spatial",
+        "change_type": "camera_shift",
+        "cases": 1,
+        "base_success": 1,
+        "dynamic_success": 1,
+        "regressed": 1,
+        "triggered": 1,
+        "response_reached": 1,
+    }
+    with pytest.raises(ValueError, match="partial counts are inconsistent"):
+        merge_shard_results([make_shard(base_cell)])
+
+    valid_cell = {**base_cell, "regressed": 0}
+    with pytest.raises(ValueError, match="formal_target"):
+        merge_shard_results([make_shard(valid_cell, formal_target=1)])
+    with pytest.raises(ValueError, match="cell key mismatch"):
+        merge_shard_results([make_shard(valid_cell, key="wrong|key|here")])
+
+
+def test_libero_max_substrate_child_cleanup_and_worker_revision_check() -> None:
+    import io
+    import sys
+
+    # Non-JSON startup output must kill and reap the child process cleanly.
+    child = libero_max_worker._SubstrateChild([sys.executable, "-c", "print('not-json')"], {})
+    with pytest.raises(RuntimeError, match="failed to start"):
+        child._start()
+
+    # Timeout during close() must escalate to terminate -> kill -> wait and clear process handle.
+    events: list[str] = []
+
+    class FakeProc:
+        def __init__(self) -> None:
+            self.stdin = io.StringIO()
+            self.waits = 0
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            events.append(f"wait({timeout})")
+            self.waits += 1
+            if self.waits <= 2:
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout or 0)
+            return 0
+
+        def terminate(self) -> None:
+            events.append("terminate")
+
+        def kill(self) -> None:
+            events.append("kill")
+
+    hanging = libero_max_worker._SubstrateChild(["fake"], {})
+    hanging.process = FakeProc()  # type: ignore[assignment]
+    hanging.close()
+    assert hanging.process is None
+    assert events == ["wait(60)", "terminate", "wait(10)", "kill", "wait(None)"]
+
+    # Worker main() must enforce substrate revisions at startup alongside checksum lists.
+    source = (
+        REPO_ROOT / "packages/roboscope-kit/src/roboscope_kit/runtime/benchmarks/libero_max/worker.py"
+    ).read_text()
+    assert "verify_substrate_revisions(" in source
