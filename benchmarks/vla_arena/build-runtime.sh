@@ -7,6 +7,8 @@ set -Eeuo pipefail
 #     benchmark-manifest.json   this directory's manifest; runtime paths are relative to it
 #     env/                      conda prefix: CPython 3.11.18 with runtime-requirements.txt
 #     VLA-Arena/                PKU-Alignment/VLA-Arena at SOURCE_REF (Apache-2.0)
+#     upstream-files.sha256     SHA-256 of every upstream file that defines the protocol; checked here,
+#                               by `roboscope check` and by every Worker
 #     self-test/                output of `roboscope check vla_arena`
 #
 # Usage: build-runtime.sh <install-dir>
@@ -27,6 +29,9 @@ INSTALL_DIR="$(cd -- "$1" && pwd -P)"
 MANIFEST="${SCRIPT_DIR}/benchmark-manifest.json"
 CONDA_SPECS="${SCRIPT_DIR}/conda-specs.txt"
 LOCK="${SCRIPT_DIR}/runtime-requirements.txt"
+UPSTREAM_SUMS="${SCRIPT_DIR}/upstream-files.sha256"
+UPSTREAM_SUMS_SHA256="385296905bc21e606ef15c2d554ed736d9070a28849e7e62914e4297e8656f85"
+UPSTREAM_SUMS_FILES=794
 ENV_PREFIX="${INSTALL_DIR}/env"
 ENV_PYTHON="${ENV_PREFIX}/bin/python"
 SOURCE_ROOT="${INSTALL_DIR}/VLA-Arena"
@@ -41,9 +46,16 @@ fail() {
 }
 
 [[ "$(uname -s):$(uname -m)" == "Linux:x86_64" ]] || fail "VLA-Arena runtime builds require Linux x86_64"
-for required in "${MANIFEST}" "${CONDA_SPECS}" "${LOCK}"; do
+for tool in git sha256sum; do
+  command -v "${tool}" >/dev/null || fail "${tool} is required to build the VLA-Arena runtime"
+done
+for required in "${MANIFEST}" "${CONDA_SPECS}" "${LOCK}" "${UPSTREAM_SUMS}"; do
   [[ -f "${required}" ]] || fail "VLA-Arena build input is missing: ${required}"
 done
+[[ "$(sha256sum "${UPSTREAM_SUMS}" | cut -d' ' -f1)" == "${UPSTREAM_SUMS_SHA256}" ]] ||
+  fail "upstream-files.sha256 does not match its pinned SHA-256 ${UPSTREAM_SUMS_SHA256}"
+[[ "$(wc -l <"${UPSTREAM_SUMS}")" -eq "${UPSTREAM_SUMS_FILES}" ]] ||
+  fail "upstream-files.sha256 must list ${UPSTREAM_SUMS_FILES} files"
 grep -q '^python-3\.11\.18-' "${CONDA_SPECS}" || fail "VLA-Arena conda specs must pin CPython 3.11.18"
 for pin in "robosuite==1.5.1" "numpy==1.26.4" "mujoco==" "torch=="; do
   grep -q "^${pin}" "${LOCK}" || fail "VLA-Arena runtime lock must pin ${pin}"
@@ -66,8 +78,17 @@ else
   git init --quiet "${STAGING}/VLA-Arena"
   git -C "${STAGING}/VLA-Arena" fetch --quiet --depth 1 "${SOURCE_URL}" "${SOURCE_REF}"
   git -C "${STAGING}/VLA-Arena" checkout --quiet --detach FETCH_HEAD
+  [[ "$(git -C "${STAGING}/VLA-Arena" rev-parse HEAD)" == "${SOURCE_REF}" ]] ||
+    fail "${SOURCE_URL} served a different commit than ${SOURCE_REF}" 4
   mv -- "${STAGING}/VLA-Arena" "${SOURCE_ROOT}"
 fi
+
+# The checkout must be byte-identical to SOURCE_REF: no edited tracked file, and every protocol file
+# (suite registry, BDDL files, initial states, environments, cost helpers) matches its pinned SHA-256.
+[[ -z "$(git -C "${SOURCE_ROOT}" status --porcelain --untracked-files=no)" ]] ||
+  fail "${SOURCE_ROOT} has local changes to tracked files; remove it to rebuild" 5
+(cd -- "${SOURCE_ROOT}" && sha256sum --check --quiet --strict "${UPSTREAM_SUMS}") ||
+  fail "VLA-Arena upstream files do not match upstream-files.sha256" 5
 
 for relative in LICENSE pyproject.toml vla_arena/vla_arena/__init__.py \
   vla_arena/vla_arena/benchmark/vla_arena_suite_task_map.py \
@@ -86,7 +107,9 @@ if [[ ! -x "${ENV_PYTHON}" ]]; then
     "${CONDA_PACKAGES[@]}"
 fi
 
-PYTHONNOUSERSITE=1 "${ENV_PYTHON}" -m pip install --no-cache-dir \
+# The lock is the complete dependency closure with SHA-256 hashes: pip rejects any download whose hash
+# differs and installs nothing the lock does not name.
+PYTHONNOUSERSITE=1 "${ENV_PYTHON}" -m pip install --no-cache-dir --require-hashes --no-deps \
   --extra-index-url "${TORCH_INDEX_URL}" --requirement "${LOCK}"
 PYTHONNOUSERSITE=1 "${ENV_PYTHON}" -m pip install --no-cache-dir --no-deps "${SOURCE_ROOT}"
 
@@ -112,5 +135,6 @@ for distribution, expected in (
 print("VLA-Arena runtime imports passed")
 PY
 
+cp -- "${UPSTREAM_SUMS}" "${INSTALL_DIR}/upstream-files.sha256"
 cp -- "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
 "${KIT_PYTHON}" -m roboscope_kit check vla_arena "${INSTALL_DIR}" --output-dir "${INSTALL_DIR}/self-test"

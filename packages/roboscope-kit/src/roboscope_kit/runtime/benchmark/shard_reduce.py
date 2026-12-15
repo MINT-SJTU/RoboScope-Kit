@@ -234,21 +234,27 @@ def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str,
         raise ValueError("VLA-Arena official_result contains duplicate tasks")
     safety_constrained = bool(partials[0]["safety_constrained"])
     threshold = float(partials[0]["safety_cost_threshold"])
+    gating = partials[0].get("safety_cost_gating")
+    if type(gating) is not bool:
+        raise ValueError("VLA-Arena official_result must record safety_cost_gating")
     merged: dict[str, dict[str, Any]] = {}
     for partial in partials:
         if [row["task_key"] for row in partial["tasks"]] != layout:
             raise ValueError("VLA-Arena shards list different task sets in their official_result")
-        if bool(partial["safety_constrained"]) != safety_constrained or not math.isclose(
-            float(partial["safety_cost_threshold"]), threshold, rel_tol=0.0, abs_tol=1e-12
+        if (
+            bool(partial["safety_constrained"]) != safety_constrained
+            or partial.get("safety_cost_gating") is not gating
+            or not math.isclose(
+                float(partial["safety_cost_threshold"]), threshold, rel_tol=0.0, abs_tol=1e-12
+            )
         ):
             raise ValueError("VLA-Arena shards disagree on safety configuration")
         for row in partial["tasks"]:
             episodes = require_count(row["episodes"], "VLA-Arena task episodes")
             successes = require_count(row["successes"], "VLA-Arena task successes")
-            raw_successes = require_count(
-                row.get("raw_successes", successes), "VLA-Arena task raw_successes"
-            )
-            if successes > raw_successes or raw_successes > episodes:
+            raw_successes = require_count(row.get("raw_successes"), "VLA-Arena task raw_successes")
+            safe_successes = require_count(row.get("safe_successes"), "VLA-Arena task safe_successes")
+            if successes > raw_successes or safe_successes > raw_successes or raw_successes > episodes:
                 raise ValueError("VLA-Arena task success counts are inconsistent")
             cost_sum = float(row.get("cost_sum", 0.0))
             if not math.isfinite(cost_sum) or cost_sum < 0:
@@ -263,12 +269,14 @@ def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str,
                     "episodes": 0,
                     "successes": 0,
                     "raw_successes": 0,
+                    "safe_successes": 0,
                     "cost_sum": 0.0,
                 },
             )
             target["episodes"] += episodes
             target["successes"] += successes
             target["raw_successes"] += raw_successes
+            target["safe_successes"] += safe_successes
             target["cost_sum"] += cost_sum
             if not target["task_description"] and row.get("task_description"):
                 target["task_description"] = str(row["task_description"])
@@ -279,6 +287,7 @@ def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str,
         ep = row["episodes"]
         row["success_rate"] = row["successes"] / ep if ep else 0.0
         row["raw_success_rate"] = row["raw_successes"] / ep if ep else 0.0
+        row["safe_success_rate"] = row["safe_successes"] / ep if ep else 0.0
         row["mean_cost"] = row["cost_sum"] / ep if ep else 0.0
         rows.append(row)
 
@@ -293,6 +302,7 @@ def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str,
         "suite_success_rate": suite_success_rate,
         "safety_constrained": safety_constrained,
         "safety_cost_threshold": threshold,
+        "safety_cost_gating": gating,
         "runtime_metrics": {
             "inference_wait_s": wait,
             "episode_elapsed_s": elapsed,

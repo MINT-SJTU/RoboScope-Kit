@@ -24,8 +24,10 @@ from .adapter import VlaArenaBenchmarkAdapter, VlaArenaRuntimeConfig
 from .protocol import (
     VLA_ARENA_DEFAULT_EPISODES,
     VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD,
+    VLA_ARENA_DEFAULT_SEED,
     VLA_ARENA_DEFAULT_SETTLE_STEPS,
     VLA_ARENA_SUITES,
+    verify_upstream_tree,
 )
 
 
@@ -88,10 +90,11 @@ class VlaArenaBenchmarkFactory:
 
     def self_test(self, manifest: BenchmarkManifest, output_dir: Path) -> dict[str, Any]:
         runtime = self._runtime(manifest)
-        required = (runtime["python"], runtime["benchmark_root"])
+        required = (runtime["python"], runtime["benchmark_root"], runtime["upstream_checksums"])
         missing = [str(path) for path in required if not path.exists()]
         if missing:
             raise RuntimeError(f"VLA-Arena runtime paths are missing: {', '.join(missing)}")
+        verified_files = verify_upstream_tree(runtime["benchmark_root"], runtime["upstream_checksums"])
         output_dir.mkdir(parents=True, exist_ok=True)
         backend = str(manifest.defaults.get("render_backend", "egl"))
         py_path = f"{runtime['benchmark_root']}:{kit_import_root()}:{os.environ.get('PYTHONPATH', '')}"
@@ -114,6 +117,10 @@ class VlaArenaBenchmarkFactory:
                 str(runtime["benchmark_root"]),
                 "--sdk-import-root",
                 str(kit_import_root()),
+                "--upstream-checksums",
+                str(runtime["upstream_checksums"]),
+                "--seed",
+                str(int(manifest.defaults.get("seed", VLA_ARENA_DEFAULT_SEED))),
             ],
             check=True,
             env=env,
@@ -123,6 +130,7 @@ class VlaArenaBenchmarkFactory:
             "paths": [str(path) for path in required],
             "suites": sorted(VLA_ARENA_SUITES),
             "render_backend": backend,
+            "verified_upstream_files": verified_files,
         }
 
     def _create(
@@ -143,15 +151,17 @@ class VlaArenaBenchmarkFactory:
             VlaArenaRuntimeConfig(
                 python=runtime["python"],
                 benchmark_root=runtime["benchmark_root"],
+                upstream_checksums=runtime["upstream_checksums"],
                 suite=request.suite,
                 num_trials=episodes,
                 task_keys=task_keys,
                 chunk_size=int(manifest.defaults.get("chunk_size", 1)),
-                seed=int(manifest.defaults.get("seed", 10)),
+                seed=int(manifest.defaults.get("seed", VLA_ARENA_DEFAULT_SEED)),
                 settle_steps=int(manifest.defaults.get("settle_steps", VLA_ARENA_DEFAULT_SETTLE_STEPS)),
                 safety_cost_threshold=float(
                     manifest.defaults.get("safety_cost_threshold", VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD)
                 ),
+                safety_cost_gating=manifest.defaults.get("safety_cost_gating", False),
                 render_backend=str(manifest.defaults.get("render_backend", "egl")),
                 video_mode=video_mode,
                 max_videos=request.max_videos if video_mode != "none" else None,
@@ -163,7 +173,9 @@ class VlaArenaBenchmarkFactory:
 
     @staticmethod
     def _runtime(manifest: BenchmarkManifest) -> dict[str, Path]:
-        return {name: manifest.runtime_path(name) for name in ("python", "benchmark_root")}
+        return {
+            name: manifest.runtime_path(name) for name in ("python", "benchmark_root", "upstream_checksums")
+        }
 
 
 __all__ = ["VLA_ARENA_DEFAULT_EPISODES", "VlaArenaBenchmarkFactory"]

@@ -23,9 +23,12 @@ from ..mujoco_egl import select_mujoco_egl_device
 from .adapter import validate_vla_arena_runtime
 from .camera import ArenaChunkCameraGate
 from .protocol import (
+    VLA_ARENA_COST_SCALE,
     VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD,
+    VLA_ARENA_DEFAULT_SEED,
     VLA_ARENA_DEFAULT_SETTLE_STEPS,
     VLA_ARENA_SUITES,
+    episode_success,
 )
 
 VLA_ARENA_DUMMY_ACTION = np.asarray([0.0] * 6 + [-1.0], dtype=np.float32)
@@ -189,10 +192,12 @@ def _set_controller_mode(env: Any, action_representation: str) -> None:
         controller.use_delta = False
 
 
-def run_self_test(suite_name: str, benchmark_root: Path, sdk_import_root: Path) -> None:
+def run_self_test(
+    suite_name: str, benchmark_root: Path, sdk_import_root: Path, checksums: Path, seed: int
+) -> None:
     if os.environ.get("MUJOCO_GL") == "egl":
         select_mujoco_egl_device()
-    validate_vla_arena_runtime(benchmark_root, sdk_import_root)
+    validate_vla_arena_runtime(benchmark_root, sdk_import_root, checksums)
     from vla_arena.vla_arena import benchmark, get_vla_arena_path  # type: ignore[import-not-found]
 
     benchmark_dict = benchmark.get_benchmark_dict()
@@ -213,17 +218,15 @@ def run_self_test(suite_name: str, benchmark_root: Path, sdk_import_root: Path) 
 
     suite = benchmark_dict[suite_name]()
     task = suite.get_task_by_level_id(0, 0)
-    bddl_file = str(
-        Path(get_vla_arena_path("bddl_files")) / task.problem_folder / "level_0" / task.bddl_file
-    )
+    bddl_file = str(Path(get_vla_arena_path("bddl_files")) / task.problem_folder / "level_0" / task.bddl_file)
     env = _create_env_with_retry(
         bddl_file,
-        seed=10,
+        seed=seed,
         camera_heights=[VLA_ARENA_ENV_RESOLUTION, VLA_ARENA_ENV_RESOLUTION],
         camera_widths=[VLA_ARENA_ENV_RESOLUTION, VLA_ARENA_ENV_RESOLUTION],
     )
     try:
-        _reset_env_with_retry(env, seed=10, episode_idx=0)
+        _reset_env_with_retry(env, seed=seed, episode_idx=0)
         init_states = suite.get_task_init_states(0, 0)
         obs = env.set_init_state(init_states[0]) if len(init_states) else env.get_observation()
         for key in ("agentview_image", "robot0_eye_in_hand_image"):
@@ -240,6 +243,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--benchmark-root", type=Path)
     parser.add_argument("--sdk-import-root", type=Path)
+    parser.add_argument("--upstream-checksums", type=Path)
     parser.add_argument("--worker-id", type=int)
     parser.add_argument("--policy-socket", type=Path)
     parser.add_argument("--suite", required=True)
@@ -248,13 +252,14 @@ def parse_args() -> argparse.Namespace:
         choices=(VLA_ARENA_DELTA_ACTION, VLA_ARENA_ABSOLUTE_ACTION),
         default=VLA_ARENA_DELTA_ACTION,
     )
-    parser.add_argument("--seed", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=VLA_ARENA_DEFAULT_SEED)
     parser.add_argument("--settle-steps", type=int, default=VLA_ARENA_DEFAULT_SETTLE_STEPS)
     parser.add_argument(
         "--safety-cost-threshold",
         type=float,
         default=VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD,
     )
+    parser.add_argument("--safety-cost-gating", action="store_true")
     parser.add_argument("--queue-dir", type=Path)
     parser.add_argument("--worker-state-dir", type=Path)
     parser.add_argument("--video-mode", choices=VIDEO_MODES, default="none")
@@ -277,14 +282,17 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.benchmark_root is None or args.sdk_import_root is None or args.upstream_checksums is None:
+        raise SystemExit("--benchmark-root, --sdk-import-root and --upstream-checksums are required")
     if args.self_test:
-        if args.benchmark_root is None or args.sdk_import_root is None:
-            raise SystemExit("--self-test requires --benchmark-root and --sdk-import-root")
-        run_self_test(args.suite, args.benchmark_root, args.sdk_import_root)
+        run_self_test(
+            args.suite, args.benchmark_root, args.sdk_import_root, args.upstream_checksums, args.seed
+        )
         return 0
 
     if args.worker_id is None or args.policy_socket is None or args.queue_dir is None:
         raise SystemExit("--worker-id, --policy-socket, and --queue-dir are required")
+    validate_vla_arena_runtime(args.benchmark_root, args.sdk_import_root, args.upstream_checksums)
 
     if os.environ.get("MUJOCO_GL") == "egl":
         select_mujoco_egl_device()
@@ -294,7 +302,7 @@ def main() -> int:
         select_init_state_index,
     )
 
-    suite_spec = VLA_ARENA_SUITES[args.suite]
+    cost_scale = VLA_ARENA_COST_SCALE.get(args.suite, 1.0)
     task_suite = benchmark.get_benchmark_dict()[args.suite]()
     camera_heights = [args.primary_size[0], args.wrist_size[0]]
     camera_widths = [args.primary_size[1], args.wrist_size[1]]
@@ -314,10 +322,7 @@ def main() -> int:
         desc = task.language[0] if isinstance(task.language, list) else str(task.language)
         init_states = task_suite.get_task_init_states(level, task_id)
         bddl_file = str(
-            Path(get_vla_arena_path("bddl_files"))
-            / task.problem_folder
-            / f"level_{level}"
-            / task.bddl_file
+            Path(get_vla_arena_path("bddl_files")) / task.problem_folder / f"level_{level}" / task.bddl_file
         )
         env = _create_env_with_retry(
             bddl_file,
@@ -383,8 +388,8 @@ def main() -> int:
             cameras = ArenaChunkCameraGate()
             gate_on = bool(args.chunk_camera_rendering)
             cost = 0.0
+            cost_reported = False
             env_success_raw = False
-            success = False
             executed_steps = 0
 
             try:
@@ -406,28 +411,40 @@ def main() -> int:
                         obs, _rew, done, info = runtime.env.step(action_list)
                         executed_steps = step + 1
 
-                        if isinstance(info, dict) and "cost" in info:
+                        # Mirrors the upstream evaluators (vla_arena/models/*/evaluator.py at the pinned
+                        # commit): accumulate info["cost"], add the final cost on a timeout, and scale the
+                        # total once the episode ends, before it is reported or gated.
+                        has_cost = isinstance(info, dict) and "cost" in info
+                        if has_cost:
                             cost += float(info["cost"])
-                        if step == max_steps - 1 and not done:
+                        timed_out = step == max_steps - 1
+                        if timed_out and not done:
                             get_final = getattr(runtime.env, "get_final_cost", None) or getattr(
                                 getattr(runtime.env, "env", None), "get_final_cost", None
                             )
                             if callable(get_final):
                                 cost += float(get_final())
+                        if (done or timed_out) and has_cost:
+                            cost_reported = True
+                            cost *= cost_scale
 
                         if done:
+                            # is_success_done(done, info) upstream: info.get("success", done).
                             has_key = isinstance(info, dict) and "success" in info
                             env_success_raw = bool(info["success"]) if has_key else True
-                            if suite_spec.safety_constrained:
-                                success = env_success_raw and (cost <= args.safety_cost_threshold)
-                            else:
-                                success = env_success_raw
                             break
             finally:
                 total_renders += cameras.renders
                 total_skipped += cameras.skipped
                 queue.end_episode()
 
+            success = episode_success(
+                env_success_raw,
+                cost=cost,
+                cost_reported=cost_reported,
+                gating=args.safety_cost_gating,
+                threshold=args.safety_cost_threshold,
+            )
             elapsed_s = time.perf_counter() - started
             video_path = (
                 recorder.finish(record_id, runtime.task_description, success)
@@ -443,6 +460,7 @@ def main() -> int:
                 "init_state_index": init_idx,
                 "env_success_raw": bool(env_success_raw),
                 "cost": float(cost),
+                "cost_reported": cost_reported,
             }
             if video_path is not None:
                 meta["video"] = str(video_path)

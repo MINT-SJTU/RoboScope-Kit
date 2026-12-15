@@ -26,14 +26,19 @@ from roboscope_kit.runtime.benchmark.video import VIDEOS_DIR, validate_video_opt
 from .protocol import (
     VLA_ARENA_DEFAULT_EPISODES,
     VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD,
+    VLA_ARENA_DEFAULT_SEED,
     VLA_ARENA_DEFAULT_SETTLE_STEPS,
     VLA_ARENA_SUITES,
     VlaArenaTaskSpec,
     compute_level_summary,
+    episode_success,
+    safe_success,
+    verify_upstream_tree,
 )
 
 
-def validate_vla_arena_runtime(benchmark_root: Path, sdk_import_root: Path) -> None:
+def validate_vla_arena_runtime(benchmark_root: Path, sdk_import_root: Path, checksums: Path) -> None:
+    verify_upstream_tree(benchmark_root, checksums)
     expected_sdk_root = sdk_import_root.resolve()
     if kit_import_root().resolve() != expected_sdk_root:
         raise RuntimeError(f"SDK imported from {kit_import_root()}, expected {expected_sdk_root}")
@@ -58,13 +63,15 @@ def validate_vla_arena_runtime(benchmark_root: Path, sdk_import_root: Path) -> N
 class VlaArenaRuntimeConfig:
     python: Path
     benchmark_root: Path
+    upstream_checksums: Path
     suite: str
     num_trials: int = VLA_ARENA_DEFAULT_EPISODES
     task_keys: tuple[str, ...] | None = None
     chunk_size: int = 1
-    seed: int = 10
+    seed: int = VLA_ARENA_DEFAULT_SEED
     settle_steps: int = VLA_ARENA_DEFAULT_SETTLE_STEPS
     safety_cost_threshold: float = VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD
+    safety_cost_gating: bool = False
     render_backend: str = "egl"
     video_mode: str = "none"
     max_videos: int | None = None
@@ -89,6 +96,8 @@ class VlaArenaRuntimeConfig:
             raise ValueError(f"VLA-Arena policy_encoding must be one of {ENCODINGS}")
         if type(self.chunk_camera_rendering) is not bool:
             raise ValueError("VLA-Arena chunk_camera_rendering must be a boolean")
+        if type(self.safety_cost_gating) is not bool:
+            raise ValueError("VLA-Arena safety_cost_gating must be a boolean")
         validate_video_options(self.video_mode, self.max_videos)
 
 
@@ -120,9 +129,7 @@ class VlaArenaBenchmarkAdapter:
                 items.append(
                     WorkItem(
                         ordinal=ordinal,
-                        item_id=(
-                            f"{task.key}-episodes-{start_episode:04d}-{start_episode + count:04d}"
-                        ),
+                        item_id=(f"{task.key}-episodes-{start_episode:04d}-{start_episode + count:04d}"),
                         group_id=task.key,
                         payload={
                             "suite": self.config.suite,
@@ -156,6 +163,12 @@ class VlaArenaBenchmarkAdapter:
             str(self.config.settle_steps),
             "--safety-cost-threshold",
             str(self.config.safety_cost_threshold),
+            "--benchmark-root",
+            str(self.config.benchmark_root),
+            "--sdk-import-root",
+            str(kit_import_root()),
+            "--upstream-checksums",
+            str(self.config.upstream_checksums),
             "--action-representation",
             context.execution_contract.action_representation,
             "--queue-dir",
@@ -165,6 +178,8 @@ class VlaArenaBenchmarkAdapter:
         )
         if self.config.chunk_camera_rendering:
             command += ("--chunk-camera-rendering",)
+        if self.config.safety_cost_gating:
+            command += ("--safety-cost-gating",)
         if self.config.video_mode != "none":
             command += (
                 "--video-mode",
@@ -224,6 +239,7 @@ class VlaArenaBenchmarkAdapter:
                     "episodes": 0,
                     "successes": 0,
                     "raw_successes": 0,
+                    "safe_successes": 0,
                     "cost_sum": 0.0,
                 },
             )
@@ -238,18 +254,32 @@ class VlaArenaBenchmarkAdapter:
                 cost = float(record.metadata.get("cost", 0.0))
                 if not math.isfinite(cost) or cost < 0:
                     raise ValueError(f"invalid safety cost {cost!r} for {record.record_id!r}")
-                if self.suite_spec.safety_constrained:
-                    expected_success = raw_success and (cost <= self.config.safety_cost_threshold)
-                    if record.success != expected_success:
-                        raise ValueError(
-                            f"safety-gated success mismatch on {record.record_id!r}: "
-                            f"success={record.success}, raw={raw_success}, cost={cost}"
-                        )
-                elif record.success != raw_success:
-                    raise ValueError(f"non-safety suite success mismatch on {record.record_id!r}")
+                cost_reported = record.metadata.get("cost_reported")
+                if type(cost_reported) is not bool:
+                    raise ValueError(f"non-boolean cost_reported for {record.record_id!r}")
+                expected_success = episode_success(
+                    raw_success,
+                    cost=cost,
+                    cost_reported=cost_reported,
+                    gating=self.config.safety_cost_gating,
+                    threshold=self.config.safety_cost_threshold,
+                )
+                if record.success != expected_success:
+                    raise ValueError(
+                        f"success mismatch on {record.record_id!r}: success={record.success}, "
+                        f"raw={raw_success}, cost={cost}, gating={self.config.safety_cost_gating}"
+                    )
                 row["episodes"] += 1
                 row["successes"] += int(record.success)
                 row["raw_successes"] += int(raw_success)
+                row["safe_successes"] += int(
+                    safe_success(
+                        raw_success,
+                        cost=cost,
+                        cost_reported=cost_reported,
+                        threshold=self.config.safety_cost_threshold,
+                    )
+                )
                 row["cost_sum"] += cost
 
         rows = []
@@ -264,12 +294,14 @@ class VlaArenaBenchmarkAdapter:
                     "episodes": 0,
                     "successes": 0,
                     "raw_successes": 0,
+                    "safe_successes": 0,
                     "cost_sum": 0.0,
                 },
             )
             episodes = row["episodes"]
             row["success_rate"] = row["successes"] / episodes if episodes else 0.0
             row["raw_success_rate"] = row["raw_successes"] / episodes if episodes else 0.0
+            row["safe_success_rate"] = row["safe_successes"] / episodes if episodes else 0.0
             row["mean_cost"] = row["cost_sum"] / episodes if episodes else 0.0
             rows.append(row)
 
@@ -280,6 +312,7 @@ class VlaArenaBenchmarkAdapter:
             "suite_success_rate": suite_success_rate,
             "safety_constrained": self.suite_spec.safety_constrained,
             "safety_cost_threshold": self.config.safety_cost_threshold,
+            "safety_cost_gating": self.config.safety_cost_gating,
             "runtime_metrics": {
                 "inference_wait_s": inference_wait_s,
                 "episode_elapsed_s": episode_elapsed_s,
@@ -297,6 +330,7 @@ class VlaArenaBenchmarkAdapter:
             "dimension": self.suite_spec.dimension,
             "safety_constrained": self.suite_spec.safety_constrained,
             "safety_cost_threshold": self.config.safety_cost_threshold,
+            "safety_cost_gating": self.config.safety_cost_gating,
             "protocol": "vla-arena-v1",
             "bound_hint": "gpu_infer",
             "task_keys": [task.key for task in self.tasks],

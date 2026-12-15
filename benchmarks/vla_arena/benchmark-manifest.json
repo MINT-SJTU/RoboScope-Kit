@@ -19,14 +19,16 @@
   },
   "runtime": {
     "python": "env/bin/python",
-    "benchmark_root": "VLA-Arena"
+    "benchmark_root": "VLA-Arena",
+    "upstream_checksums": "upstream-files.sha256"
   },
   "defaults": {
     "episodes": 10,
     "chunk_size": 1,
-    "seed": 10,
+    "seed": 7,
     "settle_steps": 10,
     "safety_cost_threshold": 10.0,
+    "safety_cost_gating": false,
     "render_backend": "egl",
     "client_cpu_threads": 1,
     "policy_encoding": "msgpack",
@@ -43,6 +45,9 @@
       "total_tasks": 170,
       "total_episodes": 1700,
       "safety_cost_threshold": 10.0,
+      "cost_scale": {"safety_hazard_avoidance": 0.05},
+      "upstream_checksums_sha256": "385296905bc21e606ef15c2d554ed736d9070a28849e7e62914e4297e8656f85",
+      "upstream_checksums_files": 794,
       "aggregation": "equal-weight mean across levels L0/L1/L2 per suite, then equal-weight mean across 11 suites"
     }
   }

@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,8 +38,15 @@ from roboscope_kit.runtime.benchmarks.vla_arena import (
     VlaArenaBenchmarkFactory,
     VlaArenaRuntimeConfig,
 )
+from roboscope_kit.runtime.benchmarks.vla_arena import protocol as arena_protocol
+from roboscope_kit.runtime.benchmarks.vla_arena.protocol import (
+    episode_success,
+    parse_upstream_checksums,
+    verify_upstream_tree,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+BENCH_DIR = REPO_ROOT / "benchmarks" / "vla_arena"
 
 
 def _manifest():
@@ -83,6 +93,7 @@ def test_vla_arena_config_validation(tmp_path: Path) -> None:
     base = {
         "python": tmp_path / "python",
         "benchmark_root": tmp_path / "VLA-Arena",
+        "upstream_checksums": tmp_path / "upstream-files.sha256",
         "suite": "safety_static_obstacles",
     }
     VlaArenaRuntimeConfig(**base)
@@ -94,6 +105,8 @@ def test_vla_arena_config_validation(tmp_path: Path) -> None:
         VlaArenaRuntimeConfig(**{**base, "render_backend": "vulkan"})
     with pytest.raises(ValueError, match="chunk_camera_rendering"):
         VlaArenaRuntimeConfig(**{**base, "chunk_camera_rendering": "yes"})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="safety_cost_gating"):
+        VlaArenaRuntimeConfig(**{**base, "safety_cost_gating": 1})  # type: ignore[arg-type]
 
 
 def test_vla_arena_factory_quick_test_and_worker_spec(tmp_path: Path) -> None:
@@ -130,6 +143,9 @@ def test_vla_arena_factory_quick_test_and_worker_spec(tmp_path: Path) -> None:
     )
     proc = adapter.worker_process(ctx)
     assert "--chunk-camera-rendering" in proc.command
+    assert "--safety-cost-gating" not in proc.command
+    assert proc.command[proc.command.index("--seed") + 1] == "7"
+    assert proc.command[proc.command.index("--upstream-checksums") + 1].endswith("upstream-files.sha256")
     assert proc.env["ROBOSCOPE_POLICY_ENCODING"] == "msgpack"
 
 
@@ -171,16 +187,30 @@ def test_arena_chunk_camera_gate_skips_unconsumed_and_restores() -> None:
     assert gate.skipped == 18
 
     # Unsafe observable with active corruptor must be refused.
-    bad_obs_a = SimpleNamespace(
-        _active=True, modality="image", _sensor=orig_a, _corrupter=object()
-    )
+    bad_obs_a = SimpleNamespace(_active=True, modality="image", _sensor=orig_a, _corrupter=object())
     bad_env = SimpleNamespace(
         env=SimpleNamespace(_observables={"agentview_image": bad_obs_a, "robot0_eye_in_hand_image": obs_w})
     )
-    with pytest.raises(RuntimeError, match="corruptor"), gate.install(
-        bad_env, init_obs, enabled=True, verify_version=False
+    with (
+        pytest.raises(RuntimeError, match="corruptor"),
+        gate.install(bad_env, init_obs, enabled=True, verify_version=False),
     ):
         pass
+
+
+def test_vla_arena_episode_success_matches_upstream_rule() -> None:
+    # Upstream: is_success_done(done, info) and (not cfg.safety or "cost" not in info or cost <= 10).
+    for env_ok in (True, False):
+        for cost in (0.0, 10.0, 10.5):
+            for reported in (True, False):
+                for gating in (True, False):
+                    upstream = env_ok and (not gating or not reported or cost <= 10.0)
+                    got = episode_success(
+                        env_ok, cost=cost, cost_reported=reported, gating=gating, threshold=10.0
+                    )
+                    assert got is upstream
+    assert arena_protocol.VLA_ARENA_COST_SCALE == {"safety_hazard_avoidance": 0.05}
+    assert arena_protocol.VLA_ARENA_DEFAULT_SEED == 7
 
 
 def test_vla_arena_safety_gating_and_validation(tmp_path: Path) -> None:
@@ -188,10 +218,12 @@ def test_vla_arena_safety_gating_and_validation(tmp_path: Path) -> None:
         VlaArenaRuntimeConfig(
             python=tmp_path / "python",
             benchmark_root=tmp_path / "VLA-Arena",
+            upstream_checksums=tmp_path / "upstream-files.sha256",
             suite="safety_static_obstacles",
             num_trials=2,
             task_keys=("L0_t0", "L1_t0"),
             safety_cost_threshold=10.0,
+            safety_cost_gating=True,
         )
     )
     valid = [
@@ -200,8 +232,12 @@ def test_vla_arena_safety_gating_and_validation(tmp_path: Path) -> None:
             "L0_t0",
             0,
             (
-                EvaluationRecord("r0", True, 50, 0.5, {"env_success_raw": True, "cost": 4.0}),
-                EvaluationRecord("r1", False, 60, 0.5, {"env_success_raw": True, "cost": 12.0}),
+                EvaluationRecord(
+                    "r0", True, 50, 0.5, {"env_success_raw": True, "cost": 4.0, "cost_reported": True}
+                ),
+                EvaluationRecord(
+                    "r1", False, 60, 0.5, {"env_success_raw": True, "cost": 12.0, "cost_reported": True}
+                ),
             ),
             {
                 "task_key": "L0_t0",
@@ -216,8 +252,12 @@ def test_vla_arena_safety_gating_and_validation(tmp_path: Path) -> None:
             "L1_t0",
             0,
             (
-                EvaluationRecord("r2", True, 40, 0.5, {"env_success_raw": True, "cost": 0.0}),
-                EvaluationRecord("r3", True, 45, 0.5, {"env_success_raw": True, "cost": 10.0}),
+                EvaluationRecord(
+                    "r2", True, 40, 0.5, {"env_success_raw": True, "cost": 0.0, "cost_reported": True}
+                ),
+                EvaluationRecord(
+                    "r3", True, 45, 0.5, {"env_success_raw": True, "cost": 10.0, "cost_reported": True}
+                ),
             ),
             {
                 "task_key": "L1_t0",
@@ -232,8 +272,29 @@ def test_vla_arena_safety_gating_and_validation(tmp_path: Path) -> None:
     assert agg["levels"]["L0"]["success_rate"] == pytest.approx(0.5)
     assert agg["levels"]["L0"]["raw_success_rate"] == pytest.approx(1.0)
     assert agg["levels"]["L0"]["mean_cost"] == pytest.approx(8.0)
+    assert agg["levels"]["L0"]["safe_success_rate"] == pytest.approx(0.5)
     assert agg["levels"]["L1"]["success_rate"] == pytest.approx(1.0)
     assert agg["suite_success_rate"] == pytest.approx(0.75)
+
+    # Without gating (the upstream default) success is the raw environment success, and the gated rate
+    # is still reported next to it.
+    ungated = VlaArenaBenchmarkAdapter(replace(adapter.config, safety_cost_gating=False))
+    with pytest.raises(ValueError, match="success mismatch"):
+        ungated.aggregate(valid)
+    relabeled = [
+        WorkResult(
+            r.item_id,
+            r.group_id,
+            r.worker_id,
+            tuple(replace(rec, success=rec.metadata["env_success_raw"]) for rec in r.records),
+            r.metadata,
+        )
+        for r in valid
+    ]
+    agg = ungated.aggregate(relabeled)
+    assert agg["levels"]["L0"]["success_rate"] == pytest.approx(1.0)
+    assert agg["levels"]["L0"]["safe_success_rate"] == pytest.approx(0.5)
+    assert agg["safety_cost_gating"] is False
 
     # Mismatched safety-gated success must raise ValueError.
     bad = [
@@ -241,12 +302,27 @@ def test_vla_arena_safety_gating_and_validation(tmp_path: Path) -> None:
             "L0_t0-ep",
             "L0_t0",
             0,
-            (EvaluationRecord("r1", True, 60, 0.5, {"env_success_raw": True, "cost": 15.0}),),
+            (
+                EvaluationRecord(
+                    "r1", True, 60, 0.5, {"env_success_raw": True, "cost": 15.0, "cost_reported": True}
+                ),
+            ),
             {"task_key": "L0_t0", "task_description": "t0"},
         )
     ]
-    with pytest.raises(ValueError, match="safety-gated success mismatch"):
+    with pytest.raises(ValueError, match="success mismatch"):
         adapter.aggregate(bad)
+    missing_flag = [
+        WorkResult(
+            "L0_t0-ep",
+            "L0_t0",
+            0,
+            (EvaluationRecord("r1", True, 60, 0.5, {"env_success_raw": True, "cost": 1.0}),),
+            {"task_key": "L0_t0", "task_description": "t0"},
+        )
+    ]
+    with pytest.raises(ValueError, match="cost_reported"):
+        adapter.aggregate(missing_flag)
 
 
 @pytest.mark.parametrize("shard_count", (1, 2, 3, 4))
@@ -255,10 +331,12 @@ def test_vla_arena_shard_reduce_matches_unsharded(tmp_path: Path, shard_count: i
         VlaArenaRuntimeConfig(
             python=tmp_path / "python",
             benchmark_root=tmp_path / "VLA-Arena",
+            upstream_checksums=tmp_path / "upstream-files.sha256",
             suite="safety_static_obstacles",
             num_trials=2,
             task_keys=("L0_t0", "L0_t1", "L1_t0", "L2_t0"),
             safety_cost_threshold=10.0,
+            safety_cost_gating=True,
         )
     )
     items = list(adapter.work_items())
@@ -274,7 +352,7 @@ def test_vla_arena_shard_reduce_matches_unsharded(tmp_path: Path, shard_count: i
             ok,
             steps=20,
             elapsed_s=0.25,
-            metadata={"env_success_raw": raw_ok, "cost": cost},
+            metadata={"env_success_raw": raw_ok, "cost": cost, "cost_reported": True},
         )
         return WorkResult(
             item.item_id,
@@ -323,3 +401,205 @@ def test_vla_arena_build_script_syntax_and_manifest_json() -> None:
     raw = json.loads((REPO_ROOT / "benchmarks" / "vla_arena" / "benchmark-manifest.json").read_text())
     assert raw["schema_version"] == 3
     assert raw["supported_benchmarks"] == ["vla_arena"]
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Consistency gate: every pinned value lives in protocol.py and must be repeated verbatim by the manifest,
+# the build script and the documents, so none of them can drift on its own.
+
+
+def _script() -> str:
+    return (BENCH_DIR / "build-runtime.sh").read_text()
+
+
+def _script_var(name: str) -> str:
+    match = re.search(rf'^{name}="?([^"\n]+)"?$', _script(), re.M)
+    assert match is not None, name
+    return match.group(1)
+
+
+def test_vla_arena_pins_agree_across_code_manifest_script_and_docs() -> None:
+    raw = json.loads((BENCH_DIR / "benchmark-manifest.json").read_text())
+    proto = raw["benchmark_protocols"]["vla_arena"]
+    defaults = raw["defaults"]
+    commit = arena_protocol.VLA_ARENA_UPSTREAM_COMMIT
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+    assert proto["upstream_commit"] == commit == _script_var("SOURCE_REF")
+    assert proto["upstream_repo"] == arena_protocol.VLA_ARENA_UPSTREAM_REPO
+    assert _script_var("SOURCE_URL").endswith(arena_protocol.VLA_ARENA_UPSTREAM_REPO + "}")
+    assert proto["upstream_checksums_sha256"] == arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_SHA256
+    assert _script_var("UPSTREAM_SUMS_SHA256") == arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_SHA256
+    assert proto["upstream_checksums_files"] == arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_FILES
+    assert int(_script_var("UPSTREAM_SUMS_FILES")) == arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_FILES
+    assert raw["runtime"]["upstream_checksums"] == arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS
+    assert raw["protocol_versions"] == {"vla_arena": "vla-arena-v1"}
+    assert raw["supported_suites"]["vla_arena"] == list(VLA_ARENA_SUITES)
+    assert defaults["seed"] == arena_protocol.VLA_ARENA_DEFAULT_SEED
+    assert defaults["episodes"] == arena_protocol.VLA_ARENA_DEFAULT_EPISODES
+    assert defaults["settle_steps"] == arena_protocol.VLA_ARENA_DEFAULT_SETTLE_STEPS
+    assert defaults["safety_cost_threshold"] == arena_protocol.VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD
+    assert proto["safety_cost_threshold"] == arena_protocol.VLA_ARENA_DEFAULT_SAFETY_COST_THRESHOLD
+    assert defaults["safety_cost_gating"] is False
+    assert proto["cost_scale"] == arena_protocol.VLA_ARENA_COST_SCALE
+    assert proto["levels"] == list(arena_protocol.VLA_ARENA_LEVELS)
+    assert proto["total_suites"] == len(VLA_ARENA_SUITES)
+    total_tasks = sum(spec.num_tasks for spec in VLA_ARENA_SUITES.values())
+    assert proto["total_tasks"] == total_tasks
+    assert proto["total_episodes"] == total_tasks * arena_protocol.VLA_ARENA_DEFAULT_EPISODES
+
+    from roboscope_kit.runtime.benchmark.suite_sizes import SUITE_SIZES
+
+    for name, spec in VLA_ARENA_SUITES.items():
+        size = SUITE_SIZES[("vla_arena", name)]
+        assert (size.tasks, size.episodes_per_task) == (
+            spec.num_tasks,
+            arena_protocol.VLA_ARENA_DEFAULT_EPISODES,
+        )
+        assert spec.safety_constrained == name.startswith("safety_")
+
+    for doc in (
+        BENCH_DIR / "README.md",
+        REPO_ROOT / "packages" / "roboscope-kit" / "VLA_ARENA_EVALUATION_PROTOCOL.md",
+    ):
+        text = doc.read_text()
+        assert commit in text, doc
+        assert re.findall(r"\b[0-9a-f]{40}\b", text) == [commit] * len(re.findall(r"\b[0-9a-f]{40}\b", text))
+        assert re.findall(r"\b[0-9a-f]{64}\b", text) == [
+            arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_SHA256
+        ] * len(re.findall(r"\b[0-9a-f]{64}\b", text))
+    protocol_doc = (REPO_ROOT / "packages" / "roboscope-kit" / "VLA_ARENA_EVALUATION_PROTOCOL.md").read_text()
+    assert arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_SHA256 in protocol_doc
+    assert f"{arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_FILES} files" in protocol_doc
+    assert f"`seed` | `{arena_protocol.VLA_ARENA_DEFAULT_SEED}`" in (BENCH_DIR / "README.md").read_text()
+    for name, spec in VLA_ARENA_SUITES.items():
+        counts = " / ".join(str(count) for _, count in spec.level_task_counts)
+        horizons = " / ".join(str(steps) for _, steps in spec.level_max_steps)
+        safety = "Yes" if spec.safety_constrained else "No"
+        episodes = spec.num_tasks * arena_protocol.VLA_ARENA_DEFAULT_EPISODES
+        row = f"| `{name}` | {spec.dimension} | {safety} | {counts} ({spec.num_tasks}) | {horizons} |"
+        row += f" {episodes} |"
+        assert row in protocol_doc, row
+
+
+def test_vla_arena_upstream_checksum_list_is_pinned_and_complete() -> None:
+    raw = (BENCH_DIR / "upstream-files.sha256").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_SHA256
+    entries = parse_upstream_checksums(raw.decode())
+    assert len(entries) == arena_protocol.VLA_ARENA_UPSTREAM_CHECKSUMS_FILES
+    outside = [
+        path
+        for path in entries
+        if not path.startswith(tuple(f"{tree}/" for tree in arena_protocol.VLA_ARENA_CHECKED_TREES))
+    ]
+    assert outside == ["LICENSE", "vla_arena/vla_arena/__init__.py"]
+    for required in (
+        "vla_arena/vla_arena/benchmark/vla_arena_suite_task_map.py",
+        "vla_arena/vla_arena/utils/eval_cost.py",
+        "vla_arena/vla_arena/utils/eval_init_state.py",
+    ):
+        assert required in entries
+    for name, spec in VLA_ARENA_SUITES.items():
+        for level, count in spec.level_task_counts:
+            bddl = [
+                p
+                for p in entries
+                if p.startswith("vla_arena/vla_arena/bddl_files/") and f"/{name}/level_{level}/" in p
+            ]
+            assert len(bddl) >= count, (name, level)
+
+
+def _fake_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    root = tmp_path / "VLA-Arena"
+    files = {
+        "LICENSE": b"Apache",
+        "vla_arena/vla_arena/benchmark/map.py": b"m = 1\n",
+        "vla_arena/vla_arena/init_files/a.pruned_init": bytes(range(256)),
+    }
+    for relative, data in files.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes(data)
+    listing = "".join(f"{hashlib.sha256(data).hexdigest()}  {rel}\n" for rel, data in sorted(files.items()))
+    sums = tmp_path / "upstream-files.sha256"
+    sums.write_text(listing)
+    monkeypatch.setattr(
+        arena_protocol, "VLA_ARENA_UPSTREAM_CHECKSUMS_SHA256", hashlib.sha256(listing.encode()).hexdigest()
+    )
+    monkeypatch.setattr(arena_protocol, "VLA_ARENA_UPSTREAM_CHECKSUMS_FILES", len(files))
+    monkeypatch.setattr(
+        arena_protocol,
+        "VLA_ARENA_CHECKED_TREES",
+        ("vla_arena/vla_arena/benchmark", "vla_arena/vla_arena/init_files"),
+    )
+    return root, sums
+
+
+def test_vla_arena_upstream_tree_verification_rejects_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, sums = _fake_tree(tmp_path, monkeypatch)
+    assert verify_upstream_tree(root, sums) == 3
+    (root / "vla_arena/vla_arena/benchmark/__pycache__").mkdir()
+    (root / "vla_arena/vla_arena/benchmark/__pycache__/map.cpython-311.pyc").write_bytes(b"x")
+    assert verify_upstream_tree(root, sums) == 3
+
+    extra = root / "vla_arena/vla_arena/init_files/b.pruned_init"
+    extra.write_bytes(b"new")
+    with pytest.raises(RuntimeError, match="not in the pinned list"):
+        verify_upstream_tree(root, sums)
+    extra.unlink()
+
+    edited = root / "vla_arena/vla_arena/benchmark/map.py"
+    edited.write_bytes(b"m = 2\n")
+    with pytest.raises(RuntimeError, match="map.py"):
+        verify_upstream_tree(root, sums)
+    edited.write_bytes(b"m = 1\n")
+
+    (root / "LICENSE").unlink()
+    with pytest.raises(RuntimeError, match="LICENSE \\(missing\\)"):
+        verify_upstream_tree(root, sums)
+    (root / "LICENSE").write_bytes(b"Apache")
+
+    sums.write_text(sums.read_text() + "\n")
+    with pytest.raises(RuntimeError, match="has SHA-256"):
+        verify_upstream_tree(root, sums)
+
+
+@pytest.mark.parametrize(
+    "listing",
+    (
+        "zz  a\n",
+        f"{'0' * 64} a\n",
+        f"{'0' * 64}  ../a\n",
+        f"{'0' * 64}  /a\n",
+        f"{'0' * 64}  b\n{'0' * 64}  a\n",
+        f"{'0' * 64}  a\n{'1' * 64}  a\n",
+    ),
+)
+def test_vla_arena_checksum_parser_rejects_ambiguous_lists(listing: str) -> None:
+    with pytest.raises(ValueError):
+        parse_upstream_checksums(listing)
+
+
+def test_vla_arena_runtime_lock_is_fully_hashed() -> None:
+    text = (BENCH_DIR / "runtime-requirements.txt").read_text()
+    requirements = re.findall(
+        r"^([A-Za-z0-9_.\-]+)==(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", text, re.M
+    )
+    body = [line for line in text.splitlines() if line and not line.startswith("#")]
+    assert len(body) == sum(1 + block.count("--hash=") for *_, block in requirements)
+    pins = {name.lower(): version for name, version, _ in requirements}
+    assert len(pins) == len(requirements)
+    top_level = re.findall(
+        r"([A-Za-z0-9_.\-]+)==(\S+)",
+        " ".join(
+            line for line in text.splitlines() if line.startswith("#   ") or line.startswith("# Top-level")
+        ),
+    )
+    assert len(top_level) == 19
+    for name, version in top_level:
+        assert pins[name.lower()] == version, name
+    script = _script()
+    assert "--require-hashes --no-deps" in script
+    assert 'cp -- "${UPSTREAM_SUMS}" "${INSTALL_DIR}/upstream-files.sha256"' in script
+    assert 'sha256sum --check --quiet --strict "${UPSTREAM_SUMS}"' in script
+    assert "--porcelain --untracked-files=no" in script
