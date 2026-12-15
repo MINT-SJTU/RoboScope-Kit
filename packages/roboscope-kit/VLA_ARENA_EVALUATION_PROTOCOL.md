@@ -105,8 +105,16 @@ values. Sharded runs reduce identically via `shard_reduce._merge_vla_arena_resul
 
 ## 7. Public Baseline Policy Example
 
-A public reference Policy for `VLA-Arena/openvla-7b-oft-finetuned-vla-arena` (MIT, revision
-`c553bf1d163f5717ada47030933948f4321a60cf`) is provided in
+A public reference Policy for `VLA-Arena/openvla-7b-oft-finetuned-vla-arena` (MIT, pinned by revision and
+per-file SHA-256 in `examples/vla_arena_openvla_oft/checkpoint-manifest.json`) is provided in
 [`examples/vla_arena_openvla_oft/`](../../examples/vla_arena_openvla_oft/README.md), including a
 SHA-256 checkpoint downloader (`download_checkpoint.py`), the `float64` Policy adapter
 (`openvla_oft_policy.py`), and a full 11-suite / 33-cell native comparison script (`compare_native.py`).
+
+Note on per-task RNG seeding: upstream `evaluator.py` seeds `np.random` once at process startup (`seed=7`)
+and carries the global stream across tasks and suites into each `env.reset()`. Because MuJoCo static fixture
+placements (e.g., `safety_state_preservation` cabinet poses) and kinematic `moving_objects` motion anchors
+(e.g., `safety_dynamic_obstacles`) are sampled during `env.reset()` and are not overwritten by
+`env.set_init_state(qpos)`, outcomes on those tasks depend on the `np.random` state at `env.reset()`.
+The Kit Worker seeds `np.random` and `random` per task on environment creation so parallel multi-worker and
+sharded runs remain deterministic and independent of worker scheduling order.
