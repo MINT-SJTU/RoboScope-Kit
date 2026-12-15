@@ -126,11 +126,19 @@ def test_episode_control_and_capabilities_validation() -> None:
     assert ActionChunk.from_dict(c_no_img.to_dict()).observe_images is False
     assert "observe_images" not in ActionChunk(np.zeros(14, dtype=np.float32)).to_dict()
 
+    for bench in ("robodojo", "libero", "libero_plus", "libero_pro"):
+        caps = PolicyCapabilities(
+            supported_benchmarks=(bench,),
+            required_features=("state.proprioception",),
+            interactive_benchmarks=(bench,),
+        )
+        assert caps.interactive_benchmarks == (bench,)
+
     with pytest.raises(ValueError, match="interactive benchmarks"):
         PolicyCapabilities(
-            supported_benchmarks=("libero",),
-            required_features=("state.joints",),
-            interactive_benchmarks=("libero",),
+            supported_benchmarks=("toy",),
+            required_features=("state.proprioception",),
+            interactive_benchmarks=("toy",),
         )
     with pytest.raises(ValueError, match="cannot combine"):
         PolicyCapabilities(
@@ -828,3 +836,346 @@ def test_strict_on_demand_observe_does_not_double_render(monkeypatch: pytest.Mon
     # 1 initial render at step 0 + 1 render per step (steps 1 and 2) = 3 total (no extra render on observe).
     assert env.obs_manager.render_calls == 3
     assert client.seen_images == [True, False, False, True]
+
+
+def test_libero_adapters_pass_interactive_flag(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmark import WorkerContext
+    from roboscope_kit.runtime.benchmarks.libero.adapter import (
+        LiberoBenchmarkAdapter,
+        LiberoRuntimeConfig,
+    )
+    from roboscope_kit.runtime.benchmarks.libero_plus.adapter import (
+        LiberoPlusBenchmarkAdapter,
+        LiberoPlusRuntimeConfig,
+    )
+    from roboscope_kit.runtime.benchmarks.libero_pro.adapter import (
+        LiberoProBenchmarkAdapter,
+        LiberoProRuntimeConfig,
+    )
+
+    libero_home = tmp_path / "LIBERO"
+    (libero_home / "libero" / "libero").mkdir(parents=True)
+    contract = PolicyExecutionContract(
+        benchmark="libero",
+        action_representation="libero.delta-eef-v1",
+        action_representation_source="policy",
+        observation_stride=1,
+        observation_stride_source="safe_default",
+        step_observation_updates=False,
+        interactive=True,
+        eval_mode="strict",
+    )
+    ctx = WorkerContext(
+        worker_id=0,
+        gpu_slot=0,
+        gpu_device="0",
+        replica_id=0,
+        replica_port=0,
+        replica_socket=tmp_path / "p.sock",
+        queue_dir=tmp_path / "q",
+        state_dir=tmp_path / "s",
+        output_dir=tmp_path / "o",
+        execution_contract=contract,
+    )
+    spec = LiberoBenchmarkAdapter(
+        LiberoRuntimeConfig(
+            python=Path("/bin/python"),
+            libero_home=libero_home,
+            libero_config_path=tmp_path / "cfg" / "config.yaml",
+            suite="libero_spatial",
+            num_tasks=1,
+            num_trials=1,
+        )
+    ).worker_process(ctx)
+    assert "--interactive-policy" in spec.command
+
+    plus_spec = LiberoPlusBenchmarkAdapter(
+        LiberoPlusRuntimeConfig(
+            python=Path("/bin/python"),
+            libero_home=libero_home,
+            libero_config_path=tmp_path / "cfg" / "config.yaml",
+            suite="libero_spatial",
+            num_tasks=1,
+            num_trials=1,
+        )
+    ).worker_process(ctx)
+    assert "--interactive-policy" in plus_spec.command
+
+    pro_spec = LiberoProBenchmarkAdapter(
+        LiberoProRuntimeConfig(
+            python=Path("/bin/python"),
+            libero_home=libero_home,
+            libero_config_path=tmp_path / "cfg" / "config.yaml",
+            suite="libero_spatial_object",
+            num_tasks=1,
+            num_trials=1,
+        )
+    ).worker_process(ctx)
+    assert "--interactive-policy" in pro_spec.command
+
+
+def test_libero_worker_interactive_observe_on_demand_and_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    from roboscope_kit.runtime.benchmarks.libero import camera as libero_camera
+    from roboscope_kit.runtime.benchmarks.libero import worker as libero_worker
+
+    monkeypatch.setattr(libero_camera, "_verify_robosuite_version", lambda: None)
+    render_counts = {"agentview_image": 0, "robot0_eye_in_hand_image": 0}
+
+    class _Obs:
+        _active = True
+        modality = "image"
+        _corrupter = None
+        _filter = None
+        _delayer = None
+        _delay = 0
+        _current_delay = 0.0
+
+        def __init__(self, name: str) -> None:
+            self._name = name
+            self._sensor = self._render
+
+        def _render(self, _obs_cache: Any) -> np.ndarray:
+            render_counts[self._name] += 1
+            return np.full((8, 8, 3), render_counts[self._name], dtype=np.uint8)
+
+    class _InnerEnv:
+        done = False
+
+        def __init__(self) -> None:
+            self._observables = {
+                "agentview_image": _Obs("agentview_image"),
+                "robot0_eye_in_hand_image": _Obs("robot0_eye_in_hand_image"),
+            }
+            self._obs_cache: dict[str, Any] = {}
+            self.sim = None
+            self.robots: list[Any] = []
+
+    class _FakeLiberoEnv:
+        def __init__(self) -> None:
+            self.env = _InnerEnv()
+            self.steps = 0
+
+        def _make_obs(self) -> dict[str, np.ndarray]:
+            return {
+                "agentview_image": self.env._observables["agentview_image"]._sensor({}),
+                "robot0_eye_in_hand_image": self.env._observables["robot0_eye_in_hand_image"]._sensor({}),
+                "robot0_eef_pos": np.array([0.0, 0.0, 1.0], dtype=np.float32),
+                "robot0_eef_quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+                "robot0_gripper_qpos": np.array([0.04, -0.04], dtype=np.float32),
+                "robot0_joint_pos": np.zeros(7, dtype=np.float32),
+            }
+
+        def reset(self) -> None:
+            pass
+
+        def set_init_state(self, _state: Any) -> dict[str, np.ndarray]:
+            return self._make_obs()
+
+        def step(self, _action: Any):
+            self.steps += 1
+            return self._make_obs(), 0.0, False, {}
+
+    class _FakePolicyQueue:
+        def __init__(self) -> None:
+            self.seen_images_omitted: list[bool] = []
+            self.outcomes: list[dict[str, Any]] = []
+            self.ended = False
+            self._answers = iter(
+                [
+                    ActionChunk(np.zeros(7, dtype=np.float32), observe_images=False),
+                    ActionChunk(np.zeros(7, dtype=np.float32), observe_images=False),
+                    EpisodeControl("observe"),
+                    EpisodeControl("finish"),
+                ]
+            )
+
+        def reset(self, _ctx: EpisodeContext) -> None:
+            pass
+
+        def act_interactive(
+            self,
+            _obs: dict,
+            _desc: str,
+            _step: int,
+            *,
+            images_omitted: bool,
+            kinematics: dict[str, Any] | None = None,
+        ):
+            assert kinematics is not None
+            self.seen_images_omitted.append(images_omitted)
+            return next(self._answers)
+
+        def episode_outcome(self, outcome: dict[str, Any]) -> None:
+            self.outcomes.append(dict(outcome))
+
+        def end_episode(self) -> None:
+            self.ended = True
+
+    env = _FakeLiberoEnv()
+    runtime = libero_worker.TaskRuntime(
+        task_id=0,
+        task_description="pick up the bowl",
+        initial_states=np.zeros((1, 1), dtype=np.float32),
+        env=env,
+    )
+    queue = _FakePolicyQueue()
+    counters = {"camera_renders": 0, "camera_renders_skipped": 0}
+    success, steps, _elapsed, _frames = libero_worker.run_episode(
+        runtime,
+        queue,  # type: ignore[arg-type]
+        0,
+        max_steps=10,
+        settle_steps=2,
+        save_frames=False,
+        interactive=True,
+        camera_counters=counters,
+    )
+    assert success is False
+    assert steps == 2
+    assert queue.seen_images_omitted == [False, True, True, False]
+    # 2 cameras skipped during settle step 0 (2) + 2 motion steps with observe_images=False (4) = 6 skipped.
+    assert counters["camera_renders_skipped"] == 6
+    # 2 cameras rendered on final settle step (2) + 2 on EpisodeControl("observe") (2) = 4 renders.
+    assert counters["camera_renders"] == 4
+    assert queue.outcomes == [{"success": False, "steps": 2, "max_steps": 10}]
+    assert queue.ended is True
+
+
+def test_pear_and_fast_rua_example_helpers(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    for subdir in ("examples/pear", "examples/fast_rua"):
+        path = str(repo_root / subdir)
+        if path not in sys.path:
+            sys.path.insert(0, path)
+
+    import fast_rua_policy
+    import motion_controller
+    import pear_policy
+
+    # PEAR / TurboRUA Policy.load() validates capabilities (including 512x512 image_sizes)
+    pear = pear_policy.PearPolicy(
+        pear_policy.parse_args(["--output-dir", str(tmp_path / "pear-out"), "--image-size", "512"])
+    )
+    pear_caps = pear.load(
+        SessionContext(
+            session_id="s-pear",
+            checkpoint_path=str(tmp_path),
+            benchmark=get_benchmark_spec(BenchmarkName.LIBERO, "libero_spatial"),
+        )
+    )
+    assert pear_caps.interactive_benchmarks == ("libero", "libero_plus", "libero_pro")
+    assert pear_caps.image_sizes == {
+        "images.primary": ((512, 512),),
+        "images.wrist": ((512, 512),),
+    }
+
+    # FastRUAPolicy.load() validates RoboDojo capabilities
+    fake_fast_rua = tmp_path / "Fast-RUA"
+    (fake_fast_rua / "harness" / "src").mkdir(parents=True)
+    fast_rua = fast_rua_policy.FastRUAPolicy(
+        fast_rua_policy.parse_args(
+            [
+                "--fast-rua-dir",
+                str(fake_fast_rua),
+                "--output-dir",
+                str(tmp_path / "fast-rua-out"),
+            ]
+        )
+    )
+    fast_rua_caps = fast_rua.load(
+        SessionContext(
+            session_id="s-fast-rua",
+            checkpoint_path=str(tmp_path),
+            benchmark=get_benchmark_spec(BenchmarkName.ROBODOJO, "arx_x5"),
+        )
+    )
+    assert fast_rua_caps.interactive_benchmarks == ("robodojo",)
+    assert fast_rua_caps.action_representations == {"robodojo": "robodojo.x5-joint-v1"}
+
+    # PEAR / TurboRUA JSON parsing & controller math
+    raw_reply = (
+        "<think>Move right and down.</think>\n"
+        '```json\n{"arm": {"x": 5.0, "y": -2.0, "z": -3.0, "roll": 0.0, "pitch": 0.0, "yaw": 0.1}, '
+        '"gripper": {"width": 0.0}}\n```'
+    )
+    parsed = pear_policy.parse_action_json(raw_reply)
+    assert parsed["arm"]["x"] == 5.0
+    assert parsed["gripper"]["width"] == 0.0
+
+    prompt = pear_policy.build_system_prompt("pick up the left bowl", mirror_left_right=True)
+    assert "pick up the right bowl" in prompt
+    assert "## ENVIRONMENT" in prompt
+
+    proprio = np.zeros(16, dtype=np.float32)
+    proprio[0:3] = [-0.46, 0.0, 1.112]
+    proprio[3:7] = [0.0, 0.0, 0.0, 1.0]
+    proprio[7:9] = [0.04, -0.04]
+    kin = {
+        "base_pos": [-0.56, 0.0, 0.912],
+        "base_rot": np.eye(3).tolist(),
+        "eef_vel": [0.0, 0.0, 0.0],
+        "eef_ang_vel": [0.0, 0.0, 0.0],
+        "gripper_opening": 1.0,
+        "joint_margin": 1.0,
+    }
+    state = motion_controller.format_state(proprio, kin)
+    assert state["arm"]["x"] == 10.0
+    assert state["arm"]["z"] == 20.0
+    assert state["gripper"]["width"] == 8.0
+
+    ctrl = motion_controller.LiberoMotionController(proprio, kin, parsed)
+    act = ctrl.next_native_action()
+    assert act.shape == (7,)
+    assert act[0] > 0.0 and act[1] < 0.0 and act[2] < 0.0 and act[6] == 0.0
+
+    # Fast-RUA observation & action conversion
+    action_vec = fast_rua_policy.action_dict_to_vector(
+        {
+            "left_arm_joint_state": [1, 2, 3, 4, 5, 6],
+            "left_ee_joint_state": [0.5],
+            "right_arm_joint_state": [7, 8, 9, 10, 11, 12],
+            "right_ee_joint_state": [0.25],
+        }
+    )
+    assert action_vec.shape == (14,)
+    assert action_vec[6] == pytest.approx(0.5)
+    assert action_vec[13] == pytest.approx(0.25)
+
+    obs = Observation(
+        episode_id="ep-1",
+        step=0,
+        features={
+            "images.head": np.zeros((4, 4, 3), dtype=np.uint8),
+            "images.left_wrist": np.zeros((4, 4, 3), dtype=np.uint8),
+            "images.right_wrist": np.zeros((4, 4, 3), dtype=np.uint8),
+            "state.joints": np.zeros(14, dtype=np.float32),
+            "state.ee_pose": np.zeros(14, dtype=np.float32),
+            "language.instruction": "stack blocks",
+        },
+        metadata={
+            "robodojo_status": {"step": 0, "step_limit": 200},
+            "robodojo_native": {
+                "state": {
+                    "left_arm_joint_state": np.zeros(6, dtype=np.float32),
+                    "left_ee_joint_state": np.ones(1, dtype=np.float32),
+                    "right_arm_joint_state": np.zeros(6, dtype=np.float32),
+                    "right_ee_joint_state": np.ones(1, dtype=np.float32),
+                    "left_ee_pose": np.zeros(7, dtype=np.float32),
+                    "right_ee_pose": np.zeros(7, dtype=np.float32),
+                },
+                "vision": {
+                    "cam_head": {
+                        "approximate_depth": np.ones((4, 4), dtype=np.uint16),
+                        "depth": np.ones((4, 4)),
+                    },
+                    "cam_left_wrist": {"approximate_depth": np.ones((4, 4), dtype=np.uint16)},
+                },
+                "other": {},
+            },
+        },
+    )
+    converted = fast_rua_policy.observation_to_fast_rua(obs, head_depth=True)
+    assert "approximate_depth" in converted["vision"]["cam_head"]
+    assert "depth" not in converted["vision"]["cam_head"]
+    assert "approximate_depth" not in converted["vision"]["cam_left_wrist"]
+    assert converted["additional_info"]["rua_harness"]["step_limit"] == 200

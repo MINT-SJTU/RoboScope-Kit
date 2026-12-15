@@ -224,6 +224,8 @@ class LiberoBenchmarkAdapter:
             command += ("--trace-dir", str(context.output_dir / "trace"))
         if self.config.repeats > 1:
             command += ("--repeats", str(self.config.repeats))
+        if getattr(context.execution_contract, "interactive", False):
+            command += ("--interactive-policy",)
         image_sizes = context.execution_contract.image_sizes
         for feature, flag in (("images.primary", "--primary-size"), ("images.wrist", "--wrist-size")):
             if feature in image_sizes:

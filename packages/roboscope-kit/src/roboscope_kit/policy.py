@@ -230,12 +230,15 @@ class PolicyCapabilities:
             raise ValueError("step observation update benchmarks must be unique")
         if set(self.step_observation_updates) - set(self.supported_benchmarks):
             raise ValueError("step observation updates contain an unsupported benchmark")
+        supported_interactive = {"robodojo", "libero", "libero_plus", "libero_pro"}
         if (
             len(set(self.interactive_benchmarks)) != len(self.interactive_benchmarks)
-            or set(self.interactive_benchmarks) - {"robodojo"}
+            or set(self.interactive_benchmarks) - supported_interactive
             or set(self.interactive_benchmarks) - set(self.supported_benchmarks)
         ):
-            raise ValueError("interactive benchmarks must be declared supported RoboDojo entries")
+            raise ValueError(
+                "interactive benchmarks must be declared supported interactive benchmark entries"
+            )
         if self.interactive_benchmarks and (
             set(self.interactive_benchmarks) & set(self.step_observation_updates)
             or self.max_batch_size != 1
