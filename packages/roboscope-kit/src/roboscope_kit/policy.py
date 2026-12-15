@@ -99,6 +99,7 @@ class Observation:
     step: int
     features: dict[str, Any]
     timestamp_s: float | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.episode_id:
@@ -113,6 +114,7 @@ class Observation:
             step=int(value["step"]),
             features=dict(value["features"]),
             timestamp_s=float(value["timestamp_s"]) if value.get("timestamp_s") is not None else None,
+            metadata=dict(value.get("metadata") or {}),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -121,12 +123,14 @@ class Observation:
             "step": self.step,
             "features": self.features,
             "timestamp_s": self.timestamp_s,
+            "metadata": self.metadata,
         }
 
 
 @dataclass(frozen=True)
 class ActionChunk:
     actions: np.ndarray
+    observe_images: bool = True
 
     def __post_init__(self) -> None:
         if not np.issubdtype(self.actions.dtype, np.number):
@@ -135,13 +139,35 @@ class ActionChunk:
             raise ValueError("actions must be one action vector or a two-dimensional action chunk")
         if self.actions.shape[0] == 0:
             raise ValueError("actions cannot be empty")
+        if not isinstance(self.observe_images, bool):
+            raise TypeError("observe_images must be a boolean")
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> ActionChunk:
-        return cls(actions=np.asarray(value["actions"]))
+        return cls(
+            actions=np.asarray(value["actions"]),
+            observe_images=bool(value.get("observe_images", True)),
+        )
 
     def to_dict(self) -> dict[str, Any]:
-        return {"actions": self.actions}
+        payload: dict[str, Any] = {"actions": self.actions}
+        if not self.observe_images:
+            payload["observe_images"] = False
+        return payload
+
+
+@dataclass(frozen=True)
+class EpisodeControl:
+    """An interactive policy is waiting, requesting images, or has finished."""
+
+    kind: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("wait", "finish", "observe"):
+            raise ValueError("episode control must be 'wait', 'finish', or 'observe'")
+
+    def to_dict(self) -> dict[str, str]:
+        return {"kind": self.kind}
 
 
 @dataclass(frozen=True)
@@ -154,6 +180,8 @@ class PolicyCapabilities:
     action_representations: dict[str, str] = field(default_factory=dict)
     observation_strides: dict[str, int] = field(default_factory=dict)
     step_observation_updates: tuple[str, ...] = ()
+    interactive_benchmarks: tuple[str, ...] = ()
+    max_workers_per_replica: int | None = None
     coalesce_action_requests: bool = False
     # Camera sizes the Policy accepts, most preferred first, as (height, width); ``ANY_SIZE`` last
     # accepts the benchmark's canonical size. A list applies to every image feature, a dict to the
@@ -202,6 +230,22 @@ class PolicyCapabilities:
             raise ValueError("step observation update benchmarks must be unique")
         if set(self.step_observation_updates) - set(self.supported_benchmarks):
             raise ValueError("step observation updates contain an unsupported benchmark")
+        if (
+            len(set(self.interactive_benchmarks)) != len(self.interactive_benchmarks)
+            or set(self.interactive_benchmarks) - {"robodojo"}
+            or set(self.interactive_benchmarks) - set(self.supported_benchmarks)
+        ):
+            raise ValueError("interactive benchmarks must be declared supported RoboDojo entries")
+        if self.interactive_benchmarks and (
+            set(self.interactive_benchmarks) & set(self.step_observation_updates)
+            or self.max_batch_size != 1
+            or self.coalesce_action_requests
+        ):
+            raise ValueError("interactive policies cannot combine with step updates or request batching")
+        if self.max_workers_per_replica is not None and (
+            isinstance(self.max_workers_per_replica, bool) or self.max_workers_per_replica < 1
+        ):
+            raise ValueError("max_workers_per_replica must be a positive integer")
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> PolicyCapabilities:
@@ -225,6 +269,12 @@ class PolicyCapabilities:
                 for name, stride in (value.get("observation_strides") or {}).items()
             },
             step_observation_updates=tuple(str(item) for item in value.get("step_observation_updates", ())),
+            interactive_benchmarks=tuple(str(item) for item in value.get("interactive_benchmarks", ())),
+            max_workers_per_replica=(
+                int(value["max_workers_per_replica"])
+                if value.get("max_workers_per_replica") is not None
+                else None
+            ),
             image_sizes=value.get("image_sizes"),
             coalesce_action_requests=value.get("coalesce_action_requests") is True,
             policy_name=value.get("policy_name"),
@@ -243,6 +293,16 @@ class PolicyCapabilities:
             "observation_strides": dict(self.observation_strides),
             "step_observation_updates": list(self.step_observation_updates),
             **(
+                {"interactive_benchmarks": list(self.interactive_benchmarks)}
+                if self.interactive_benchmarks
+                else {}
+            ),
+            **(
+                {"max_workers_per_replica": self.max_workers_per_replica}
+                if self.max_workers_per_replica is not None
+                else {}
+            ),
+            **(
                 {"image_sizes": image_sizes_to_dict(self.image_sizes)}
                 if self.image_sizes is not None
                 else {}
@@ -260,6 +320,7 @@ class PolicyExecutionContract:
     observation_stride: int = 1
     observation_stride_source: str = "safe_default"
     step_observation_updates: bool = False
+    interactive: bool = False
     eval_mode: str = DEFAULT_EVAL_MODE
     active_fast_optimizations: tuple[str, ...] = ()
     # Image features rendered at a size other than the benchmark's canonical one, as (height, width).
@@ -278,6 +339,7 @@ class PolicyExecutionContract:
             "observation_stride": self.observation_stride,
             "observation_stride_source": self.observation_stride_source,
             "step_observation_updates": self.step_observation_updates,
+            "interactive": self.interactive,
             "eval_mode": self.eval_mode,
             "active_fast_optimizations": list(self.active_fast_optimizations),
             "image_sizes": {feature: list(size) for feature, size in sorted(self.image_sizes.items())},
@@ -325,6 +387,7 @@ def negotiate_policy_action_contract(
             "policy" if benchmark.name in capabilities.observation_strides else "safe_default"
         ),
         step_observation_updates=benchmark.name in capabilities.step_observation_updates,
+        interactive=benchmark.name in capabilities.interactive_benchmarks,
         eval_mode=eval_mode,
         active_fast_optimizations=active_fast_optimizations,
         image_sizes=negotiate_image_sizes(benchmark, capabilities.image_sizes, camera_support),
@@ -361,16 +424,26 @@ def validate_observation(
     unknown = sorted(set(observation.features) - set(specs))
     if unknown:
         raise ValueError(f"observation contains undeclared benchmark features: {', '.join(unknown)}")
+    images_omitted = (
+        bool(observation.metadata.get("images_omitted"))
+        and benchmark.name in capabilities.interactive_benchmarks
+    )
     missing_benchmark_features = sorted(
         feature.name
         for feature in benchmark.features
-        if feature.required and feature.name not in observation.features
+        if feature.required
+        and feature.name not in observation.features
+        and not (images_omitted and feature.kind is FeatureKind.IMAGE)
     )
     if missing_benchmark_features:
         raise ValueError(
             f"observation is missing required benchmark features: {', '.join(missing_benchmark_features)}"
         )
-    missing = sorted(set(capabilities.required_features) - set(observation.features))
+    missing = sorted(
+        name
+        for name in set(capabilities.required_features) - set(observation.features)
+        if not (images_omitted and specs[name].kind is FeatureKind.IMAGE)
+    )
     if missing:
         raise ValueError(f"observation is missing required policy features: {', '.join(missing)}")
     for name, value in observation.features.items():
@@ -430,12 +503,26 @@ class Policy(ABC):
         raise NotImplementedError("Policy.observe must be implemented when step updates are declared")
 
     @abstractmethod
-    def act(self, observation: Observation) -> ActionChunk:
+    def act(self, observation: Observation) -> ActionChunk | EpisodeControl:
         """Produce one action or an action chunk for a canonical observation."""
 
+    def poll(self, episode_id: str) -> ActionChunk | EpisodeControl:
+        """Poll an interactive episode without delivering a new observation."""
+        raise NotImplementedError("interactive policies must implement poll()")
+
+    def episode_outcome(self, episode_id: str, outcome: dict[str, Any]) -> None:
+        """Receive the simulator's final verdict for an interactive episode."""
+        raise NotImplementedError("interactive policies must implement episode_outcome()")
+
     def act_batch(self, observations: tuple[Observation, ...]) -> tuple[ActionChunk, ...]:
-        """Produce actions for a batch; override to use native model batching."""
-        return tuple(self.act(observation) for observation in observations)
+        """Produce batched actions; interactive policies use act() and poll() instead."""
+        actions = []
+        for observation in observations:
+            action = self.act(observation)
+            if not isinstance(action, ActionChunk):
+                raise TypeError("Policy.act_batch() requires ActionChunk values")
+            actions.append(action)
+        return tuple(actions)
 
     def end_episode(self, episode_id: str) -> None:
         """Release all mutable state owned by a completed episode."""

@@ -471,8 +471,11 @@ class InferencePool:
         if managed.spec.ready_socket is not None:
             wait_socket(managed.spec.ready_socket, managed.process, ready_timeout_s)
         self.adapter.initialize_replica(context)
-        if self.cuda_mps is not None:
-            # The loaded Policy holds a CUDA context, so it must be an MPS client now.
+        contract_fn = getattr(self.adapter, "execution_contract", None)
+        contract = contract_fn() if callable(contract_fn) else None
+        if self.cuda_mps is not None and not getattr(contract, "interactive", False):
+            # Non-interactive GPU policies hold a CUDA context and must attach to MPS.
+            # Interactive RUA policies are often API-driven CPU processes sharing MPS GPUs with workers.
             self.cuda_mps.require_attached(managed.process.pid)
 
     def _healthcheck(self, replica_id: int) -> None:

@@ -1,0 +1,830 @@
+# Copyright 2026 RoboScope Team
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for interactive policy protocol, RoboDojo interactive loop, autotune cap, and PyRUA helpers."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import numpy as np
+import pytest
+
+from roboscope_kit import (
+    ActionChunk,
+    BenchmarkName,
+    EpisodeContext,
+    EpisodeControl,
+    Observation,
+    Policy,
+    PolicyCapabilities,
+    PolicyClient,
+    PolicyServer,
+    PolicyState,
+    SessionContext,
+    get_benchmark_spec,
+)
+from roboscope_kit.client import PolicyRemoteError
+from roboscope_kit.policy import PolicyExecutionContract
+from roboscope_kit.runtime.benchmark.adapters import WorkerContext
+from roboscope_kit.runtime.benchmark.autotune import (
+    AutotuneBounds,
+    AutotuneLimits,
+    BenchmarkAutotuneController,
+)
+from roboscope_kit.runtime.benchmark.policy_process import PolicyProcessAdapter
+from roboscope_kit.runtime.benchmarks.robodojo.adapter import (
+    RoboDojoBenchmarkAdapter,
+    RoboDojoRuntimeConfig,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _load_module(relative_path: str, name: str | None = None) -> ModuleType:
+    path = REPO_ROOT / relative_path
+    mod_name = name or f"_test_{path.stem}"
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _robodojo_obs(episode_id: str = "ep-1", step: int = 0) -> Observation:
+    img = np.zeros((4, 4, 3), dtype=np.uint8)
+    return Observation(
+        episode_id=episode_id,
+        step=step,
+        features={
+            "images.head": img,
+            "images.left_wrist": img,
+            "images.right_wrist": img,
+            "state.joints": np.zeros(14, dtype=np.float32),
+            "state.ee_pose": np.zeros(14, dtype=np.float32),
+            "language.instruction": "stack blocks",
+        },
+        metadata={"robodojo_native": {"state": {}, "vision": {}, "other": {}}},
+    )
+
+
+class _DummyInteractivePolicy(Policy):
+    def __init__(self) -> None:
+        self.polls = 0
+        self.outcomes: list[tuple[str, dict[str, Any]]] = []
+
+    def load(self, context: SessionContext) -> PolicyCapabilities:
+        return PolicyCapabilities(
+            supported_benchmarks=("robodojo",),
+            supported_suites={"robodojo": ("arx_x5",)},
+            required_features=(
+                "images.head",
+                "images.left_wrist",
+                "images.right_wrist",
+                "state.joints",
+                "state.ee_pose",
+                "language.instruction",
+            ),
+            supported_action_chunk_sizes=(1, 2, 3),
+            action_representations={"robodojo": "robodojo.x5-joint-v1"},
+            interactive_benchmarks=("robodojo",),
+            max_workers_per_replica=1,
+        )
+
+    def act(self, observation: Observation) -> ActionChunk | EpisodeControl:
+        return EpisodeControl("wait")
+
+    def poll(self, episode_id: str) -> ActionChunk | EpisodeControl:
+        self.polls += 1
+        if self.polls == 1:
+            return ActionChunk(np.zeros((3, 14), dtype=np.float32), observe_images=False)
+        if self.polls == 2:
+            return EpisodeControl("observe")
+        return EpisodeControl("finish")
+
+    def episode_outcome(self, episode_id: str, outcome: dict[str, Any]) -> None:
+        self.outcomes.append((episode_id, dict(outcome)))
+
+
+def test_episode_control_and_capabilities_validation() -> None:
+    assert EpisodeControl("wait").to_dict() == {"kind": "wait"}
+    assert EpisodeControl("finish").to_dict() == {"kind": "finish"}
+    assert EpisodeControl("observe").to_dict() == {"kind": "observe"}
+    with pytest.raises(ValueError, match="'wait', 'finish', or 'observe'"):
+        EpisodeControl("pause")
+    c_no_img = ActionChunk(np.zeros(14, dtype=np.float32), observe_images=False)
+    assert c_no_img.to_dict()["observe_images"] is False
+    assert ActionChunk.from_dict(c_no_img.to_dict()).observe_images is False
+    assert "observe_images" not in ActionChunk(np.zeros(14, dtype=np.float32)).to_dict()
+
+    with pytest.raises(ValueError, match="interactive benchmarks"):
+        PolicyCapabilities(
+            supported_benchmarks=("libero",),
+            required_features=("state.joints",),
+            interactive_benchmarks=("libero",),
+        )
+    with pytest.raises(ValueError, match="cannot combine"):
+        PolicyCapabilities(
+            supported_benchmarks=("robodojo",),
+            required_features=("state.joints",),
+            interactive_benchmarks=("robodojo",),
+            max_batch_size=2,
+        )
+    with pytest.raises(ValueError, match="max_workers_per_replica"):
+        PolicyCapabilities(
+            supported_benchmarks=("robodojo",),
+            required_features=("state.joints",),
+            max_workers_per_replica=0,
+        )
+
+
+def test_interactive_policy_server_client_roundtrip() -> None:
+    policy = _DummyInteractivePolicy()
+    with tempfile.TemporaryDirectory() as td:
+        sock = Path(td) / "policy.sock"
+        server = PolicyServer(policy, sock)
+        thread = threading.Thread(target=server.serve, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 5.0
+            while not sock.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            with PolicyClient(sock, timeout_s=10.0) as client:
+                client.wait_until_ready(timeout_s=5.0)
+                spec = get_benchmark_spec(BenchmarkName.ROBODOJO, "arx_x5")
+                caps = client.load(SessionContext(session_id="s1", benchmark=spec, checkpoint_path="ckpt"))
+                assert caps.interactive_benchmarks == ("robodojo",)
+                assert caps.max_workers_per_replica == 1
+                client.reset(EpisodeContext(episode_id="ep-1", task_id="cover_blocks"))
+                ans1 = client.act(_robodojo_obs("ep-1", 0))
+                assert ans1 == EpisodeControl("wait")
+                ans2 = client.poll("ep-1")
+                assert isinstance(ans2, ActionChunk)
+                assert ans2.actions.shape == (3, 14)
+                assert ans2.observe_images is False
+                state_only_obs = Observation(
+                    episode_id="ep-1",
+                    step=3,
+                    features={
+                        "state.joints": np.zeros(14, dtype=np.float32),
+                        "state.ee_pose": np.zeros(14, dtype=np.float32),
+                        "language.instruction": "stack blocks",
+                    },
+                    metadata={"images_omitted": True},
+                )
+                assert client.act(state_only_obs) == EpisodeControl("wait")
+                ans3 = client.poll("ep-1")
+                assert ans3 == EpisodeControl("observe")
+                ans4 = client.poll("ep-1")
+                assert ans4 == EpisodeControl("finish")
+                client.episode_outcome("ep-1", {"success": True, "step": 3})
+                assert policy.outcomes == [("ep-1", {"success": True, "step": 3})]
+                with pytest.raises(PolicyRemoteError, match="act_batch"):
+                    client.act_batch((_robodojo_obs("ep-1", 1),))
+                client.end_episode("ep-1")
+                client.unload()
+        finally:
+            server.state = PolicyState.CLOSED
+            thread.join(timeout=5.0)
+
+
+def test_robodojo_adapter_interactive_fast_mode_forces_single_env(tmp_path: Path) -> None:
+    cfg = RoboDojoRuntimeConfig(
+        python=tmp_path / "python",
+        benchmark_root=tmp_path / "RoboDojo",
+        suite="arx_x5",
+        tasks=("cover_blocks",),
+        episodes={"cover_blocks": 2},
+        episode_shard_size=1,
+        seed=1,
+        cpu_threads=2,
+        fast_envs_per_worker=10,
+        fast_reset=True,
+        fast_render_warmup_frames=3,
+    )
+    adapter = RoboDojoBenchmarkAdapter(cfg)
+    contract = PolicyExecutionContract(
+        benchmark="robodojo",
+        action_representation="robodojo.x5-joint-v1",
+        interactive=True,
+        eval_mode="fast",
+    )
+    ctx = WorkerContext(
+        worker_id=0,
+        gpu_slot=0,
+        gpu_device="0",
+        replica_id=0,
+        replica_port=8000,
+        replica_socket=tmp_path / "policy.sock",
+        queue_dir=tmp_path / "queue",
+        state_dir=tmp_path / "state",
+        output_dir=tmp_path / "out",
+        execution_contract=contract,
+    )
+    spec = adapter.worker_process(ctx)
+    assert "--interactive-policy" in spec.command
+    assert "--envs-per-worker" not in spec.command
+    assert "--fast-reset" in spec.command
+    assert "--render-warmup-frames" in spec.command
+
+
+def test_deploy_interactive_chunk_and_warmup_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    deploy = _load_module("benchmarks/robodojo/roboscope_policy/deploy.py")
+
+    class _FakeObsManager:
+        def __init__(self) -> None:
+            self.skipped_renders = 0
+
+        def render_for_capture(self) -> None:
+            self.skipped_renders += 1
+
+    class _FakeEnv:
+        task_name = "cover_blocks"
+        env_seeds = (0,)
+        num_envs = 1
+        step_lim = 50
+        eval_seed = 0
+
+        def __init__(self) -> None:
+            self.take_action_cnt = [0]
+            self.success = [False]
+            self.obs_manager = _FakeObsManager()
+            self.obs_calls = 0
+
+        def is_episode_end(self) -> bool:
+            return self.take_action_cnt[0] >= self.step_lim
+
+        def get_running_env_idx_list(self) -> list[int]:
+            return [0]
+
+        def get_obs(self) -> dict[str, Any]:
+            self.obs_calls += 1
+            img = np.zeros((2, 2, 3), dtype=np.uint8)
+            arm = {
+                f"{side}_{name}": np.zeros(size, dtype=np.float32)
+                for side in ("left", "right")
+                for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+            }
+            return {
+                "vision": {c: {"color": img} for c in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+                "state": arm,
+                "instruction": "cover",
+            }
+
+        def take_action(self, action: dict[str, Any]) -> None:
+            self.take_action_cnt[0] += 1
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.episode_id = ""
+            self.acts = 0
+            self.polls = 0
+            self.outcomes: list[tuple[str, dict[str, Any]]] = []
+            self.ended: list[str | None] = []
+
+        def begin_episode(self, task: str, layout_id: int) -> str:
+            self.episode_id = "ep-1"
+            return self.episode_id
+
+        def act(self, obs: Observation) -> Any:
+            self.acts += 1
+            if self.acts == 1:
+                return EpisodeControl("wait")
+            return EpisodeControl("finish")
+
+        def poll(self, episode_id: str) -> Any:
+            self.polls += 1
+            return np.zeros((10, 14), dtype=np.float32)
+
+        def episode_outcome(self, episode_id: str, outcome: dict[str, Any]) -> None:
+            self.outcomes.append((episode_id, outcome))
+
+        def end_episode(self, episode_id: str | None = None) -> None:
+            self.ended.append(episode_id)
+            self.episode_id = ""
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "0")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_INTERACTIVE", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "3")
+
+    env = _FakeEnv()
+    client = _FakeClient()
+    deploy.eval_one_episode(env, client)
+
+    # 10-step chunk -> 9 intermediate steps, only last 3 warmup frames rendered, plus 2 get_obs() calls.
+    assert env.take_action_cnt[0] == 10
+    assert env.obs_calls == 2
+    assert env.obs_manager.skipped_renders == 3
+    assert client.polls == 1
+    assert len(client.outcomes) == 1
+    assert client.outcomes[0][1]["step"] == 10
+    assert client.ended == ["ep-1"]
+
+
+def test_policy_process_maximum_workers_per_replica(tmp_path: Path) -> None:
+    adapter = PolicyProcessAdapter(
+        benchmark=BenchmarkName.ROBODOJO,
+        suite="arx_x5",
+        benchmark_spec=get_benchmark_spec(BenchmarkName.ROBODOJO, "arx_x5"),
+        checkpoint_path=tmp_path / "ckpt",
+        command=("python", "policy.py"),
+        cwd=tmp_path,
+    )
+    assert adapter.maximum_workers_per_replica() is None
+    adapter.capabilities[0] = PolicyCapabilities(
+        supported_benchmarks=("robodojo",),
+        required_features=("state.joints",),
+        max_workers_per_replica=1,
+    )
+    assert adapter.maximum_workers_per_replica() == 1
+
+
+def test_diagonal_autotune_respects_max_workers_per_replica(tmp_path: Path) -> None:
+    seen: list[tuple[int, int]] = []
+
+    def measure(k: int, g: int, probe_limits: Any, progress_cb: Any) -> tuple[dict[str, Any], int]:
+        seen.append((k, g))
+        assert k <= g, f"exceeded max_workers_per_replica=1 with K={k}, g={g}"
+        rate = 10.0 * k
+        output = {
+            "benchmark": {"bound_hint": "gpu_infer"},
+            "result": {
+                "steps_per_s": rate,
+                "steady_steps_per_s": rate,
+                "episodes": k * 2,
+                "total_episodes": k * 2,
+                "successes": k * 2,
+                "success_rate": 1.0,
+            },
+            "resources": {
+                "cpu": {"cpu_cores": float(k), "throttle_time_ratio": 0.0},
+                "gpu": {
+                    "mean_utilization": 0.4,
+                    "peak_memory_bytes": 4 * 1024**3 * g,
+                },
+            },
+            "recovery": {
+                "initial_workers_per_gpu": {"0": k},
+                "final_workers_per_gpu": {"0": k},
+                "worker_failures": [],
+                "oom_events": 0,
+            },
+            "server": {
+                "replicas": {
+                    str(i): {"max_workers_per_replica": 1} for i in range(g)
+                }
+            },
+        }
+        return output, 2 * 1024**3
+
+    bounds = AutotuneBounds(
+        gpu_count=1,
+        cpu_cores=12.0,
+        max_workers=8,
+        max_replicas=2,
+        worker_cpu_cores=1.0,
+        vram_per_gpu_bytes=24 * 1024**3,
+        max_workers_hard=8,
+        host_memory_bytes=32 * 1024**3,
+    )
+    controller = BenchmarkAutotuneController(
+        measure=measure,
+        output_dir=tmp_path / "autotune",
+        bounds=bounds,
+        limits=AutotuneLimits(strategy="diagonal"),
+    )
+    selected = controller.run()
+    assert seen == [(1, 1), (2, 2)]
+    assert selected["k"] == 2
+    assert selected["g"] == 2
+
+
+def test_deploy_on_demand_visual_capture_and_warmup(monkeypatch: pytest.MonkeyPatch) -> None:
+    deploy = _load_module("benchmarks/robodojo/roboscope_policy/deploy.py")
+
+    class _FakeObsManager:
+        def __init__(self) -> None:
+            self.capture_manager = object()
+            self.skipped_renders = 0
+            self.state_only_reads = 0
+            self.cached_full_reads = 0
+
+        def render_for_capture(self) -> None:
+            self.skipped_renders += 1
+
+        def get_obs(self, env_idx_list: list[int] | None = None) -> dict[int, dict[str, Any]]:
+            del env_idx_list
+            arm = {
+                f"{side}_{name}": np.zeros(size, dtype=np.float32)
+                for side in ("left", "right")
+                for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+            }
+            if self.capture_manager is None:
+                self.state_only_reads += 1
+                return {0: {"vision": {}, "state": arm, "instruction": "cover"}}
+            self.cached_full_reads += 1
+            img = np.zeros((2, 2, 3), dtype=np.uint8)
+            return {
+                0: {
+                    "vision": {c: {"color": img} for c in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+                    "state": arm,
+                    "instruction": "cover",
+                }
+            }
+
+    class _FakeEnv:
+        task_name = "cover_blocks"
+        env_seeds = (0,)
+        num_envs = 1
+        step_lim = 50
+        eval_seed = 0
+
+        def __init__(self) -> None:
+            self.take_action_cnt = [0]
+            self.success = [False]
+            self.obs_manager = _FakeObsManager()
+            self.full_obs_calls = 0
+
+        def is_episode_end(self) -> bool:
+            return self.take_action_cnt[0] >= self.step_lim
+
+        def get_running_env_idx_list(self) -> list[int]:
+            return [0]
+
+        def get_obs(self) -> dict[str, Any]:
+            self.full_obs_calls += 1
+            img = np.zeros((2, 2, 3), dtype=np.uint8)
+            arm = {
+                f"{side}_{name}": np.zeros(size, dtype=np.float32)
+                for side in ("left", "right")
+                for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+            }
+            return {
+                "vision": {c: {"color": img} for c in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+                "state": arm,
+                "instruction": "cover",
+            }
+
+        def take_action(self, action: dict[str, Any]) -> None:
+            del action
+            self.take_action_cnt[0] += 1
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.episode_id = ""
+            self.seen_images_omitted: list[bool] = []
+            self.step = 0
+
+        def begin_episode(self, task: str, layout_id: int) -> str:
+            del task, layout_id
+            self.episode_id = "ep-ondemand"
+            return self.episode_id
+
+        def act(self, obs: Observation) -> Any:
+            self.seen_images_omitted.append(bool(obs.metadata.get("images_omitted")))
+            self.step += 1
+            # 5 closed-loop state-only steps, then on-demand visual capture, then finish.
+            if self.step <= 5:
+                return ActionChunk(np.zeros(14, dtype=np.float32), observe_images=False)
+            if self.step == 6:
+                return EpisodeControl("observe")
+            return EpisodeControl("finish")
+
+        def poll(self, episode_id: str) -> Any:
+            del episode_id
+            return EpisodeControl("finish")
+
+        def episode_outcome(self, episode_id: str, outcome: dict[str, Any]) -> None:
+            del episode_id, outcome
+
+        def end_episode(self, episode_id: str | None = None) -> None:
+            del episode_id
+            self.episode_id = ""
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "0")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_INTERACTIVE", "1")
+
+    # fast mode (warmup=3): 5 unrendered state-only steps, then observe flushes 3 warmup renders + 1 get_obs.
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "3")
+    env_fast = _FakeEnv()
+    cli_fast = _FakeClient()
+    deploy.eval_one_episode(env_fast, cli_fast)
+    assert env_fast.take_action_cnt[0] == 5
+    assert env_fast.full_obs_calls == 2  # initial step 0 + on-demand observe after step 5
+    assert env_fast.obs_manager.state_only_reads == 5
+    assert env_fast.obs_manager.skipped_renders == 3
+    assert cli_fast.seen_images_omitted == [False, True, True, True, True, True, False]
+
+    # strict mode (warmup=-1): renders every step once for RTX equivalence, reuses rendered buffer on observe.
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "-1")
+    env_strict = _FakeEnv()
+    cli_strict = _FakeClient()
+    deploy.eval_one_episode(env_strict, cli_strict)
+    assert env_strict.take_action_cnt[0] == 5
+    assert env_strict.full_obs_calls == 1
+    assert env_strict.obs_manager.cached_full_reads == 1
+    assert env_strict.obs_manager.state_only_reads == 5
+    assert env_strict.obs_manager.skipped_renders == 5
+
+
+def test_agentic_example_helpers(tmp_path: Path) -> None:
+    pyrua = _load_module("examples/pyrua_lean/pyrua_lean_policy.py", "pyrua_lean_policy_test")
+    agy = _load_module("examples/pyrua_lean/agy_runtime.py", "agy_runtime_test")
+    hexa = _load_module("examples/hexashell/hexashell_policy.py", "hexashell_policy_test")
+
+    # PyRUA-Lean action_or_control handles finish, wait, observe, single action, and multi-step chunks.
+    assert pyrua.action_or_control([]) == EpisodeControl("finish")
+    assert pyrua.action_or_control([{"pyrualean": "wait"}]) == EpisodeControl("wait")
+    assert pyrua.action_or_control([{"pyrualean": "observe"}]) == EpisodeControl("observe")
+    one = {
+        "left_arm_joint_state": [0.0] * 6,
+        "left_ee_joint_state": [1.0],
+        "right_arm_joint_state": [0.1] * 6,
+        "right_ee_joint_state": [0.0],
+    }
+    c1 = pyrua.action_or_control([one], observe_images=False)
+    assert isinstance(c1, ActionChunk) and c1.actions.shape == (14,) and c1.observe_images is False
+    c3 = pyrua.action_or_control([one, one, one])
+    assert isinstance(c3, ActionChunk) and c3.actions.shape == (3, 14) and c3.observe_images is True
+
+    # HexaShell vector & observation reconstruction (full and state-only).
+    vec = hexa.action_dict_to_vector(one)
+    assert vec.shape == (14,) and vec[6] == 1.0
+    obs_state_only = Observation(
+        episode_id="ep-h",
+        step=4,
+        features={
+            "state.joints": np.zeros(14, dtype=np.float32),
+            "state.ee_pose": np.zeros(14, dtype=np.float32),
+            "language.instruction": "cover blocks",
+        },
+        metadata={"images_omitted": True, "robodojo_status": {"step": 4, "step_limit": 500}},
+    )
+    hx = hexa.observation_to_hexashell(obs_state_only)
+    assert hx["vision"] == {}
+    assert hx["additional_info"]["hexashell"]["step"] == 4
+
+    # agy_runtime event parser and MCP config writer.
+    cfg = agy._write_mcp_config(tmp_path, "http://127.0.0.1:12345/mcp/")
+    assert json.loads(cfg.read_text(encoding="utf-8")) == {
+        "mcpServers": {"pyrualean": {"url": "http://127.0.0.1:12345/mcp/"}}
+    }
+    ev_path = tmp_path / "agy_events.jsonl"
+    ev_path.write_text(
+        "\n".join([
+            json.dumps({"event": "init", "conversation_id": "conv-1"}),
+            json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_name": "call_mcp_tool",
+                    "duration_seconds": 0.4,
+                    "tool_info": {"parameters": {"ServerName": "pyrualean", "ToolName": "python"}},
+                },
+            }),
+            json.dumps({
+                "event": "result",
+                "result": {
+                    "status": "SUCCESS",
+                    "duration_seconds": 5.2,
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 50},
+                },
+            }),
+        ])
+        + "\n",
+        encoding="utf-8",
+    )
+    audit = agy._parse_agy_events(ev_path)
+    assert audit["mcp_calls"] == 1
+    assert audit["tool_calls"] == {"pyrualean:python": 1}
+    assert audit["input_tokens"] == 100
+    assert audit["cached_input_tokens"] == 50
+    assert audit["schema_read_calls"] == 0
+
+
+def test_deploy_maybe_disable_video(monkeypatch: pytest.MonkeyPatch) -> None:
+    deploy = _load_module("benchmarks/robodojo/roboscope_policy/deploy.py")
+
+    class _FakeEnv:
+        def __init__(self) -> None:
+            self.enable_video = True
+            self.stream_calls = 0
+
+        def _stream_vision(self, *args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+            self.stream_calls += 1
+
+    monkeypatch.delenv("ROBOSCOPE_ROBODOJO_SKIP_VIDEO", raising=False)
+    env_keep = _FakeEnv()
+    deploy._maybe_disable_video(env_keep)
+    env_keep._stream_vision()
+    assert env_keep.enable_video is True
+    assert env_keep.stream_calls == 1
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_SKIP_VIDEO", "1")
+    env_skip = _FakeEnv()
+    deploy._maybe_disable_video(env_skip)
+    env_skip._stream_vision()
+    assert env_skip.stream_calls == 0
+
+
+def test_inference_pool_cuda_mps_skips_attach_check_for_interactive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from roboscope_kit.runtime.benchmark import processes as proc_mod
+    from roboscope_kit.runtime.benchmark.adapters import ProcessSpec, ReplicaContext
+
+    class _FakeProc:
+        pid = 42424
+
+        def poll(self) -> int | None:
+            return None
+
+    class _FakeManaged:
+        def __init__(self, spec: ProcessSpec) -> None:
+            self.spec = spec
+            self.process = _FakeProc()
+
+        def stop(self) -> None:
+            pass
+
+    class _FakeMps:
+        def __init__(self) -> None:
+            self.attached_pids: list[int] = []
+
+        def client_env(self, gpu_slot: int) -> dict[str, str]:
+            return {"CUDA_MPS_PIPE_DIRECTORY": f"/tmp/mps-{gpu_slot}"}
+
+        def require_attached(self, pid: int) -> None:
+            self.attached_pids.append(pid)
+
+        def terminate_clients(self, pid: int) -> None:
+            del pid
+
+    class _FakeAdapter:
+        def __init__(self, interactive: bool) -> None:
+            self._interactive = interactive
+            self.seen_env: dict[str, str] = {}
+
+        def replica_process(self, context: ReplicaContext) -> ProcessSpec:
+            del context
+            return ProcessSpec(command=("python3", "-c", "pass"), env={})
+
+        def initialize_replica(self, context: ReplicaContext) -> None:
+            del context
+
+        def execution_contract(self) -> PolicyExecutionContract:
+            return PolicyExecutionContract(
+                benchmark="robodojo",
+                action_representation="robodojo.x5-joint-v1",
+                action_representation_source="policy",
+                interactive=self._interactive,
+            )
+
+        def healthcheck_replica(self, context: ReplicaContext) -> None:
+            del context
+
+        def release_replica(self, context: ReplicaContext) -> None:
+            del context
+
+    started_envs: list[dict[str, str]] = []
+
+    def _fake_start(spec: ProcessSpec, log_path: Path, ready_timeout_s: float, **kwargs: Any) -> Any:
+        del log_path, ready_timeout_s, kwargs
+        started_envs.append(dict(spec.env))
+        return _FakeManaged(spec)
+
+    monkeypatch.setattr(proc_mod, "start_process", _fake_start)
+
+    for interactive, expected_pids in ((True, []), (False, [42424])):
+        mps = _FakeMps()
+        pool = proc_mod.InferencePool(
+            adapter=_FakeAdapter(interactive=interactive),
+            output_dir=tmp_path / f"pool-{interactive}",
+            gpu_devices=("0",),
+            base_port=18000,
+            ready_timeout_s=5.0,
+            cuda_mps=mps,
+        )
+        ctx = ReplicaContext(
+            replica_id=0,
+            gpu_slot=0,
+            gpu_device="0",
+            port=18000,
+            socket_path=tmp_path / f"sock-{interactive}.sock",
+            output_dir=tmp_path,
+        )
+        pool._launch_replica(ctx, ready_timeout_s=5.0)
+        assert mps.attached_pids == expected_pids
+    assert all("CUDA_MPS_PIPE_DIRECTORY" in env for env in started_envs)
+
+
+def test_strict_on_demand_observe_does_not_double_render(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    deploy_path = Path(__file__).resolve().parents[3] / "benchmarks/robodojo/roboscope_policy/deploy.py"
+    spec = importlib.util.spec_from_file_location("_robodojo_deploy_test", deploy_path)
+    assert spec is not None and spec.loader is not None
+    deploy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deploy)
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_INTERACTIVE", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "0")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "-1")
+
+    img = np.zeros((4, 4, 3), dtype=np.uint8)
+    arm = {
+        f"{side}_{name}": np.zeros(size, dtype=np.float32)
+        for side in ("left", "right")
+        for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+    }
+    raw_full = {
+        "instruction": "test",
+        "state": arm,
+        "vision": {c: {"color": img} for c in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+    }
+
+    class _ObsMgr:
+        def __init__(self) -> None:
+            self.capture_manager = object()
+            self.render_calls = 0
+            self.obs_calls = 0
+
+        def render_for_capture(self) -> None:
+            self.render_calls += 1
+
+        def get_obs(self, env_idx_list=None):
+            del env_idx_list
+            self.obs_calls += 1
+            if self.capture_manager is None:
+                return {0: {k: v for k, v in raw_full.items() if k != "vision"}}
+            return {0: raw_full}
+
+    class _FakeEnv:
+        task_name = "cover_blocks"
+        env_seeds = [0]
+        step_lim = 10
+        eval_seed = 1
+        success = [False]
+        end_flag = [False]
+
+        def __init__(self) -> None:
+            self.take_action_cnt = [0]
+            self.obs_manager = _ObsMgr()
+
+        def is_episode_end(self) -> bool:
+            return self.take_action_cnt[0] >= 3
+
+        def get_obs(self):
+            self.obs_manager.render_for_capture()
+            return self.obs_manager.get_obs([0])[0]
+
+        def take_action(self, _action) -> None:
+            self.take_action_cnt[0] += 1
+
+    class _FakeClient:
+        episode_id = "ep-1"
+
+        def __init__(self) -> None:
+            self.answers = iter([
+                ActionChunk(actions=np.zeros((1, 14), dtype=np.float32), observe_images=False),
+                ActionChunk(actions=np.zeros((1, 14), dtype=np.float32), observe_images=False),
+                EpisodeControl("observe"),
+                EpisodeControl("finish"),
+            ])
+            self.seen_images: list[bool] = []
+
+        def begin_episode(self, task: str, layout_id: int) -> str:
+            del task, layout_id
+            return self.episode_id
+
+        def act(self, observation: Observation):
+            self.seen_images.append("images.head" in observation.features)
+            return next(self.answers)
+
+        def episode_outcome(self, episode_id: str, outcome: dict[str, Any]) -> None:
+            del episode_id, outcome
+
+        def end_episode(self, episode_id: str | None = None) -> None:
+            del episode_id
+            self.episode_id = None
+
+    env = _FakeEnv()
+    client = _FakeClient()
+    deploy.eval_one_episode(env, client)
+    # 1 initial render at step 0 + 1 render per step (steps 1 and 2) = 3 total (no extra render on observe).
+    assert env.obs_manager.render_calls == 3
+    assert client.seen_images == [True, False, False, True]

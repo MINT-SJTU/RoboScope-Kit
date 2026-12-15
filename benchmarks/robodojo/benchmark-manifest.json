@@ -31,13 +31,15 @@
     "deferred_batch_planner": true,
     "compact_physx_buffers": true,
     "headless_experience": true,
-    "simulator_start_slots": 2,
+    "simulator_start_slots": 4,
     "simulator_start_free_gpu_mib": 0,
     "simulator_cuda_mps": true,
     "negotiated_camera_sizes": true,
     "fast_envs_per_worker": 10,
     "fast_reset": true,
-    "fast_render_warmup_frames": 3
+    "fast_render_warmup_frames": 3,
+    "fast_rigid_physics": true,
+    "persistent_simulator": true
   },
   "benchmark_protocols": {
     "robodojo": {
