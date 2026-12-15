@@ -40,6 +40,7 @@ PUBLIC_SDK_API = [
     "BenchmarkName",
     "BenchmarkSpec",
     "EpisodeContext",
+    "EpisodeControl",
     "FeatureKind",
     "FeatureSpec",
     "Observation",

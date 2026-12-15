@@ -15,6 +15,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
 from .schema import WorkItem, WorkResult
 
 
@@ -244,7 +249,40 @@ class WorkQueue:
 
         Batch size shrinks via Guided Self-Scheduling (``total_pending // (2 * active_workers)``)
         as the queue drains so idle workers automatically split and steal tail episodes.
+        When the entire initial workload fits in one launch per idle worker, it is divided evenly
+        across idle workers to avoid fragmenting small/medium runs into extra cold starts.
         """
+        with self._claim_lock():
+            return self._claim_batch_locked(
+                worker_id,
+                max_items=max_items,
+                preferred_group=preferred_group,
+                spread_groups=spread_groups,
+                align_to=align_to,
+            )
+
+    @contextlib.contextmanager
+    def _claim_lock(self):
+        if fcntl is None:
+            yield
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        with (self.root / ".claim.lock").open("a", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+    def _claim_batch_locked(
+        self,
+        worker_id: int,
+        max_items: int = 1,
+        preferred_group: str | None = None,
+        *,
+        spread_groups: bool = False,
+        align_to: int = 1,
+    ) -> list[ClaimedWork]:
 
         total_pending = sum(1 for _ in self.pending_dir.glob("item-*.json"))
         if total_pending == 0:
@@ -256,7 +294,18 @@ class WorkQueue:
             # Never split below ``align_to`` (e.g. a single GPU-batched simulator step of N envs):
             # splitting a SIMD/GPU batch multiplies worker-seconds without cutting latency.
             floor = max(1, min(align_to, max_items))
-            raw = min(max_items, max(floor, total_pending // (2 * active_workers)))
+            busy_workers = len({
+                path.name.split("-", 2)[1]
+                for path in self.running_dir.glob("worker-*-item-*.json")
+            })
+            idle_workers = max(1, active_workers - busy_workers)
+            has_completed = any(self.completed_dir.glob("item-*.json"))
+            if not has_completed and total_pending <= idle_workers * max_items:
+                # When the entire initial workload fits in a single launch per idle worker,
+                # divide it evenly across idle workers instead of fragmenting into extra cold starts.
+                raw = min(max_items, max(floor, math.ceil(total_pending / idle_workers)))
+            else:
+                raw = min(max_items, max(floor, total_pending // (2 * active_workers)))
             target = max(floor, (raw // align_to) * align_to) if align_to > 1 else raw
         else:
             target = max_items

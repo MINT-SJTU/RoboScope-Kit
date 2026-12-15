@@ -41,9 +41,11 @@ Isaac Sim does not exit when Vulkan runs out of GPU memory; it waits in an error
 native log for `ERROR_OUT_OF_DEVICE_MEMORY`, stops the simulator and reports an OOM, so the Kit lowers the GPU's
 concurrency and requeues the shard.
 
-Simulators start through per-GPU start slots (`simulator_start_slots`, default 2; 0 disables the gate): at most
-that many simulators on the same GPU are between launch and 15 s after their first observation, avoiding the
-colour cast that can appear when five or more simulators initialize concurrently. With
+Simulators start through per-GPU start slots (`simulator_start_slots`, default 4; 0 disables the gate): at most
+that many simulators on the same GPU are between launch and 5 s after their first observation, avoiding the
+colour cast that can appear when five or more simulators initialize concurrently. Each concurrent Worker also
+receives its own seeded copy of NVIDIA's Vulkan `GLCache` via `driverShaderCachePath` to prevent exclusive lock
+contention and multi-core shader recompilation stalls at `K >= 4`. With
 `simulator_start_free_gpu_mib` (default 0, off), a simulator also waits until its GPU has that much free memory
 for each simulator currently starting on that GPU.
 
@@ -100,9 +102,19 @@ The manifest enables the following pixel- and physics-equivalent runtime optimiz
   in `fast`, capped by `--episodes`; `10 → 1` in `strict`) as the queue drains, while the core orchestrator publishes live
   measured per-group episode durations (`queue/schedule.json`, plus live `running/` mtime age) so idle workers
   automatically steal slow tasks without any hardcoded task-duration priors.
+- `persistent_simulator` (`persistent-worker.patch`, default `true`): keeps one warm `SimulationApp` process alive
+  per Worker across tasks over a Unix control socket, replacing `~31–36 s` cold process restarts with `~0.16 s`
+  stage swaps while cleanly resetting `SimulationContext`, Replicator, PhysX buffer handles, and CUDA cache between
+  tasks.
 
 When `--eval-mode fast` is requested (`--eval-mode strict` leaves all of the following off), the manifest
 additionally enables:
+
+- `fast_rigid_physics` (`fast-rigid-physics.patch`, default `true`): enables `use_fabric=True` and CPU PhysX
+  (`overwrite_gpu_setting(0)`) on pure rigid-body tasks (43/55) to avoid per-substep USD writeback (`65.6%` of
+  step time), automatically falling back to the upstream GPU PhysX path on all 12 Garment/Fluid/Articulation/
+  Deformable tasks. The zero-approximation per-step `RewardManager` pose/polygon cache and fast CPU joint-target
+  write stay active in both `strict` and `fast`.
 
 - `fast_envs_per_worker` (default `10`): runs up to 10 layouts per Isaac Sim process via `eval_one_episode_batch`
   with CPU PhysX across all 54 tasks (auto-capped to `--episodes` when fewer layouts are requested per task, and to `5`
@@ -141,6 +153,59 @@ the metadata service is unavailable, and `ROBODOJO_ASSET_WORKERS` controls downl
 
 Profiled with the Kit's `--profile`; how to run and read a capture is in the
 [profiling notes](../../packages/roboscope-kit/docs/profiling.md).
+
+### 2026-12-14: General simulator & protocol optimizations for RUA workloads (`HexaShell` + `PyRUA-Lean`)
+
+- **Machine:** Google Colab VM, 1× NVIDIA L4 24 GB, 12 vCPUs, driver 580.82.07; Kit `0.15.0b2`
+  (`perf/robodojo-agentic`), RoboDojo `a2bf7a7e` (assets `72891601`), unmodified `HexaFuture/HexaShell` (`main` /
+  HexaRUA) and `DAGroup-PKU/PyRUA-Lean` (`main` `264862317e`, pure-RGB `robodojo_xpl_rgb`).
+- **Workload characteristics common across RoboDojo RUA methods:**
+  - All RUA methods run `arx_x5` single-env (`eval_batch=false`), pure RGB + `state.joints` + `state.ee_pose`,
+    `robodojo.x5-joint-v1`, spending most wall time waiting on LLM API turns while executing bursty 10–60 step
+    closed-loop joint trajectories where intermediate motion steps read only proprioception (`112 B`) and camera
+    frames (`2.76 MB`, 3 × 480 × 640 RGB) are read only between motions/turns.
+- **General simulator & Kit runtime optimizations (zero model-specific patches):**
+  - **On-demand visual capture (`ActionChunk(observe_images=False)` + `EpisodeControl("observe")`)**: during
+    closed-loop motion steps, `deploy._state_only_raw` suppresses `obs_manager.capture_manager` around
+    `obs_manager.get_obs(env_idx_list=[0])` to return exact upstream joint/EE/gripper state with zero GPU→CPU
+    camera readback or 2.76 MB IPC copy. Under `--eval-mode strict`, intermediate steps still call
+    `obs_manager.render_for_capture()` every step for RTX temporal equivalence; under `--eval-mode fast`,
+    intermediate RTX renders are skipped and `fast_render_warmup_frames` (`3`) warmup renders are flushed right
+    before each on-demand `TASK_ENV.get_obs()`.
+  - **Disable unused native `ffmpeg` writers (`ROBOSCOPE_ROBODOJO_SKIP_VIDEO=1`)**: Kit's RoboDojo Worker skips
+    upstream's 3 background `libx264` `ffmpeg` encoders per worker (`0` `ffmpeg` processes), saving host CPU and
+    memory when scratch native videos are not retained.
+  - **Interactive Policy concurrency & MPS compatibility**: `BenchmarkAutotuneController` honors
+    `PolicyCapabilities.max_workers_per_replica=1` for 1:1 Worker-to-Replica scaling (`K=1, G=1 -> K=2, G=2`),
+    and `InferencePool` skips `cuda_mps.require_attached()` for interactive API/CPU-driven Policy replicas.
+- **Controlled 3-arm A/B & exact parity (`cover_blocks` layout 0, 2-arm motion + 2 grippers + 4 head images):**
+
+| Method & Arm | `ep_wall` | `step_wait` | `obs_wait` | Full RGB obs | Trajectory parity | Head RGB MAE (`/255`, `img0..3`) |
+|---|---:|---:|---:|---:|---|---|
+| **`HexaShell` Baseline (`strict`, no on-demand)** | 18.95 s | 15.88 s | 0.00 s | 87 (86 steps) | reference (8 moves) | reference |
+| **`HexaShell` Opt (`strict`, on-demand)** | 17.77 s (`1.07×`) | 14.48 s | 0.26 s | **4 (`21.8×` fewer)** | **`moves_equal=True`** | `0.50 / 0.48 / 0.66 / 1.10` |
+| **`HexaShell` Opt (`fast`, on-demand + `warmup=3`)** | **12.84 s (`1.48×`)** | **8.74 s (`1.82×`)** | 0.81 s | **4 (`21.8×` fewer)** | **`moves_equal=True`** | `1.40 / 1.90 / 2.23 / 2.61` |
+| **`PyRUA-Lean` Baseline (`strict`, no on-demand)** | 25.58 s | 18.04 s | 0.00 s | 99 (98 steps) | reference (4 moves + 2 grips + 2 homes) | reference |
+| **`PyRUA-Lean` Opt (`strict`, on-demand)** | 24.90 s (`1.03×`) | 16.71 s | 0.60 s | **8 (`12.4×` fewer)** | **`0.0000 mm`**, `exact_json=True` | `0.42 / 0.55 / 0.78 / 1.28` |
+| **`PyRUA-Lean` Opt (`fast`, on-demand + `warmup=3`)** | **19.47 s (`1.31×`)** | **10.12 s (`1.78×`)** | 1.91 s | **8 (`12.4×` fewer)** | **`0.0000 mm`**, `exact_json=True` | `1.41 / 1.42 / 1.90 / 2.33` |
+
+- **Single-GPU L4 strict parity audit & full-length real long-run speedup (`persistent_simulator` + `fast_rigid_physics` + per-worker `GLCache` isolation + deduplicated `strict` observe render):**
+  - **6-category strict/fast parity (`PyRUA-Lean`, 3 cameras `head`/`left_wrist`/`right_wrist`, `t0..t3`, `K=1` + `K=4` 4 layouts):** `strict` achieves `0.000000 mm` / `0.0000000 rad` across rigid (`cover_blocks`, `make_toast`), dynamic conveyor (`match_and_pick_from_conveyor`), articulation (`store_laptop_and_headphones`), garment cloth (`fold_clothes`), and all 4 `K=4` workers, and `0.221 mm` on fluid (`pour_liquid_into_cup`, below native repeat variance `0.614 mm`); 3-camera pixel MAE (`head 0.39–0.49`, `lw 0.31–0.42`, `rw 0.29–0.43`, `p95=1, max=20, >10 0.01%`) matches the native repeat RTX noise floor (`head 0.39–0.53`, `p95=1, max=20, >10 0.01%`). `fast` matches all step counts identically (`0.000439 mm` on pure rigid, `0.000000 mm` auto-fallback on articulation/cloth, `0.350 mm` on fluid; 3-camera MAE `1.66–2.65/255`).
+  - **20-ep 5-task pure simulation long-run (`HexaShell`, `cover_blocks`/`make_toast`/`align_blocks`/`store_laptop_and_headphones`/`fold_clothes`, `1,675` steps, `0` excluded):** native `K=1` `1,001.15 s` (`4.5 GiB`) → `strict K=4` **`400.75 s` (`2.50×`, `16.8 GiB`)** / `fast K=4` **`262.99 s` (`3.81×`, `16.5 GiB`)**.
+  - **24-ep 3-task real LLM-wait long-run (`HexaShell`, 24 × 24 s LLM wait = 576 s serial wait, `1,299` steps, `0` excluded, `0` `ffmpeg`):** native `K=1` `1,469.69 s` (`4.2 GiB`) → `strict K=4` **`508.79 s` (`2.89×`, `16.0 GiB`)** / `fast K=4` **`430.73 s` (`3.41×`, `15.9 GiB`)**.
+  - **Recorded real-VLM closed-loop replay (`PyRUA-Lean` + shared `sam3_http`, 35 real `gemini-4-neon-medium` cells across all 4 Agent Track dimensions with exact recorded per-turn LLM think latency `1,000 s` / 8 ep, replayed via `--replay-workload --replay-think-delay`):**
+
+| Arm (Single 24 GB Colab L4 + shared `sam3_http`) | Wall (E2E speedup) | Sim total (`step` latency) | Success | Match vs `Native` | Peak VRAM |
+|---|---:|---:|---:|---:|---:|
+| **`Native K=1`** (cold per task, full-step RGB, no rigid fabric) | 2,289.2 s (`1.00×`) | 465.1 s (`189.7 ms/step`) | 5/8 (`62.5%`) | baseline | 10.9 GiB |
+| `strict K=1` (`persistent_simulator` + `--observe-on-demand`) | 2,157.5 s (`1.06×`) | 434.5 s (`175.8 ms/step`) | 5/8 (`62.5%`) | **8/8 (`100.0%`)** | 10.9 GiB |
+| `fast K=1` (+ `fast_rigid_physics` + `fast_reset`) | 1,898.8 s (`1.21×`) | 218.7 s (`45.3 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 10.6 GiB |
+| `fast K=2` | 999.5 s (`2.29×`) | 220.8 s (`46.1 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 15.0 GiB |
+| **`strict K=3`** | **955.7 s (`2.40×`)** | 549.0 s (`222.1 ms/step`) | 5/8 (`62.5%`) | **8/8 (`100.0%`)** | 19.4 GiB |
+| **`fast K=3`** | **806.9 s (`2.84×`)** | 239.9 s (`48.8 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 18.9 GiB |
+| **`fast K=4`** | **714.2 s (`3.21×`)** | 248.0 s (`51.0 ms/step`) | 4/8 (`50.0%`) | 7/8 (`87.5%`) | 22.1 GiB (0 OOM) |
+
+  - **High-volume 48-pair (96-ep) multi-layout replay (4 Agent Track dims × 12 layouts, `6,060 s` recorded LLM think latency/arm, `3,120+` live SAM3 calls):** `strict K=3` `4,210.6 s` (`2,094.8 s` sim, `223.6 ms/step`, 7/48) vs `fast K=3` **`3,690.1 s`** (`837.0 s` sim, **`47.5 ms/step` = `4.71×` step speedup**, 5/48), achieving **`46/48` (`95.8%`)** paired episode outcome agreement (`cover_blocks` 12/12 & exact `29.58%` mean score, `build_tower` 12/12, `classify_objects` & `stack_blocks` 11/12 each).
 
 ### 2026-11-05: `arx_x5` keeps the GPU busy only about 11% of the time
 
