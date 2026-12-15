@@ -155,13 +155,15 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 
 ### RoboDojo
 
-126 episodes (42 `arx_x5` tasks × 3 layouts; `strict` matches baseline at McNemar *p* = 1.00, `fast` at *p* = 0.77 warm / 1.00 cold):
+VLA track (`Simate_beta`, 126 episodes across 42 `arx_x5` tasks × 3 layouts; `strict` matches baseline at McNemar *p* = 1.00, `fast` at *p* = 0.77 warm / 1.00 cold) and Agent / RUA track (`HexaShell` & `PyRUA-Lean` on 1× L4 24 GB; `strict` matches native `8/8` and `0.000 mm` across all 6 physics categories, `fast` matches `strict` on `46/48 = 95.8%` paired layouts):
 
 | Model | Configuration | Baseline | Kit | Speedup | Details |
 | --- | --- | ---: | ---: | ---: | :---: |
 | [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX 4090, `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
 | [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K10/G2`, CUDA MPS (`strict`) | 151.9 min (Kit, `K6/G2`, Policy MPS) | **93.2 min** | **1.63×** (14.82 vs. 9.04 steps/s) | [📊](docs/results.md#robodojo) |
 | [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K6/G3`, CUDA MPS (`--eval-mode fast`, `--run-cache use`) | 151.9 min (Kit, `K6/G2`, Policy MPS) | **37.7 min** | **4.03×** (37.49 vs. 9.04 steps/s; 3.68× cold) | [📊](docs/results.md#robodojo) |
+| [`HexaShell`](https://github.com/HexaFuture/HexaShell) (Agent / RUA, pure sim) | 20 ep. (5 tasks), 1× L4 24 GB, `K4/G4` (`strict` / `fast`) | 16.7 min (native `K1`) | **6.7 min / 4.4 min** | **2.50×** (`strict`) / **3.81×** (`fast`) | [📊](docs/results.md#1-l4-24-gb-agent--rua-track) |
+| [`PyRUA-Lean`](https://github.com/DAGroup-PKU/PyRUA-Lean) + `sam3_http` (real VLM replay) | 8 ep. (4 Agent Track dims, 1,000 s LLM think delay), 1× L4 24 GB, `K3` `strict` / `K4` `fast` | 38.2 min (native `K1`) | **15.9 min / 11.9 min** | **2.40×** (`strict`) / **3.21×** (`fast`) | [📊](docs/results.md#1-l4-24-gb-agent--rua-track) |
 
 ### RoboInF
 
