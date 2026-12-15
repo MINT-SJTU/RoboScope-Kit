@@ -743,3 +743,116 @@ def test_libero_max_substrate_child_cleanup_and_worker_revision_check() -> None:
         REPO_ROOT / "packages/roboscope-kit/src/roboscope_kit/runtime/benchmarks/libero_max/worker.py"
     ).read_text()
     assert "verify_substrate_revisions(" in source
+
+
+def test_libero_max_worker_main_runs_worker_loop_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from roboscope_kit.runtime.benchmark.queue import WorkQueue
+
+    cases = _synthetic_cases(n_per_event=1)[:1]
+    case = cases[0]
+    cid = str(case["case_id"])
+    source = case_source(case)
+    queue_dir = tmp_path / "queue"
+    state_dir = tmp_path / "state"
+    queue = WorkQueue(queue_dir)
+    item = WorkItem(
+        item_id=cid,
+        group_id=case["scenario"]["change_type"],
+        ordinal=0,
+        expected_results=1,
+        payload={"case_id": cid},
+    )
+    queue.initialize([item])
+    (queue_dir / "start").write_text("", encoding="utf-8")
+    (queue_dir / "stop").write_text("", encoding="utf-8")
+
+    closed: list[str] = []
+
+    class FakeChild:
+        def __init__(self, command: list[str], _env: dict[str, str]) -> None:
+            self.command = command
+
+        def run(self, run_case: dict, _case_dir: Path) -> dict:
+            assert run_case["case_id"] == cid
+            return {
+                "case_id": cid,
+                "source": source,
+                "task_suite_name": run_case["task_suite_name"],
+                "change_type": run_case["scenario"]["change_type"],
+                "control_success": True,
+                "intervention_success": False,
+                "trigger_reached": True,
+                "response_query_reached": True,
+                "paired_audit_passed": True,
+                "terminal_status": "ok",
+                "query_interval": 16,
+                "policy_seed": 7,
+                "init_state_sha256": "a" * 64,
+                "steps": 42,
+                "elapsed_s": 0.25,
+            }
+
+        def close(self) -> None:
+            closed.append(self.command[0])
+
+    monkeypatch.setattr(libero_max_worker, "verify_upstream_tree", lambda *_a: 29)
+    monkeypatch.setattr(libero_max_worker, "verify_pro_dataset", lambda *_a: 670)
+    monkeypatch.setattr(libero_max_worker, "verify_substrate_revisions", lambda *_a: None)
+    monkeypatch.setattr(libero_max_worker, "load_track", lambda *_a: cases)
+    monkeypatch.setattr(libero_max_worker, "_SubstrateChild", FakeChild)
+
+    rc = libero_max_worker.main(
+        [
+            "--worker-id",
+            "0",
+            "--policy-socket",
+            str(tmp_path / "policy.sock"),
+            "--track",
+            "lite",
+            "--upstream-root",
+            str(tmp_path / "LIBERO-MAX"),
+            "--upstream-checksums",
+            str(tmp_path / "upstream-files.sha256"),
+            "--plus-python",
+            str(tmp_path / "plus_py"),
+            "--pro-python",
+            str(tmp_path / "pro_py"),
+            "--libero-plus-root",
+            str(tmp_path / "LIBERO-plus"),
+            "--libero-pro-root",
+            str(tmp_path / "LIBERO-PRO"),
+            "--plus-config-dir",
+            str(tmp_path / "config/libero-plus"),
+            "--pro-config-dir",
+            str(tmp_path / "config/libero-pro"),
+            "--pro-data-root",
+            str(tmp_path / "libero-pro-data"),
+            "--pro-checksums",
+            str(tmp_path / "pro-files.sha256"),
+            "--settle-steps",
+            "10",
+            "--query-interval",
+            "16",
+            "--resolution",
+            "256",
+            "--queue-dir",
+            str(queue_dir),
+            "--worker-state-dir",
+            str(state_dir),
+            "--poll-interval",
+            "0.01",
+        ]
+    )
+    assert rc == 0
+    assert len(closed) == 2
+    assert (state_dir / "worker-000.json").is_file()
+    completed = list(queue.completed_dir.glob("item-*.json"))
+    assert len(completed) == 1
+    payload = json.loads(completed[0].read_text(encoding="utf-8"))
+    rec = payload["records"][0]
+    assert rec["record_id"] == cid
+    assert rec["success"] is False
+    assert rec["metadata"]["control_success"] is True
+    assert rec["metadata"]["paired_audit_passed"] is True

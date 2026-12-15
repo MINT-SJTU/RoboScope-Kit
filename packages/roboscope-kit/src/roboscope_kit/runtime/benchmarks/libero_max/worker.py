@@ -412,7 +412,7 @@ def substrate_environment(
     return env
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--substrate-child", action="store_true")
     parser.add_argument("--worker-id", type=int)
@@ -440,7 +440,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--queue-dir", type=Path)
     parser.add_argument("--worker-state-dir", type=Path)
     parser.add_argument("--poll-interval", type=float, default=0.05)
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def _child_command(args: argparse.Namespace, python: Path) -> list[str]:
@@ -466,8 +466,8 @@ def _child_command(args: argparse.Namespace, python: Path) -> list[str]:
     ]
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.substrate_child:
         return _serve_substrate(args)
 
@@ -554,11 +554,11 @@ def main() -> int:
 
     try:
         WorkerLoop(
-            args.queue_dir,
             worker_id=args.worker_id,
-            run_item=run_item,
+            queue_dir=args.queue_dir,
+            state_dir=args.worker_state_dir,
             poll_interval_s=args.poll_interval,
-        ).run()
+        ).run(run_item)
     finally:
         for child in children.values():
             child.close()
