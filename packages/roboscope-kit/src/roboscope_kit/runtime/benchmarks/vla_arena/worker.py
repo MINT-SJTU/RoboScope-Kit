@@ -258,7 +258,7 @@ def run_self_test(
         env.close()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--benchmark-root", type=Path)
@@ -297,11 +297,11 @@ def parse_args() -> argparse.Namespace:
         type=_image_size,
         default=(VLA_ARENA_ENV_RESOLUTION, VLA_ARENA_ENV_RESOLUTION),
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.benchmark_root is None or args.sdk_import_root is None or args.upstream_checksums is None:
         raise SystemExit("--benchmark-root, --sdk-import-root and --upstream-checksums are required")
     if args.self_test:
@@ -310,8 +310,13 @@ def main() -> int:
         )
         return 0
 
-    if args.worker_id is None or args.policy_socket is None or args.queue_dir is None:
-        raise SystemExit("--worker-id, --policy-socket, and --queue-dir are required")
+    if (
+        args.worker_id is None
+        or args.policy_socket is None
+        or args.queue_dir is None
+        or args.worker_state_dir is None
+    ):
+        raise SystemExit("--worker-id, --policy-socket, --queue-dir, and --worker-state-dir are required")
     validate_vla_arena_runtime(args.benchmark_root, args.sdk_import_root, args.upstream_checksums)
 
     if os.environ.get("MUJOCO_GL") == "egl":
@@ -513,11 +518,11 @@ def main() -> int:
 
     try:
         WorkerLoop(
-            args.queue_dir,
             worker_id=args.worker_id,
-            run_item=run_item,
+            queue_dir=args.queue_dir,
+            state_dir=args.worker_state_dir,
             poll_interval_s=args.poll_interval,
-        ).run()
+        ).run(run_item)
     finally:
         for runtime in runtimes.values():
             runtime.env.close()

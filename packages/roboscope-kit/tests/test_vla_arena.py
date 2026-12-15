@@ -595,11 +595,14 @@ def test_vla_arena_runtime_lock_is_fully_hashed() -> None:
             line for line in text.splitlines() if line.startswith("#   ") or line.startswith("# Top-level")
         ),
     )
-    assert len(top_level) == 19
+    assert len(top_level) == 20
+    assert pins["future"] == "1.0.0"
     for name, version in top_level:
         assert pins[name.lower()] == version, name
     script = _script()
     assert "--require-hashes --no-deps" in script
+    assert "import bddl.logic_base" in script
+    assert "import future" in script
     assert 'cp -- "${UPSTREAM_SUMS}" "${INSTALL_DIR}/upstream-files.sha256"' in script
     assert 'sha256sum --check --quiet --strict "${UPSTREAM_SUMS}"' in script
     assert "--porcelain --untracked-files=no" in script
@@ -786,3 +789,139 @@ def test_vla_arena_shard_reduce_rejects_gating_and_task_key_mismatch(tmp_path: P
     )
     with pytest.raises(ValueError, match="disagrees with level=1"):
         merge_shard_results([bad_key])
+
+
+def test_vla_arena_worker_main_runs_worker_loop_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    from roboscope_kit.runtime.benchmark.queue import WorkQueue
+    from roboscope_kit.runtime.benchmarks.vla_arena import worker as vla_worker
+
+    queue_dir = tmp_path / "queue"
+    state_dir = tmp_path / "state"
+    queue = WorkQueue(queue_dir)
+    item = WorkItem(
+        item_id="L0_t0-ep0",
+        group_id="L0_t0",
+        ordinal=0,
+        expected_results=1,
+        payload={
+            "level": 0,
+            "task_id": 0,
+            "task_key": "L0_t0",
+            "max_steps": 5,
+            "start_episode": 0,
+            "num_trials": 1,
+        },
+    )
+    queue.initialize([item])
+    (queue_dir / "start").write_text("", encoding="utf-8")
+    (queue_dir / "stop").write_text("", encoding="utf-8")
+
+    closed: list[bool] = []
+    fake_obs = {
+        "agentview_image": np.zeros((4, 4, 3), dtype=np.uint8),
+        "robot0_eye_in_hand_image": np.zeros((4, 4, 3), dtype=np.uint8),
+        "robot0_eef_pos": np.zeros(3),
+        "robot0_eef_quat": np.zeros(4),
+        "robot0_gripper_qpos": np.zeros(2),
+        "robot0_joint_pos": np.zeros(7),
+    }
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def set_init_state(self, _state):
+            return fake_obs
+
+        def step(self, _action):
+            self.calls += 1
+            done = self.calls >= 2
+            return fake_obs, 0.0, done, {"success": done, "cost": 0.0}
+
+        def close(self) -> None:
+            closed.append(True)
+
+    class FakeSuite:
+        def get_task_by_level_id(self, _level: int, _task_id: int):
+            return SimpleNamespace(language="pick bowl", problem_folder="p", bddl_file="t.bddl")
+
+        def get_task_init_states(self, _level: int, _task_id: int):
+            return [np.zeros(4)]
+
+    class FakePolicyQueue:
+        def __init__(self, _socket: Path) -> None:
+            self.inference_wait_s = 0.01
+            self.encoding = "msgpack"
+            self.actions = np.zeros((0, 7))
+
+        def reset(self, _ctx) -> None:
+            pass
+
+        def step(self, _obs, _desc: str, _step: int) -> np.ndarray:
+            return np.zeros(7, dtype=np.float64)
+
+        def end_episode(self) -> None:
+            pass
+
+    pkg_root = types.ModuleType("vla_arena")
+    pkg_inner = types.ModuleType("vla_arena.vla_arena")
+    pkg_bench = types.ModuleType("vla_arena.vla_arena.benchmark")
+    pkg_utils = types.ModuleType("vla_arena.vla_arena.utils")
+    pkg_init = types.ModuleType("vla_arena.vla_arena.utils.eval_init_state")
+    pkg_bench.get_benchmark_dict = lambda: {"safety_static_obstacles": FakeSuite}  # type: ignore[attr-defined]
+    pkg_inner.benchmark = pkg_bench  # type: ignore[attr-defined]
+    pkg_inner.get_vla_arena_path = lambda _name: str(tmp_path)  # type: ignore[attr-defined]
+    pkg_init.select_init_state_index = lambda **_kw: 0  # type: ignore[attr-defined]
+    for name, mod in (
+        ("vla_arena", pkg_root),
+        ("vla_arena.vla_arena", pkg_inner),
+        ("vla_arena.vla_arena.benchmark", pkg_bench),
+        ("vla_arena.vla_arena.utils", pkg_utils),
+        ("vla_arena.vla_arena.utils.eval_init_state", pkg_init),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    monkeypatch.setattr(vla_worker, "validate_vla_arena_runtime", lambda *_a: None)
+    monkeypatch.setattr(vla_worker, "_create_env_with_retry", lambda *_a, **_kw: FakeEnv())
+    monkeypatch.setattr(vla_worker, "_reset_env_with_retry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(vla_worker, "_set_controller_mode", lambda *_a: None)
+    monkeypatch.setattr(vla_worker, "PolicyActionQueue", FakePolicyQueue)
+    monkeypatch.delenv("MUJOCO_GL", raising=False)
+
+    rc = vla_worker.main(
+        [
+            "--benchmark-root",
+            str(tmp_path / "VLA-Arena"),
+            "--sdk-import-root",
+            str(tmp_path / "sdk"),
+            "--upstream-checksums",
+            str(tmp_path / "upstream-files.sha256"),
+            "--worker-id",
+            "0",
+            "--policy-socket",
+            str(tmp_path / "policy.sock"),
+            "--suite",
+            "safety_static_obstacles",
+            "--settle-steps",
+            "1",
+            "--queue-dir",
+            str(queue_dir),
+            "--worker-state-dir",
+            str(state_dir),
+            "--poll-interval",
+            "0.01",
+        ]
+    )
+    assert rc == 0
+    assert closed == [True]
+    assert (state_dir / "worker-000.json").is_file()
+    completed = list(queue.completed_dir.glob("item-*.json"))
+    assert len(completed) == 1
+    payload = json.loads(completed[0].read_text(encoding="utf-8"))
+    assert payload["records"][0]["record_id"] == "safety_static_obstacles-L0_t0-episode-0000"
+    assert payload["records"][0]["success"] is True

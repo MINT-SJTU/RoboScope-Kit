@@ -8,8 +8,8 @@
 #   uv pip compile <top-level pins> --python-version 3.11 --python-platform x86_64-manylinux_2_28 \
 #     --generate-hashes --extra-index-url https://download.pytorch.org/whl/cpu \
 #     --index-strategy unsafe-best-match --exclude-newer 2026-12-14T20:07:47Z
-# Top-level pins: bddl==1.0.1 cloudpickle==3.1.1 easydict==1.13 gym==0.26.2 h5py==3.12.1 imageio==2.36.1
-#   imageio-ffmpeg==0.5.1 matplotlib==3.9.4 msgpack==1.1.0 mujoco==3.2.6 numpy==1.26.4
+# Top-level pins: bddl==1.0.1 cloudpickle==3.1.1 easydict==1.13 future==1.0.0 gym==0.26.2 h5py==3.12.1
+#   imageio==2.36.1 imageio-ffmpeg==0.5.1 matplotlib==3.9.4 msgpack==1.1.0 mujoco==3.2.6 numpy==1.26.4
 #   opencv-python-headless==4.10.0.84 pillow==11.0.0 pyopengl==3.1.7 robosuite==1.5.1 scipy==1.14.1
 #   termcolor==2.5.0 torch==2.5.1+cpu tqdm==4.67.1
 
@@ -42,6 +42,9 @@ fonttools==4.69.1 \
     --hash=sha256:d1f2c6857c79609d3680efb63f8de06d4604752a8a57f6d684e8651b13d424f5
 fsspec==2026.9.0 \
     --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f
+future==1.0.0 \
+    --hash=sha256:929292d34f5872e70396626ef385ec22355a1fae8ad29e1a734c3e43f9fbc216 \
+    --hash=sha256:bd2968309307861edae1458a4f8a4f3598c03be43b97521076aebf5d94c07b05
 glfw==2.11.1 \
     --hash=sha256:25c36cb963f3d476566d711333a9766fc99a9bd06eb329022098cf9fae3b95ec \
     --hash=sha256:39618e598aabff473c73bc30519da489f0d1f7fd8f78dc8a898ee598045fc1f4
