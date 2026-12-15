@@ -86,7 +86,7 @@ scenario; PRO cases also carry their `substrate_variant` file paths.
   with `policy_seed + observation.step`, as upstream's reference adapters do, for a native comparison.
 - **Observations (`Observation.features`).** `images.primary` (`agentview_image`) and `images.wrist`
   (`robot0_eye_in_hand_image`), both rendered at one square resolution (256×256 by default; a negotiated
-  size applies to both cameras), `state.proprioception` 16-D float32 `[eef_pos, eef_quat, gripper_qpos,
+  size applies to both cameras) and rotated 180 degrees to upright, as the Kit's LIBERO worker delivers them, `state.proprioception` 16-D float32 `[eef_pos, eef_quat, gripper_qpos,
   joint_pos]`, and `language.instruction`.
 - **Actions (`ActionSpec`).** `libero.delta-eef-v1` (default) or `libero.absolute-eef-v1` (7-D).
 

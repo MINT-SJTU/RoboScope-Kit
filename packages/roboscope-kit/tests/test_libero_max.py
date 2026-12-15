@@ -592,3 +592,24 @@ def test_libero_max_build_script_enforces_the_checksum_list() -> None:
     assert 'sha256sum --check --quiet --strict "${UPSTREAM_SUMS}"' in script
     assert 'cp -- "${UPSTREAM_SUMS}" "${INSTALL_DIR}/upstream-files.sha256"' in script
     assert "--porcelain --untracked-files=no" in script
+
+
+def test_libero_max_worker_hands_policies_upright_frames() -> None:
+    import numpy as np
+
+    from roboscope_kit.runtime.benchmarks.libero_max.worker import _policy_observation
+
+    agent = np.arange(4 * 6 * 3, dtype=np.uint8).reshape(4, 6, 3)
+    wrist = agent[:, :, ::-1].copy()
+    raw = {
+        "agentview_image": agent,
+        "robot0_eye_in_hand_image": wrist,
+        "robot0_eef_pos": np.zeros(3),
+        "robot0_eef_quat": np.zeros(4),
+        "robot0_gripper_qpos": np.zeros(2),
+        "robot0_joint_pos": np.zeros(7),
+    }
+    features = _policy_observation("e", 0, raw, "pick").features
+    # Same orientation as the shared LIBERO worker, so LIBERO Policies run unchanged.
+    assert np.array_equal(features["images.primary"], agent[::-1, ::-1])
+    assert np.array_equal(features["images.wrist"], wrist[::-1, ::-1])

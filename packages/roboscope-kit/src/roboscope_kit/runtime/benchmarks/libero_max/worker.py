@@ -79,8 +79,12 @@ def _policy_observation(episode_id: str, step: int, raw_obs: dict[str, Any], ins
         step=step,
         timestamp_s=time.time(),
         features={
-            "images.primary": np.ascontiguousarray(raw_obs["agentview_image"], dtype=np.uint8),
-            "images.wrist": np.ascontiguousarray(raw_obs["robot0_eye_in_hand_image"], dtype=np.uint8),
+            # robosuite renders upside down and mirrored; like the shared LIBERO worker, hand Policies
+            # upright frames (rotated 180 degrees), so LIBERO Policies run unchanged.
+            "images.primary": np.ascontiguousarray(raw_obs["agentview_image"][::-1, ::-1], dtype=np.uint8),
+            "images.wrist": np.ascontiguousarray(
+                raw_obs["robot0_eye_in_hand_image"][::-1, ::-1], dtype=np.uint8
+            ),
             "state.proprioception": proprio,
             "language.instruction": instruction,
         },

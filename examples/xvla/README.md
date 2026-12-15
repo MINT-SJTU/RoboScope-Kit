@@ -1,7 +1,7 @@
 # X-VLA Policy example
 
 A `roboscope-kit` `Policy` that runs the public X-VLA-0.9B checkpoints ([2toINF/X-VLA](https://github.com/2toINF/X-VLA),
-arXiv:2510.10274) on four benchmarks: calvin, libero, libero_plus, and robotwin. It shows how to write a
+arXiv:2510.10274) on five benchmarks: calvin, libero, libero_plus, libero_max, and robotwin. It shows how to write a
 stateful Policy and multi-benchmark action contracts. The X-VLA entries on public leaderboards are results recorded by the upstream paper and the community.
 
 ## Validation scope and research reference (2026-08-15)
@@ -11,6 +11,7 @@ stateful Policy and multi-benchmark action contracts. The X-VLA entries on publi
 | calvin (task_ABC_D) | `X-VLA-Calvin-ABC_D` | avg_len **4.43** | Community metric available for comparison |
 | libero (4 suites) | `X-VLA-Libero` | 98.2/98.6/97.8/97.6, mean **98.1** | Not directly comparable: measured with 800-step (900 on `libero_10`) episodes, the kit uses 220-520 |
 | libero_plus (4 suites) | `X-VLA-Libero` | No entry | Reported as is; no community reference |
+| libero_max (max8000/lite) | `X-VLA-Libero` | No entry | Not yet run; set the runtime's `defaults.query_interval` to 30 |
 | robotwin (demo_clean/demo_randomized) | `X-VLA-RoboTwin2` | easy **70.0** / hard **39.0** | Directly comparable when the benchmark protocol matches |
 | robocasa (tabletop) | — | No entry | **N/A**: the public X-VLA assets cover only the other benchmarks in this table |
 
@@ -83,13 +84,14 @@ roboscope eval robotwin demo_clean \
     --output-dir "$OLDPWD/runs/xvla/demo_clean"
 ```
 
-calvin and libero_plus work the same way (libero_plus uses `checkpoints/libero`). Add `--quick-test` for a bounded smoke run;
+calvin, libero_plus and libero_max work the same way (libero_plus and libero_max use `checkpoints/libero`; for
+libero_max first set `defaults.query_interval` to 30 in the runtime's `benchmark-manifest.json`, X-VLA's chunk length). Add `--quick-test` for a bounded smoke run;
 `--concurrency K --replicas G` pins K/g, otherwise Autotune selects them. Results are written to `--output-dir` (`result.json`,
 `progress.json`, `events.jsonl`, `errors.jsonl`, `autotune/selection.json`, and so on).
 
 ## Adaptation notes (2026-08-15, strict port of the community recipe, no tuning)
 
-- **libero / libero_plus**: matches libero_client.py verbatim: absolute EE actions
+- **libero / libero_plus / libero_max**: matches libero_client.py verbatim: absolute EE actions
   `[pos3, axis-angle3, grip±1]`, 30-step chunks, proprio tracking (real state on the first frame → target at chunk end),
   domain_id=3, steps=10. Proprio rotation uses the **site frame** (= the controller's ee_ori_mat; the observation
   `robot0_eef_quat` is the body frame in xyzw, offset by a constant 90° z rotation, `_libero_site_rotmat`).

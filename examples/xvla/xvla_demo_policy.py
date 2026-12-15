@@ -13,6 +13,7 @@ X-VLA evaluation clients verbatim:
 - calvin      -> X-VLA-Calvin-ABC_D  (domain_id 2, compact absolute EE)
 - libero      -> X-VLA-Libero        (domain_id 3, absolute EE)
 - libero_plus -> X-VLA-Libero        (same observation/action contract as libero)
+- libero_max  -> X-VLA-Libero        (same contract; set the runtime's defaults.query_interval to 30)
 - robotwin    -> X-VLA-RoboTwin2     (domain_id 6, compact absolute EE)
 
 robocasa is intentionally unsupported: X-VLA has no RoboCasa checkpoint and
@@ -44,10 +45,11 @@ CHECKPOINTS = {
     "calvin": XVLA_ROOT / "checkpoints" / "calvin",
     "libero": XVLA_ROOT / "checkpoints" / "libero",
     "libero_plus": XVLA_ROOT / "checkpoints" / "libero",
+    "libero_max": XVLA_ROOT / "checkpoints" / "libero",
     "robotwin": XVLA_ROOT / "checkpoints" / "robotwin",
 }
 
-DOMAIN_IDS = {"calvin": 2, "libero": 3, "libero_plus": 3, "robotwin": 6}
+DOMAIN_IDS = {"calvin": 2, "libero": 3, "libero_plus": 3, "libero_max": 3, "robotwin": 6}
 # Denoising steps for flow matching (matches the X-VLA clients' payload).
 ACTION_STEPS = 10
 # Rows of the action chunk each client consumes per inference: libero uses the
@@ -59,6 +61,7 @@ SUPPORTED_SUITES = {
     "calvin": ("task_D_D", "task_ABC_D", "task_ABCD_D"),
     "libero": ("libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90"),
     "libero_plus": ("libero_spatial", "libero_object", "libero_goal", "libero_10"),
+    "libero_max": ("max8000", "lite"),
     "robotwin": ("demo_clean", "demo_randomized"),
 }
 
@@ -66,6 +69,7 @@ REQUIRED_FEATURES = {
     "calvin": ("images.static", "images.gripper", "state.proprioception", "language.instruction"),
     "libero": ("images.primary", "images.wrist", "state.proprioception", "language.instruction"),
     "libero_plus": ("images.primary", "images.wrist", "state.proprioception", "language.instruction"),
+    "libero_max": ("images.primary", "images.wrist", "state.proprioception", "language.instruction"),
     "robotwin": (
         "images.head",
         "images.left_wrist",
@@ -256,6 +260,7 @@ class XvlaDemoPolicy(Policy):
                     "calvin": "calvin.absolute-compact-quat-v1",
                     "libero": "libero.absolute-eef-v1",
                     "libero_plus": "libero.absolute-eef-v1",
+                    "libero_max": "libero.absolute-eef-v1",
                 }.get(benchmark, context.benchmark.default_action_representation)
             },
             observation_strides={benchmark: 1},
