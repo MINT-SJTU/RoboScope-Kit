@@ -925,3 +925,109 @@ def test_vla_arena_worker_main_runs_worker_loop_contract(
     payload = json.loads(completed[0].read_text(encoding="utf-8"))
     assert payload["records"][0]["record_id"] == "safety_static_obstacles-L0_t0-episode-0000"
     assert payload["records"][0]["success"] is True
+
+
+def test_vla_arena_openvla_oft_example_manifest_policy_and_compare(tmp_path: Path) -> None:
+    import hashlib
+    import importlib.util
+
+    ex_dir = REPO_ROOT / "examples" / "vla_arena_openvla_oft"
+    manifest = json.loads((ex_dir / "checkpoint-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["repository"] == "VLA-Arena/openvla-7b-oft-finetuned-vla-arena"
+    assert re.fullmatch(r"[0-9a-f]{40}", manifest["revision"])
+    assert manifest["license"] == "MIT"
+    assert len(manifest["files"]) == 21
+    for fname, rec in manifest["files"].items():
+        assert isinstance(rec["bytes"], int) and rec["bytes"] > 0, fname
+        assert re.fullmatch(r"[0-9a-f]{64}", rec["sha256"]), fname
+
+    def _load(name: str, path: Path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    dl = _load("test_vla_arena_dl", ex_dir / "download_checkpoint.py")
+    sample = tmp_path / "sample.bin"
+    sample.write_bytes(b"abc123")
+    rec_ok = {"bytes": 6, "sha256": hashlib.sha256(b"abc123").hexdigest()}
+    assert dl.verify_file(sample, rec_ok) is True
+    assert dl.verify_file(sample, {"bytes": 6, "sha256": "0" * 64}) is False
+
+    pol_mod = _load("test_vla_arena_pol", ex_dir / "openvla_oft_policy.py")
+    pol = pol_mod.OpenVLAOFTVlaArenaPolicy()
+    caps = pol.describe()
+    assert caps.supported_benchmarks == ("vla_arena",)
+    assert set(caps.supported_suites["vla_arena"]) == set(VLA_ARENA_SUITES)
+    assert caps.action_representations["vla_arena"] == "vla_arena.delta-eef-v1"
+    assert caps.supported_action_chunk_sizes == (8,)
+
+    # Verify act() preserves float64 precision and shape (8, 7) with mocked upstream helpers
+    pol._cfg = SimpleNamespace(model_family="openvla", use_film=True)
+    pol._resize_size = 224
+    pol._resize_fn = lambda img, _sz: img
+    pol._quat2axisangle_fn = lambda _q: np.zeros(3, dtype=np.float32)
+    val = 0.123456789012345
+    pol._get_action_fn = lambda *_a, **_kw: [np.full(7, val, dtype=np.float64) for _ in range(8)]
+    pol._process_action_fn = lambda a, _fam: a
+    from roboscope_kit.policy import Observation
+
+    obs = Observation(
+        episode_id="ep0",
+        step=0,
+        timestamp_s=0.0,
+        features={
+            "images.primary": np.zeros((256, 256, 3), dtype=np.uint8),
+            "images.wrist": np.zeros((256, 256, 3), dtype=np.uint8),
+            "state.proprioception": np.zeros(16, dtype=np.float32),
+            "language.instruction": "pick bowl",
+        },
+    )
+    chunk = pol.act(obs)
+    assert chunk.actions.dtype == np.float64
+    assert chunk.actions.shape == (8, 7)
+    assert chunk.actions[0, 0] == pytest.approx(0.123456789012345, rel=0.0, abs=1e-15)
+
+    # Verify compare_native.compare_runs() across all 11 suites x 3 levels
+    cmp_mod = _load("test_vla_arena_cmp", ex_dir / "compare_native.py")
+    kit_root = tmp_path / "kit"
+    nat_paths = {}
+    for li, lk in enumerate(("L0", "L1", "L2")):
+        tasks = []
+        for s in cmp_mod.EXPECTED_SUITES:
+            ep_n = 100 if (s == "long_horizon" and lk == "L0") else 50
+            sr_val = 0.6 if lk == "L0" else 0.2
+            sr_arr = [0.0, 0.0, 0.0]
+            sr_arr[li] = sr_val
+            tasks.append(
+                {
+                    "name": s,
+                    "numEpisodes": ep_n,
+                    "numSuccesses": int(ep_n * sr_val),
+                    "data": {"sr": sr_arr, "cc": [0.0, 0.0, 0.0]},
+                }
+            )
+        np_file = tmp_path / f"native_{lk}.json"
+        np_file.write_text(json.dumps({"tasks": tasks}), encoding="utf-8")
+        nat_paths[lk] = np_file
+    for s in cmp_mod.EXPECTED_SUITES:
+        sd = kit_root / s
+        sd.mkdir(parents=True)
+        levels = {}
+        for lk in ("L0", "L1", "L2"):
+            ep_n = 100 if (s == "long_horizon" and lk == "L0") else 50
+            sr_val = 0.6 if lk == "L0" else 0.2
+            levels[lk] = {
+                "episodes": ep_n,
+                "successes": int(ep_n * sr_val),
+                "safe_successes": int(ep_n * sr_val),
+                "success_rate": sr_val,
+                "safe_success_rate": sr_val,
+                "mean_cost": 0.0,
+            }
+        (sd / "result.json").write_text(json.dumps({"official_result": {"levels": levels}}), encoding="utf-8")
+    rep = cmp_mod.compare_runs(kit_root, nat_paths)
+    assert rep["episodes"] == 1700
+    assert rep["cells_33"]["exact_match"] == 33
+    assert rep["cells_33"]["mad_pp"] == 0.0

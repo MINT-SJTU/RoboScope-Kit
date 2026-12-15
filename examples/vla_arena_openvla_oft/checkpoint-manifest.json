@@ -1,0 +1,91 @@
+{
+  "repository": "VLA-Arena/openvla-7b-oft-finetuned-vla-arena",
+  "revision": "c553bf1d163f5717ada47030933948f4321a60cf",
+  "license": "MIT",
+  "files": {
+    "action_head--150000_checkpoint.pt": {
+      "bytes": 302242674,
+      "sha256": "a461abd9e920fb755bb22e29546086e750111aca7b020e07a4de2e2704e78ac9"
+    },
+    "added_tokens.json": {
+      "bytes": 21,
+      "sha256": "ab43123267b190cb7990bc9f2ae4ad32dcb7ed029fb0fccb1b4e062c6f54a2a1"
+    },
+    "config.json": {
+      "bytes": 60770,
+      "sha256": "3afa8775b3b707135681f2d5283c8ef125760300cfd2fd5bb1b6ab39a3fe4ec9"
+    },
+    "configuration_prismatic.py": {
+      "bytes": 5865,
+      "sha256": "68cc5ae34f1b46af3168d8d479cb81bb776965653453fd904aa8eefb6c8f9f68"
+    },
+    "dataset_statistics.json": {
+      "bytes": 2776,
+      "sha256": "15f0c7973d4028a2416f93bbf59b09a872361a0fea0bb150aefda057f1b36a7a"
+    },
+    "generation_config.json": {
+      "bytes": 136,
+      "sha256": "67fbe17b12e8beb5be98eb911483971cc78589e51a37ac0cce9cd499d06a8bf1"
+    },
+    "model-00001-of-00004.safetensors": {
+      "bytes": 4925122448,
+      "sha256": "0dcde5c507828ff99dd83127040d8f3009763b5c7a20a212b77bf8482a6a8ff2"
+    },
+    "model-00002-of-00004.safetensors": {
+      "bytes": 4947392496,
+      "sha256": "77265a59460b79641409750c7f82dd66f790b0a732f0604a983cc317767b6f68"
+    },
+    "model-00003-of-00004.safetensors": {
+      "bytes": 4947417456,
+      "sha256": "ef0fe82b85e782cb06bacf0b878e6e041741697c82ce3fbfad2cde5764fe8690"
+    },
+    "model-00004-of-00004.safetensors": {
+      "bytes": 262668432,
+      "sha256": "a877e3fece1feafb80f59f91585ce04379ee39e2bf9a25cb7b4acf237e896e60"
+    },
+    "model.safetensors.index.json": {
+      "bytes": 94764,
+      "sha256": "ca8b53fed8133ee2afcd2fc483de8febf7f5bb0f6bcb09f91189772e59e8f659"
+    },
+    "modeling_prismatic.py": {
+      "bytes": 48816,
+      "sha256": "88bdc9109145a0bb193d5a150eaf8d9bb3f4f0444623cc996a4d1519fc1f5fc7"
+    },
+    "preprocessor_config.json": {
+      "bytes": 1650,
+      "sha256": "bd024783fb785cbdfe35b710b621c5e8678d4c157a9ba625675e67d40d1757da"
+    },
+    "processing_prismatic.py": {
+      "bytes": 12718,
+      "sha256": "06563586bbc73d36501a14a231a3174904ede830d33174d0c625ece8e931ef1e"
+    },
+    "processor_config.json": {
+      "bytes": 130,
+      "sha256": "167e026d8121f6cb0bf5c18310b97ba8139152f970822bb3824213bd37dc7a76"
+    },
+    "proprio_projector--300000_checkpoint.pt": {
+      "bytes": 67275256,
+      "sha256": "1792c6e19381d3c7c814e2d49836a855d3a38b0693919416f52b3c5af39505c8"
+    },
+    "special_tokens_map.json": {
+      "bytes": 552,
+      "sha256": "cb90ee5cf5793aa444039af9795b00db59d3fef8942e7eca9cf1990bab370d61"
+    },
+    "tokenizer.json": {
+      "bytes": 1842976,
+      "sha256": "8f5e2869e1807b8bb3c7717a294539c37e9de5d728ad60e31ef57e83cc5ea527"
+    },
+    "tokenizer.model": {
+      "bytes": 499723,
+      "sha256": "9e556afd44213b6bd1be2b850ebbbd98f5481437a8021afaf58ee7fb1818d347"
+    },
+    "tokenizer_config.json": {
+      "bytes": 1192,
+      "sha256": "f5f1d3ed015ebb71cf11686ff00bc8e0c25957bbf3952f95312cecc9b168fbea"
+    },
+    "vision_backbone--150000_checkpoint.pt": {
+      "bytes": 3344959132,
+      "sha256": "ef2bc7532b496918c439e174ac3d982d288c36b3a24c2356f5d75654e5a4fa06"
+    }
+  }
+}

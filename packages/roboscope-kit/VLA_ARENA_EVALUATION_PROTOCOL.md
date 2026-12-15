@@ -102,3 +102,11 @@ Within each suite, episodes are aggregated per `(level, task_id)`, then averaged
 (`L0`, `L1`, `L2`), and finally averaged with equal weight across the 3 levels (`suite_success_rate`).
 Across all 11 suites, the headline metric is the equal-weight macro mean of the 11 `suite_success_rate`
 values. Sharded runs reduce identically via `shard_reduce._merge_vla_arena_results`.
+
+## 7. Public Baseline Policy Example
+
+A public reference Policy for `VLA-Arena/openvla-7b-oft-finetuned-vla-arena` (MIT, revision
+`c553bf1d163f5717ada47030933948f4321a60cf`) is provided in
+[`examples/vla_arena_openvla_oft/`](../../examples/vla_arena_openvla_oft/README.md), including a
+SHA-256 checkpoint downloader (`download_checkpoint.py`), the `float64` Policy adapter
+(`openvla_oft_policy.py`), and a full 11-suite / 33-cell native comparison script (`compare_native.py`).

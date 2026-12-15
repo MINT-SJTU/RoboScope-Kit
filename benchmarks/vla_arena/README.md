@@ -24,3 +24,9 @@ and aggregation rules.
 | `safety_cost_gating` | `false` | Upstream `safety: false`: success is the environment's success; `true` also requires the cost threshold. The gated rate is reported as `safe_success_rate` either way |
 | `policy_encoding` | `"msgpack"` | Negotiates MessagePack framing per Worker with JSON fallback |
 | `chunk_camera_rendering` | `true` | Skips unconsumed RGB sensor calls during settle and action chunks via `ArenaChunkCameraGate` (verified against `robosuite==1.5.1`) |
+
+## Public Baseline Policy Example
+
+See [`examples/vla_arena_openvla_oft/`](../../examples/vla_arena_openvla_oft/README.md) for the runnable
+OpenVLA-OFT `Policy`, SHA-256 checkpoint downloader (`VLA-Arena/openvla-7b-oft-finetuned-vla-arena`, MIT),
+and native comparison script.
