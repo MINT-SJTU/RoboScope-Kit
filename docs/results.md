@@ -123,6 +123,41 @@ RoboDojo) was validated post-fix across **all 54 tasks × 10 layouts (538 paired
 `arx_x5_randomized` `28/120` vs. `28/120`, *p* = **`1.0000`**), reaching **`47.30 steps/s`** steady throughput on
 `arx_x5` (`3.16×` vs. `strict`) and **`37.29 steps/s`** steady on `arx_x5_randomized`.
 
+### 1× L4 24 GB (Agent / RUA Track)
+
+Model-agnostic interactive evaluation optimizations (`ActionChunk(observe_images=False)` + `EpisodeControl("observe")`,
+cross-task `persistent_simulator`, per-worker NVIDIA Vulkan `GLCache` isolation, single-wave batch dispatch, and
+`fast_rigid_physics` on 43/55 pure-rigid tasks with automatic fallback on 12 garment/fluid/articulation tasks), measured
+on a single 24 GB Colab L4 against native `K=1` (cold per-task simulator, full-step RGB, no rigid fabric). From
+[`benchmarks/robodojo/README.md`](../benchmarks/robodojo/README.md#2026-12-14-general-simulator-optimizations-for-interactive-rua-workloads-hexashell--pyrua-lean):
+
+- **6-category strict/fast parity (`PyRUA-Lean`, 3 cameras `head`/`left_wrist`/`right_wrist`, `K=1` + `K=4`):**
+  `strict` achieves `0.000000 mm` / `0.0000000 rad` across rigid (`cover_blocks`, `make_toast`), conveyor
+  (`match_and_pick_from_conveyor`), articulation (`store_laptop_and_headphones`), garment (`fold_clothes`), and all 4
+  `K=4` workers, and `0.221 mm` on fluid (`pour_liquid_into_cup`, below native repeat variance `0.614 mm`); 3-camera
+  pixel MAE (`head 0.39–0.49`, `lw 0.31–0.42`, `rw 0.29–0.43`, `p95=1, max=20`) sits on the native repeat RTX noise
+  floor (`head 0.39–0.53`, `p95=1, max=20`). `fast` matches all step counts identically (`0.000439 mm` on pure rigid,
+  `0.000000 mm` auto-fallback on articulation/garment, `0.350 mm` on fluid; 3-camera MAE `1.66–2.65/255`).
+- **20-episode 5-task pure simulation (`HexaShell`, `cover_blocks`/`make_toast`/`align_blocks`/`store_laptop_and_headphones`/`fold_clothes`, 1,675 steps, 0 excluded):**
+  native `K=1` `1,001.2 s` (`4.5 GiB`) → `strict K=4` **`400.8 s` (`2.50×`, `16.8 GiB`)** / `fast K=4`
+  **`263.0 s` (`3.81×`, `16.5 GiB`)**.
+- **Recorded real-VLM closed-loop replay (`PyRUA-Lean` + shared `sam3_http`, 8 episodes / 35 real `gemini-4-neon-medium` cells across all 4 Agent Track dimensions + `1,000 s` exact recorded per-turn LLM think latency):**
+
+| Configuration (1× L4 24 GB + `sam3_http`) | Wall (E2E speedup) | Sim total (step latency) | Success | Match vs. native | Peak VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native `K=1` (cold per task, full-step RGB) | 2,289.2 s (`1.00×`) | 465.1 s (`189.7 ms/step`) | 5/8 (`62.5%`) | baseline | 10.9 GiB |
+| Kit `strict K=1` | 2,157.5 s (`1.06×`) | 434.5 s (`175.8 ms/step`) | 5/8 (`62.5%`) | **8/8 (`100.0%`)** | 10.9 GiB |
+| Kit `fast K=1` | 1,898.8 s (`1.21×`) | 218.7 s (`45.3 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 10.6 GiB |
+| Kit `fast K=2` | 999.5 s (`2.29×`) | 220.8 s (`46.1 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 15.0 GiB |
+| **Kit `strict K=3`** | **955.7 s (`2.40×`)** | 549.0 s (`222.1 ms/step`) | 5/8 (`62.5%`) | **8/8 (`100.0%`)** | 19.4 GiB |
+| **Kit `fast K=3`** | **806.9 s (`2.84×`)** | 239.9 s (`48.8 ms/step`) | 5/8 (`62.5%`) | 6/8 (`75.0%`) | 18.9 GiB |
+| **Kit `fast K=4`** | **714.2 s (`3.21×`)** | 248.0 s (`51.0 ms/step`) | 4/8 (`50.0%`) | 7/8 (`87.5%`) | 22.1 GiB (0 OOM) |
+
+- **High-volume 48-pair (96-ep) multi-layout replay (4 Agent Track dims × 12 layouts, `6,060 s` recorded LLM think latency/arm, `3,120+` live SAM3 calls):**
+  `strict K=3` `4,210.6 s` (`2,094.8 s` sim, `223.6 ms/step`, 7/48) vs. `fast K=3` **`3,690.1 s`** (`837.0 s` sim,
+  **`47.5 ms/step` = `4.71×` step speedup**, 5/48), achieving **`46/48` (`95.8%`)** paired outcome agreement
+  (`cover_blocks` 12/12 and exact `29.58%` mean score, `build_tower` 12/12, `classify_objects` and `stack_blocks` 11/12 each).
+
 ## RoboInF
 
 16 episodes (one case of each of the eight tasks in `test` and `test_random`) on one 80 GB A100 with
