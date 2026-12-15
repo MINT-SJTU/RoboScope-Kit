@@ -14,6 +14,7 @@ Uses Kit's general interactive Policy protocol without modifying PyRUA-Lean inte
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import threading
@@ -219,9 +220,9 @@ def _make_kit_bridge(poll_s: float, *, observe_on_demand: bool):
 
 def _make_sam3_client(args: argparse.Namespace) -> Any:
     if args.sam3_endpoint:
-        from pyrualean.hosts.sam3_http import HttpSam3Client
+        from pyrualean.hosts.sam3_http import Sam3Http
 
-        return HttpSam3Client(args.sam3_endpoint)
+        return Sam3Http(args.sam3_endpoint)
     if args.sam3_checkpoint:
         from pyrualean.hosts.sam3_local import LocalSam3
 
@@ -255,16 +256,17 @@ class _KitHost:
             env,
             self._sam3_client,
             out_dir,
-            verdict=lambda: bool((self._bridge.over() or {}).get("success")),
+            verdict=lambda: bool((self._bridge.over or {}).get("success")),
             colour_only=self._colour_only,
         )
         if getattr(self._bridge, "observe_on_demand", False):
             orig_record = toolkit.state.record
 
             def _record_with_visual_refresh(obs: dict[str, Any], status: dict[str, Any]) -> int:
-                if not obs.get("vision"):
-                    obs = self._bridge.observe()
-                    toolkit._primitives._last_obs = obs
+                if not obs.get("vision") and self._bridge.over is None:
+                    with contextlib.suppress(Exception):
+                        obs = self._bridge.observe()
+                        toolkit._primitives._last_obs = obs
                 return orig_record(obs, status)
 
             toolkit.state.record = _record_with_visual_refresh
@@ -375,32 +377,35 @@ class PyRUALeanPolicy(Policy):
             from pyrualean.hosts.rpent_robodojo import Cell
 
             host = _KitHost(bridge, env_cls, self._sam3_client, colour_only=True)
-            cell = Cell(suite="arx_x5", task=task, seed=layout, cuda_device="0")
+            cell = Cell(suite="arx_x5", task=task, seed=layout, cuda_device=0)
             if self.args.script:
                 res = _run_scripted_episode(host, cell, ep_dir, Path(self.args.script))
                 (ep_dir / "result.json").write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
             elif self.args.runtime == "agy":
-                from agy_runtime import run_episode_agy
+                from agy_runtime import play_episode_agy
 
-                run_episode_agy(
-                    host,
+                play_episode_agy(
                     cell,
                     ep_dir,
+                    host=host,
                     model=self.args.model,
                     reasoning_effort=self.args.reasoning_effort,
                     budget_s=self.args.budget_s,
                     max_turns=self.args.max_turns,
                     agy_bin=self.args.agy_bin,
-                    direct_mcp_hint=False,
+                    primitives="no-vla",
+                    direct_mcp_hint=True,
                     early_stop_on_solved=True,
                 )
             else:
-                from pyrualean.play import run_episode
+                from pyrualean.play import play_episode
 
-                run_episode(
-                    host,
+                play_episode(
                     cell,
                     ep_dir,
+                    arm="cells",
+                    robot="robodojo_xpl_rgb",
+                    primitives="no-vla",
                     runtime=self.args.runtime,
                     model=self.args.model,
                     reasoning_effort=self.args.reasoning_effort,

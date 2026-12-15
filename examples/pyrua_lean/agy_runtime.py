@@ -274,6 +274,7 @@ def play_episode_agy(
     direct_mcp_hint: bool = True,
     early_stop_on_solved: bool = True,
     on_toolkit_ready: Callable[[Any], None] | None = None,
+    host: Any | None = None,
 ) -> dict[str, Any]:
     """Run one PyRUA-Lean episode driven by Antigravity CLI (``agy``) and write ``result.json``."""
 
@@ -286,7 +287,7 @@ def play_episode_agy(
     from pyrualean.sandbox import DESCRIPTION as SANDBOX_DESCRIPTION
 
     adapter = get_adapter(robot)
-    host = adapter.host_module()
+    host = host if host is not None else adapter.host_module()
     boot_options = dict(boot_options or {})
     out_dir.mkdir(parents=True, exist_ok=True)
     workspace = out_dir / "workspace"
