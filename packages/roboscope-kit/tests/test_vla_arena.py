@@ -603,3 +603,22 @@ def test_vla_arena_runtime_lock_is_fully_hashed() -> None:
     assert 'cp -- "${UPSTREAM_SUMS}" "${INSTALL_DIR}/upstream-files.sha256"' in script
     assert 'sha256sum --check --quiet --strict "${UPSTREAM_SUMS}"' in script
     assert "--porcelain --untracked-files=no" in script
+
+
+def test_vla_arena_worker_hands_policies_upright_frames() -> None:
+    from roboscope_kit.runtime.benchmarks.vla_arena.worker import build_observation
+
+    agent = np.arange(4 * 6 * 3, dtype=np.uint8).reshape(4, 6, 3)
+    wrist = agent[:, :, ::-1].copy()
+    raw = {
+        "agentview_image": agent,
+        "robot0_eye_in_hand_image": wrist,
+        "robot0_eef_pos": np.zeros(3),
+        "robot0_eef_quat": np.zeros(4),
+        "robot0_gripper_qpos": np.zeros(2),
+        "robot0_joint_pos": np.zeros(7),
+    }
+    features = build_observation("e", 0, raw, "pick").features
+    # Upstream's evaluators rotate both robosuite renders by 180 degrees before the model sees them.
+    assert np.array_equal(features["images.primary"], agent[::-1, ::-1])
+    assert np.array_equal(features["images.wrist"], wrist[::-1, ::-1])

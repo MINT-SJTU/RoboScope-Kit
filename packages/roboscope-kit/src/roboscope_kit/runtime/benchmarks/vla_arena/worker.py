@@ -108,8 +108,10 @@ def build_observation(
     raw_obs: dict[str, Any],
     task_description: str,
 ) -> Observation:
-    primary = np.ascontiguousarray(raw_obs["agentview_image"], dtype=np.uint8)
-    wrist = np.ascontiguousarray(raw_obs["robot0_eye_in_hand_image"], dtype=np.uint8)
+    # robosuite renders upside down and mirrored; upstream's evaluators (OpenVLA-OFT, OpenPI, SmolVLA) rotate
+    # both cameras by 180 degrees before the model sees them, as the Kit's LIBERO worker does.
+    primary = np.ascontiguousarray(raw_obs["agentview_image"][::-1, ::-1], dtype=np.uint8)
+    wrist = np.ascontiguousarray(raw_obs["robot0_eye_in_hand_image"][::-1, ::-1], dtype=np.uint8)
     proprio = np.concatenate(
         [
             np.asarray(raw_obs["robot0_eef_pos"], dtype=np.float32).reshape(3),

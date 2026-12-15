@@ -57,8 +57,8 @@ tasks**, and **1,700 episodes** (`10` episodes per task):
 
 - **Robot & controller:** Franka Panda with robosuite 1.5.1 `OSC_POSE` controller (`20 Hz` control).
 - **Observations (`Observation.features`):**
-  - `images.primary`: `agentview_image`, canonical `256 x 256 x 3` `uint8` RGB (native robosuite orientation; negotiable from `64 x 64` to `1024 x 1024` under EGL, `480 x 640` under OSMesa).
-  - `images.wrist`: `robot0_eye_in_hand_image`, canonical `256 x 256 x 3` `uint8` RGB.
+  - `images.primary`: `agentview_image`, canonical `256 x 256 x 3` `uint8` RGB (upright: rotated 180 degrees from robosuite's render, as upstream's evaluators do; negotiable from `64 x 64` to `1024 x 1024` under EGL, `480 x 640` under OSMesa).
+  - `images.wrist`: `robot0_eye_in_hand_image`, canonical `256 x 256 x 3` `uint8` RGB, rotated the same way.
   - `state.proprioception`: `16`-D `float32` vector `[eef_pos(3), eef_quat(4), gripper_qpos(2), joint_pos(7)]`.
   - `language.instruction`: task instruction string from `task.language`.
 - **Actions (`ActionSpec`):**
