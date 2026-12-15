@@ -984,3 +984,161 @@ def test_run_evaluator_ignores_stale_oom_marker_from_prior_attempt(
         )
     assert "ValueError: unrelated policy bug" in str(raised.value)
     assert not any(pattern.search(str(raised.value).lower()) for pattern in OOM_PATTERNS)
+
+
+def test_prepare_worker_shader_cache_isolates_and_seeds_from_canonical(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    env_root = tmp_path / "env"
+    fake_py = env_root / "bin" / "python"
+    fake_py.parent.mkdir(parents=True)
+    fake_py.write_text("", encoding="utf-8")
+    gl_dir = (
+        env_root / "lib" / "python3.11" / "site-packages" / "isaacsim" / "kit" / "cache"
+        / "nv_shadercache" / "GLCache" / "drv" / "gpu"
+    )
+    gl_dir.mkdir(parents=True)
+    payload = b"x" * (2 * 1024 * 1024)
+    (gl_dir / "abc.bin").write_bytes(payload)
+    (gl_dir / "abc.toc").write_bytes(b"toc-data")
+
+    w0 = worker._prepare_worker_shader_cache(fake_py, 0)
+    w1 = worker._prepare_worker_shader_cache(fake_py, 1)
+    assert w0 is not None and w1 is not None
+    assert w0.name == "nv_shadercache"
+    assert w1.name == "nv_shadercache-worker-001"
+    assert (w1 / "GLCache" / "drv" / "gpu" / "abc.bin").read_bytes() == payload
+    assert (w1 / "GLCache" / "drv" / "gpu" / "abc.toc").read_bytes() == b"toc-data"
+
+
+def test_fast_rigid_physics_gated_on_fast_eval_mode(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from roboscope_kit.runtime.benchmarks.robodojo.adapter import (
+        RoboDojoBenchmarkAdapter,
+        RoboDojoRuntimeConfig,
+    )
+
+    cfg = RoboDojoRuntimeConfig(
+        python=tmp_path / "python",
+        benchmark_root=tmp_path / "RoboDojo",
+        suite="arx_x5",
+        tasks=("cover_blocks",),
+        episodes={"cover_blocks": 1},
+        episode_shard_size=1,
+        seed=1,
+        cpu_threads=2,
+        fast_rigid_physics=True,
+        persistent_simulator=True,
+    )
+    adapter = RoboDojoBenchmarkAdapter(cfg)
+
+    def _ctx(eval_mode: str):
+        return SimpleNamespace(
+            worker_id=0,
+            gpu_device="0",
+            replica_socket=tmp_path / "p.sock",
+            queue_dir=tmp_path / "q",
+            state_dir=tmp_path / "s",
+            output_dir=tmp_path / "o",
+            execution_contract=SimpleNamespace(
+                action_representation="robodojo.x5-joint-v1",
+                image_sizes={},
+                step_observation_updates=False,
+                observation_stride=1,
+                interactive=True,
+                eval_mode=eval_mode,
+                max_workers_per_replica=1,
+            ),
+        )
+
+    strict_cmd = adapter.worker_process(_ctx("strict")).command
+    fast_cmd = adapter.worker_process(_ctx("fast")).command
+    assert "--persistent-simulator" in strict_cmd
+    assert "--fast-rigid-physics" not in strict_cmd
+    assert "--persistent-simulator" in fast_cmd
+    assert "--fast-rigid-physics" in fast_cmd
+
+
+def test_persistent_simulator_reuses_single_process_across_tasks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from roboscope_kit.runtime.benchmark import WorkItem
+    from roboscope_kit.runtime.benchmarks.robodojo import worker
+
+    monkeypatch.setenv("OMNI_KIT_ACCEPT_EULA", "YES")
+
+    root = tmp_path / "RoboDojo"
+    main_py = root / "src/eval_client/main.py"
+    main_py.parent.mkdir(parents=True)
+    pids_path = tmp_path / "pids.jsonl"
+    main_py.write_text(
+        "import argparse, json, os, socket\n"
+        "from pathlib import Path\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--control_socket', required=True)\n"
+        "args, _ = p.parse_known_args()\n"
+        "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+        "s.connect(args.control_socket)\n"
+        "r, w = s.makefile('r', encoding='utf-8'), s.makefile('w', encoding='utf-8')\n"
+        "w.write(json.dumps({'status': 'ready', 'pid': os.getpid()}) + '\\n'); w.flush()\n"
+        "for line in r:\n"
+        "    req = json.loads(line)\n"
+        "    if req['cmd'] == 'shutdown':\n"
+        "        w.write(json.dumps({'status': 'bye'}) + '\\n'); w.flush(); break\n"
+        "    task, seed, run_id = req['task_name'], req['seed'], req['run_id']\n"
+        "    layouts = req['layout_ids']\n"
+        "    if req.get('first_observation'):\n"
+        "        Path(req['first_observation']).write_text('', encoding='utf-8')\n"
+        "    out = (\n"
+        "        Path('eval_result/RoboDojo') / task / 'RoboScopeKit/arx_x5'\n"
+        "        / f'{seed}_roboscope' / run_id / '_result.json'\n"
+        "    )\n"
+        "    out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    details = {\n"
+        "        str(i): {\n"
+        "            'layout_id': lid, 'success': True, 'score': 1.0,\n"
+        "            'roboscope_steps': 5, 'roboscope_elapsed_s': 0.1,\n"
+        "        }\n"
+        "        for i, lid in enumerate(layouts)\n"
+        "    }\n"
+        "    out.write_text(json.dumps({'eval_time': len(details), 'details': details}), encoding='utf-8')\n"
+        f"    with open({str(pids_path)!r}, 'a', encoding='utf-8') as f:\n"
+        "        f.write(json.dumps({'pid': os.getpid(), 'task': task, 'layouts': layouts}) + '\\n')\n"
+        "    w.write(json.dumps({'status': 'ok', 'timings': {}}) + '\\n'); w.flush()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "licenses.json").write_text(
+        json.dumps({"robodojo": {"accepted": True, "terms": []}}),
+        encoding="utf-8",
+    )
+
+    gate = worker.StartGate(tmp_path / "slots", 0)
+    log_path = tmp_path / "out/native-logs/worker-000-persistent.log"
+    psim = worker.PersistentSimulator(0, tmp_path / "state", log_path, gate)
+    args = SimpleNamespace(
+        worker_id=0, gpu_id="0", policy_socket=tmp_path / "policy.sock",
+        action_representation="robodojo.x5-joint-v1", benchmark_python=Path(sys.executable),
+        benchmark_root=root, queue_dir=tmp_path / "q", worker_state_dir=tmp_path / "state",
+        output_dir=tmp_path / "out", unpaced_render=False, control_state_reuse=False,
+        physics_threads=None, deferred_batch_planner=False, compact_physx_buffers=False,
+        headless_experience=False, simulator_start_slots=0, simulator_start_free_gpu_mib=0,
+        envs_per_worker=1, fast_reset=False, render_warmup_frames=-1, max_batch_size=1,
+        persistent_simulator=True, step_observation_updates=False, interactive_policy=True,
+        observation_stride=1, observation_queue_size=0, camera_size=[],
+    )
+    item1 = WorkItem(0, "t1", "cover_blocks", {"task": "cover_blocks", "seed": 1, "start": 0, "count": 1}, 1)
+    item2 = WorkItem(1, "t2", "make_toast", {"task": "make_toast", "seed": 1, "start": 0, "count": 1}, 1)
+    try:
+        r1 = worker.run_batch(args, [item1], persistent_sim=psim)
+        r2 = worker.run_batch(args, [item2], persistent_sim=psim)
+    finally:
+        psim.close()
+    assert r1[0].records[0].record_id == "cover_blocks-1-0000"
+    assert r2[0].records[0].record_id == "make_toast-1-0000"
+    calls = [json.loads(line) for line in pids_path.read_text(encoding="utf-8").splitlines()]
+    assert len(calls) == 2
+    assert calls[0]["pid"] == calls[1]["pid"]
+    assert [c["task"] for c in calls] == ["cover_blocks", "make_toast"]

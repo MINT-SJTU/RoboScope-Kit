@@ -109,6 +109,14 @@ these timers do not establish verified Nsight hardware coverage.
 Each benchmark keeps its profiling findings in its own documentation, newest first, with the date, machine,
 configuration, and Kit version:
 
+- [RoboDojo general RUA simulator & protocol optimizations (`HexaShell` + `PyRUA-Lean`)](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md#2026-12-14-general-simulator--protocol-optimizations-for-rua-workloads-hexashell--pyrua-lean):
+  Colab L4 24 GB profiling (`2026-12-14`, Kit `0.15.0b2`, RoboDojo `a2bf7a7e`, unmodified `HexaShell` `main`
+  and `PyRUA-Lean` `264862317e`) added protocol-level on-demand visual capture (`ActionChunk.observe_images=False`
+  + `EpisodeControl("observe")` + `fast_render_warmup_frames`), disabled unused native `ffmpeg` writers
+  (`0` processes/worker), and fixed interactive concurrency/MPS handling: cutting single-episode wall **`1.48×`**
+  on `HexaShell` (`18.95 → 12.84 s`, `step_wait 1.82×`, `21.8×` fewer camera readbacks, `moves_equal=True`) and
+  **`1.31×`** on `PyRUA-Lean` (`25.58 → 19.47 s`, `step_wait 1.78×`, `12.4×` fewer camera readbacks, `0.0000 mm`
+  error / `exact_json=True`), and scaling 4-episode `K=2, G=2` **`1.44×`** (`238.88 → 166.08 s`) at `7.5 GiB` VRAM.
 - [LIBERO-Pro](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md#profiling):
   Nsight Systems (`cuda-sw,nvtx,opengl`) on one dedicated RTX 4090 (2026-11-16 to 2026-11-18, StarVLA
   `Qwen2.5-VL-OFT-LIBERO-4in1`, `OMP_NUM_THREADS=1`) showed unconsumed RGB sensor renders within 8-step

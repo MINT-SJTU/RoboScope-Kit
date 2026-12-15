@@ -433,3 +433,19 @@ def test_online_schedule_preserves_seeded_group_seconds(tmp_path: Path) -> None:
 
     assert groups[group_token("g0")] == pytest.approx(22.0)
     assert groups[group_token("g1")] == pytest.approx(180.0)
+
+
+def test_claim_batch_even_split_avoids_fragmentation_on_single_wave_runs(tmp_path: Path) -> None:
+    # 8 items across 4 workers with max_items=10: fits in 1 launch per worker -> [2, 2, 2, 2].
+    q8 = _queue(tmp_path / "q8", groups=1, items_per_group=8)
+    q8.update_schedule(active_workers=4)
+    batches_8 = [len(q8.claim_batch(w, max_items=10, spread_groups=True, align_to=1)) for w in range(4)]
+    assert batches_8 == [2, 2, 2, 2]
+    assert q8.claim_batch(0, max_items=10) == []
+
+    # 4 items across 2 workers with max_items=10 -> [2, 2], avoiding 4x 1-item cold starts.
+    q4 = _queue(tmp_path / "q4", groups=1, items_per_group=4)
+    q4.update_schedule(active_workers=2)
+    batches_4 = [len(q4.claim_batch(w, max_items=10, spread_groups=True, align_to=1)) for w in range(2)]
+    assert batches_4 == [2, 2]
+    assert q4.claim_batch(0, max_items=10) == []
