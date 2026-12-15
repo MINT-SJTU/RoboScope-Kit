@@ -7,9 +7,9 @@ from .adapter import LiberoMaxBenchmarkAdapter, LiberoMaxRuntimeConfig
 from .factory import LiberoMaxBenchmarkFactory, load_cases
 from .protocol import (
     LIBERO_MAX_BASE_SUITES,
+    LIBERO_MAX_DEFAULT_QUERY_INTERVAL,
     LIBERO_MAX_EVENTS,
     LIBERO_MAX_MAX_STEPS,
-    LIBERO_MAX_QUERY_INTERVAL,
     LIBERO_MAX_SOURCES,
     LIBERO_MAX_TRACKS,
     LIBERO_MAX_UPSTREAM_COMMIT,
@@ -24,7 +24,7 @@ __all__ = [
     "LIBERO_MAX_BASE_SUITES",
     "LIBERO_MAX_EVENTS",
     "LIBERO_MAX_MAX_STEPS",
-    "LIBERO_MAX_QUERY_INTERVAL",
+    "LIBERO_MAX_DEFAULT_QUERY_INTERVAL",
     "LIBERO_MAX_SOURCES",
     "LIBERO_MAX_TRACKS",
     "LIBERO_MAX_UPSTREAM_COMMIT",

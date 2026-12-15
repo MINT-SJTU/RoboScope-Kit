@@ -38,8 +38,10 @@ from roboscope_kit.runtime.benchmarks.libero_max import (
     case_source,
     load_track,
 )
+from roboscope_kit.runtime.benchmarks.libero_max import adapter as libero_max_adapter
 from roboscope_kit.runtime.benchmarks.libero_max import factory as libero_max_factory
 from roboscope_kit.runtime.benchmarks.libero_max import protocol as libero_max_protocol
+from roboscope_kit.runtime.benchmarks.libero_max import worker as libero_max_worker
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BENCH_DIR = REPO_ROOT / "benchmarks" / "libero_max"
@@ -92,6 +94,10 @@ def test_libero_max_config_and_source_classification(tmp_path: Path) -> None:
         "pro_python": tmp_path / "pro_py",
         "libero_plus_root": tmp_path / "LIBERO-plus",
         "libero_pro_root": tmp_path / "LIBERO-PRO",
+        "plus_config_dir": tmp_path / "config/libero-plus",
+        "pro_config_dir": tmp_path / "config/libero-pro",
+        "pro_data_root": tmp_path / "libero-pro-data",
+        "pro_checksums": tmp_path / "pro-files.sha256",
         "suite": "max8000",
     }
     LiberoMaxRuntimeConfig(**base)
@@ -99,6 +105,16 @@ def test_libero_max_config_and_source_classification(tmp_path: Path) -> None:
         LiberoMaxRuntimeConfig(**{**base, "suite": "unknown"})
     with pytest.raises(ValueError, match="render backend"):
         LiberoMaxRuntimeConfig(**{**base, "render_backend": "vulkan"})
+    with pytest.raises(ValueError, match="query_interval"):
+        LiberoMaxRuntimeConfig(**{**base, "query_interval": 0})
+    with pytest.raises(ValueError, match="warmup"):
+        LiberoMaxRuntimeConfig(**{**base, "settle_steps": 5})
+    assert libero_max_adapter.env_resolution({}) == 256
+    assert (
+        libero_max_adapter.env_resolution({"images.primary": (360, 360), "images.wrist": (360, 360)}) == 360
+    )
+    with pytest.raises(ValueError, match="square"):
+        libero_max_adapter.env_resolution({"images.primary": (224, 224)})
 
     assert case_source({"substrate_variant": None}) == "plus"
     assert case_source({"substrate_variant": {"benchmark": "LIBERO-PRO"}}) == "pro"
@@ -169,8 +185,35 @@ def test_libero_max_factory_selection_and_worker_spec(
         execution_contract=contract,
     )
     proc = adapter.worker_process(ctx)
-    assert "--plus-python" in proc.command and "--pro-python" in proc.command
-    assert proc.env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] == "1"
+    command = list(proc.command)
+    for flag in (
+        "--plus-python",
+        "--pro-python",
+        "--pro-data-root",
+        "--pro-checksums",
+        "--upstream-checksums",
+    ):
+        assert flag in command
+    assert command[command.index("--query-interval") + 1] == "16"
+    assert command[command.index("--settle-steps") + 1] == "10"
+    assert command[command.index("--resolution") + 1] == "256"
+    assert adapter.metadata()["query_interval"] == 16
+
+    env = libero_max_worker.substrate_environment(
+        upstream_root=tmp_path / "LIBERO-MAX",
+        source_root=tmp_path / "LIBERO-PRO",
+        config_dir=tmp_path / "config/libero-pro",
+        kit_root=tmp_path / "kit",
+        base={"PYTHONPATH": "/elsewhere", "MUJOCO_GL": "egl"},
+    )
+    assert env["PYTHONPATH"].split(":")[:2] == [
+        str(tmp_path / "LIBERO-MAX/scripts/libero_source_overlay"),
+        str(tmp_path / "LIBERO-MAX/src"),
+    ]
+    assert "/elsewhere" not in env["PYTHONPATH"]
+    assert env["LIBERO_SOURCE_PACKAGE_ROOT"] == str(tmp_path / "LIBERO-PRO/libero")
+    assert env["LIBERO_CONFIG_PATH"] == str(tmp_path / "config/libero-pro")
+    assert env["MUJOCO_GL"] == "egl"
 
 
 def test_libero_max_paired_aggregation_and_strict_audit_rejection(tmp_path: Path) -> None:
@@ -182,6 +225,10 @@ def test_libero_max_paired_aggregation_and_strict_audit_rejection(tmp_path: Path
         pro_python=tmp_path / "pro_py",
         libero_plus_root=tmp_path / "LIBERO-plus",
         libero_pro_root=tmp_path / "LIBERO-PRO",
+        plus_config_dir=tmp_path / "config/libero-plus",
+        pro_config_dir=tmp_path / "config/libero-pro",
+        pro_data_root=tmp_path / "libero-pro-data",
+        pro_checksums=tmp_path / "pro-files.sha256",
         suite="lite",
     )
     adapter = LiberoMaxBenchmarkAdapter(cfg, cases)
@@ -210,6 +257,7 @@ def test_libero_max_paired_aggregation_and_strict_audit_rejection(tmp_path: Path
                 "trigger_reached": trig,
                 "response_query_reached": trig,
                 "paired_audit_passed": audit_ok,
+                "query_interval": 16,
             },
         )
         return WorkResult(cid, case["scenario"]["change_type"], 0, (rec,), {})
@@ -252,6 +300,10 @@ def test_libero_max_shard_reduce_matches_unsharded(tmp_path: Path, shard_count: 
         pro_python=tmp_path / "pro_py",
         libero_plus_root=tmp_path / "LIBERO-plus",
         libero_pro_root=tmp_path / "LIBERO-PRO",
+        plus_config_dir=tmp_path / "config/libero-plus",
+        pro_config_dir=tmp_path / "config/libero-pro",
+        pro_data_root=tmp_path / "libero-pro-data",
+        pro_checksums=tmp_path / "pro-files.sha256",
         suite="lite",
     )
     adapter = LiberoMaxBenchmarkAdapter(cfg, cases)
@@ -278,6 +330,7 @@ def test_libero_max_shard_reduce_matches_unsharded(tmp_path: Path, shard_count: 
                 "trigger_reached": trig,
                 "response_query_reached": resp,
                 "paired_audit_passed": True,
+                "query_interval": 16,
             },
         )
         return WorkResult(item.item_id, item.group_id, 0, (rec,), {})
@@ -350,7 +403,28 @@ def test_libero_max_pins_agree_across_code_manifest_script_and_docs() -> None:
     assert proto["substrate_revisions"] == libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS
     assert raw["supported_suites"]["libero_max"] == list(LIBERO_MAX_TRACKS)
     assert proto["events"] == list(LIBERO_MAX_EVENTS)
-    assert proto["query_interval"] == libero_max_protocol.LIBERO_MAX_QUERY_INTERVAL
+    assert proto["default_query_interval"] == libero_max_protocol.LIBERO_MAX_DEFAULT_QUERY_INTERVAL
+    assert raw["defaults"]["query_interval"] == libero_max_protocol.LIBERO_MAX_DEFAULT_QUERY_INTERVAL
+    assert (
+        proto["warmup_steps"]
+        == raw["defaults"]["settle_steps"]
+        == libero_max_protocol.LIBERO_MAX_WARMUP_STEPS
+    )
+    assert proto["pro_dataset"] == {
+        "repo": libero_max_protocol.LIBERO_MAX_PRO_DATASET,
+        "revision": libero_max_protocol.LIBERO_MAX_PRO_DATASET_REVISION,
+        "checksums_sha256": libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_SHA256,
+        "files": libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_FILES,
+    }
+    assert raw["runtime"]["pro_checksums"] == libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS
+    assert set(raw["runtime"]) == set(libero_max_factory.RUNTIME_PATHS)
+    assert _script_var("PRO_SUMS_SHA256") == libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_SHA256
+    assert int(_script_var("PRO_SUMS_FILES")) == libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_FILES
+    assert _script_var("PRO_FILES_REVISION") == libero_max_protocol.LIBERO_MAX_PRO_DATASET_REVISION
+    assert _script_var("PRO_REF") == libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS["pro"]
+    assert _script_var("PLUS_REF") == libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS["plus"]
+    plus_script = (REPO_ROOT / "benchmarks/libero_plus/build-runtime.sh").read_text()
+    assert f'SOURCE_REF="{libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS["plus"]}"' in plus_script
     assert proto["max_steps"] == libero_max_protocol.LIBERO_MAX_MAX_STEPS
     script_sha = {"max8000": _script_var("MAX8000_SHA256"), "lite": _script_var("LITE_SHA256")}
     checksums = _checksums()
@@ -374,9 +448,11 @@ def test_libero_max_pins_agree_across_code_manifest_script_and_docs() -> None:
         assert set(re.findall(r"\b[0-9a-f]{40}\b", text)) <= {
             commit,
             *libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS.values(),
+            libero_max_protocol.LIBERO_MAX_PRO_DATASET_REVISION,
         }, doc
         pinned = {spec.sha256 for spec in LIBERO_MAX_TRACKS.values()}
         pinned.add(libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256)
+        pinned.add(libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_SHA256)
         assert set(re.findall(r"\b[0-9a-f]{64}\b", text)) <= pinned, doc
     protocol_doc = (
         REPO_ROOT / "packages" / "roboscope-kit" / "LIBERO_MAX_EVALUATION_PROTOCOL.md"
@@ -386,6 +462,11 @@ def test_libero_max_pins_agree_across_code_manifest_script_and_docs() -> None:
         assert spec.sha256 in protocol_doc
     for revision in libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS.values():
         assert revision in protocol_doc
+    assert libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_SHA256 in protocol_doc
+    assert libero_max_protocol.LIBERO_MAX_PRO_DATASET_REVISION in protocol_doc
+    assert f"{libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES} upstream" in protocol_doc
+    assert f"{libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_FILES} BDDL" in protocol_doc
+    assert f"query_interval = {libero_max_protocol.LIBERO_MAX_DEFAULT_QUERY_INTERVAL}" in protocol_doc
 
 
 def test_libero_max_checksum_list_is_pinned_and_covers_the_protocol() -> None:
@@ -400,6 +481,16 @@ def test_libero_max_checksum_list_is_pinned_and_covers_the_protocol() -> None:
         "src/libero_max/pro_runtime.py",
     ):
         assert required in entries
+
+
+def test_libero_max_pro_dataset_list_is_pinned() -> None:
+    raw = (BENCH_DIR / "pro-files.sha256").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_SHA256
+    entries = libero_max_protocol.parse_upstream_checksums(raw.decode())
+    assert len(entries) == libero_max_protocol.LIBERO_MAX_PRO_CHECKSUMS_FILES
+    assert {path.split("/")[0] for path in entries} == set(libero_max_protocol.LIBERO_MAX_PRO_CHECKED_TREES)
+    for path in entries:
+        assert path.endswith((".bddl", ".init", ".pruned_init")), path
 
 
 def test_libero_max_worker_imports_only_pinned_upstream_modules() -> None:

@@ -18,13 +18,14 @@ from typing import Any
 LIBERO_MAX_UPSTREAM_REPO = "https://github.com/liberomax/LIBERO-MAX"
 LIBERO_MAX_UPSTREAM_COMMIT = "01625e290b1aa07511bdc820781e635e851353cc"
 
-# SHA-256 of benchmarks/libero_max/upstream-files.sha256, the per-file SHA-256 list of every upstream file the
-# protocol depends on at LIBERO_MAX_UPSTREAM_COMMIT: both frozen track manifests and their release metadata
-# (including pro_source_lock.json), the JSON schemas, the libero_max package, the LIBERO source overlay and
-# the PRO substrate setup script. The build, `roboscope check` and every Worker check the tree against it.
+# SHA-256 of benchmarks/libero_max/upstream-files.sha256, the per-file SHA-256 list of every upstream file
+# the evaluation runs or depends on at LIBERO_MAX_UPSTREAM_COMMIT: both frozen track manifests and their
+# release metadata (including pro_source_lock.json), the JSON schemas, the libero_max package the Worker
+# imports, the LIBERO source overlay, the PRO substrate setup script, and the pair classifier and validity
+# rules of the official aggregator. The build, `roboscope check` and every Worker verify the tree against it.
 LIBERO_MAX_UPSTREAM_CHECKSUMS = "upstream-files.sha256"
-LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256 = "8592ad993e70ec5b2af29fd890ad02b6e189953c70ac6836bb4568953ba3f613"
-LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES = 27
+LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256 = "14d27e50425c2ddcc8b8a35824fe1b0fd81c8a2d4bbf40c5e7f8dc34f24061a8"
+LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES = 29
 LIBERO_MAX_CHECKED_TREES = ("benchmark", "schemas", "scripts/libero_source_overlay", "src/libero_max")
 
 # Substrate source revisions the upstream release gate was run on: LIBERO-plus from
@@ -34,6 +35,23 @@ LIBERO_MAX_SUBSTRATE_REVISIONS: dict[str, str] = {
     "plus": "4976dc30028e805ff8094b55501d532c48fec182",
     "pro": "2b910b5b5f53016bef9907632f6f840f1ce2229c",
 }
+
+# LIBERO-PRO task files: every BDDL and initial-state file that scripts/setup_libero_pro_substrate.py
+# downloads from the Hugging Face dataset (bddl_files/** and init_files/** at the pinned revision),
+# listed with SHA-256 in benchmarks/libero_max/pro-files.sha256; the list itself has the SHA-256 below.
+LIBERO_MAX_PRO_DATASET = "zhouxueyang/LIBERO-Pro"
+LIBERO_MAX_PRO_DATASET_REVISION = "c86fc3b8293185a6f373677018ff3e37f8391602"
+LIBERO_MAX_PRO_CHECKSUMS = "pro-files.sha256"
+LIBERO_MAX_PRO_CHECKSUMS_SHA256 = "d2d0edf7aaa198435a6b758bc970393e62e2144613d404e688a264c99f9dcf2d"
+LIBERO_MAX_PRO_CHECKSUMS_FILES = 670
+LIBERO_MAX_PRO_CHECKED_TREES = ("bddl_files", "init_files")
+
+# Episode constants of the upstream persistent shard runners (scripts/run_*_persistent_shard.py): MAX_STEPS
+# policy steps per base suite after `warmup_steps` dummy steps, and the frozen manifests'
+# `protocol.query_interval`, the default open-loop length (runners take the model's native length instead).
+LIBERO_MAX_WARMUP_STEPS = 10
+LIBERO_MAX_DEFAULT_QUERY_INTERVAL = 16
+LIBERO_MAX_DUMMY_ACTION = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0)
 
 LIBERO_MAX_EVENTS = (
     "target_relocation",
@@ -48,12 +66,6 @@ LIBERO_MAX_EVENTS = (
 LIBERO_MAX_BASE_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
 LIBERO_MAX_SOURCES = ("plus", "pro")
 
-LIBERO_MAX_QUERY_INTERVAL: dict[str, int] = {
-    "libero_spatial": 9,
-    "libero_object": 15,
-    "libero_goal": 13,
-    "libero_10": 11,
-}
 LIBERO_MAX_MAX_STEPS: dict[str, int] = {
     "libero_spatial": 220,
     "libero_object": 280,
@@ -145,39 +157,72 @@ def parse_upstream_checksums(text: str) -> dict[str, str]:
     return entries
 
 
-def verify_upstream_tree(upstream_root: Path, checksums_path: Path) -> int:
-    """Check the pinned LIBERO-MAX files byte for byte; return the number of files verified."""
+def verify_checksum_tree(
+    root: Path,
+    checksums_path: Path,
+    *,
+    expected_sha256: str,
+    expected_files: int,
+    checked_trees: Sequence[str],
+    label: str,
+) -> int:
+    """Check every listed file byte for byte; return the number of files verified.
+
+    The checksum list itself must hash to ``expected_sha256``. Every listed file must match its SHA-256, and
+    ``checked_trees`` below ``root`` must hold no file the list does not name.
+    """
 
     raw = checksums_path.read_bytes()
     actual_list_sha = hashlib.sha256(raw).hexdigest()
-    if actual_list_sha != LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256:
-        raise RuntimeError(
-            f"{checksums_path} has SHA-256 {actual_list_sha}, expected {LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256}"
-        )
+    if actual_list_sha != expected_sha256:
+        raise RuntimeError(f"{checksums_path} has SHA-256 {actual_list_sha}, expected {expected_sha256}")
     entries = parse_upstream_checksums(raw.decode("utf-8"))
-    if len(entries) != LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES:
-        raise RuntimeError(
-            f"{checksums_path} lists {len(entries)} files, expected {LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES}"
-        )
+    if len(entries) != expected_files:
+        raise RuntimeError(f"{checksums_path} lists {len(entries)} files, expected {expected_files}")
     drifted: list[str] = []
     for relative, expected in entries.items():
-        path = upstream_root / relative
+        path = root / relative
         if not path.is_file() or path.is_symlink():
             drifted.append(f"{relative} (missing)")
         elif hashlib.sha256(path.read_bytes()).hexdigest() != expected:
             drifted.append(relative)
-    for tree in LIBERO_MAX_CHECKED_TREES:
-        for path in sorted((upstream_root / tree).rglob("*")):
+    for tree in checked_trees:
+        for path in sorted((root / tree).rglob("*")):
             if "__pycache__" in path.parts or path.is_dir():
                 continue
-            relative = path.relative_to(upstream_root).as_posix()
+            relative = path.relative_to(root).as_posix()
             if relative not in entries:
                 drifted.append(f"{relative} (not in the pinned list)")
     if drifted:
-        raise RuntimeError(
-            f"LIBERO-MAX upstream files drifted from {LIBERO_MAX_UPSTREAM_COMMIT}: {', '.join(drifted)}"
-        )
+        shown = ", ".join(drifted[:10]) + (f" and {len(drifted) - 10} more" if len(drifted) > 10 else "")
+        raise RuntimeError(f"{label} files drifted from their pinned SHA-256: {shown}")
     return len(entries)
+
+
+def verify_upstream_tree(upstream_root: Path, checksums_path: Path) -> int:
+    """Check the pinned LIBERO-MAX files at LIBERO_MAX_UPSTREAM_COMMIT."""
+
+    return verify_checksum_tree(
+        upstream_root,
+        checksums_path,
+        expected_sha256=LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256,
+        expected_files=LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES,
+        checked_trees=LIBERO_MAX_CHECKED_TREES,
+        label=f"LIBERO-MAX {LIBERO_MAX_UPSTREAM_COMMIT[:8]}",
+    )
+
+
+def verify_pro_dataset(data_root: Path, checksums_path: Path) -> int:
+    """Check the LIBERO-PRO BDDL and initial-state files at LIBERO_MAX_PRO_DATASET_REVISION."""
+
+    return verify_checksum_tree(
+        data_root,
+        checksums_path,
+        expected_sha256=LIBERO_MAX_PRO_CHECKSUMS_SHA256,
+        expected_files=LIBERO_MAX_PRO_CHECKSUMS_FILES,
+        checked_trees=LIBERO_MAX_PRO_CHECKED_TREES,
+        label=f"LIBERO-PRO dataset {LIBERO_MAX_PRO_DATASET_REVISION[:8]}",
+    )
 
 
 def verify_substrate_revisions(roots: Mapping[str, Path]) -> dict[str, str]:
@@ -287,9 +332,16 @@ def aggregate_paired_rows(
 __all__ = [
     "LIBERO_MAX_BASE_SUITES",
     "LIBERO_MAX_CHECKED_TREES",
+    "LIBERO_MAX_DEFAULT_QUERY_INTERVAL",
+    "LIBERO_MAX_DUMMY_ACTION",
     "LIBERO_MAX_EVENTS",
     "LIBERO_MAX_MAX_STEPS",
-    "LIBERO_MAX_QUERY_INTERVAL",
+    "LIBERO_MAX_PRO_CHECKED_TREES",
+    "LIBERO_MAX_PRO_CHECKSUMS",
+    "LIBERO_MAX_PRO_CHECKSUMS_FILES",
+    "LIBERO_MAX_PRO_CHECKSUMS_SHA256",
+    "LIBERO_MAX_PRO_DATASET",
+    "LIBERO_MAX_PRO_DATASET_REVISION",
     "LIBERO_MAX_SOURCES",
     "LIBERO_MAX_SUBSTRATE_REVISIONS",
     "LIBERO_MAX_TRACKS",
@@ -298,12 +350,15 @@ __all__ = [
     "LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256",
     "LIBERO_MAX_UPSTREAM_COMMIT",
     "LIBERO_MAX_UPSTREAM_REPO",
+    "LIBERO_MAX_WARMUP_STEPS",
     "LiberoMaxTrackSpec",
     "aggregate_paired_cells",
     "aggregate_paired_rows",
     "case_source",
     "load_track",
     "parse_upstream_checksums",
+    "verify_checksum_tree",
+    "verify_pro_dataset",
     "verify_substrate_revisions",
     "verify_upstream_tree",
 ]

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -18,13 +17,17 @@ from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
 
 from .protocol import (
     LIBERO_MAX_BASE_SUITES,
+    LIBERO_MAX_DEFAULT_QUERY_INTERVAL,
     LIBERO_MAX_EVENTS,
     LIBERO_MAX_MAX_STEPS,
     LIBERO_MAX_SOURCES,
     LIBERO_MAX_TRACKS,
+    LIBERO_MAX_WARMUP_STEPS,
     aggregate_paired_cells,
     case_source,
 )
+
+LIBERO_MAX_ENV_RESOLUTION = 256
 
 
 @dataclass(frozen=True)
@@ -35,11 +38,16 @@ class LiberoMaxRuntimeConfig:
     pro_python: Path
     libero_plus_root: Path
     libero_pro_root: Path
+    plus_config_dir: Path
+    pro_config_dir: Path
+    pro_data_root: Path
+    pro_checksums: Path
     suite: str
+    query_interval: int = LIBERO_MAX_DEFAULT_QUERY_INTERVAL
     render_backend: str = "egl"
     cpu_threads: int = 1
     policy_encoding: str = "msgpack"
-    settle_steps: int = 10
+    settle_steps: int = LIBERO_MAX_WARMUP_STEPS
 
     def __post_init__(self) -> None:
         if self.suite not in LIBERO_MAX_TRACKS:
@@ -48,10 +56,27 @@ class LiberoMaxRuntimeConfig:
             raise ValueError(f"unsupported LIBERO-Max render backend: {self.render_backend}")
         if self.cpu_threads < 1:
             raise ValueError("LIBERO-Max cpu_threads must be positive")
-        if self.settle_steps < 0:
-            raise ValueError("LIBERO-Max settle_steps cannot be negative")
+        if self.settle_steps != LIBERO_MAX_WARMUP_STEPS:
+            raise ValueError(f"LIBERO-Max settle_steps is fixed at {LIBERO_MAX_WARMUP_STEPS} warmup steps")
+        if type(self.query_interval) is not int or self.query_interval < 1:
+            raise ValueError("LIBERO-Max query_interval must be a positive integer")
         if self.policy_encoding not in ENCODINGS:
             raise ValueError(f"LIBERO-Max policy_encoding must be one of {ENCODINGS}")
+
+
+def env_resolution(image_sizes: Mapping[str, tuple[int, int]]) -> int:
+    """Upstream renders both cameras at one square resolution; refuse any other negotiated size."""
+
+    sizes = {
+        image_sizes.get(feature, (LIBERO_MAX_ENV_RESOLUTION, LIBERO_MAX_ENV_RESOLUTION))
+        for feature in (
+            "images.primary",
+            "images.wrist",
+        )
+    }
+    if len(sizes) != 1 or (size := next(iter(sizes)))[0] != size[1]:
+        raise ValueError(f"LIBERO-Max renders both cameras at one square resolution; got {sorted(sizes)}")
+    return int(size[0])
 
 
 class LiberoMaxBenchmarkAdapter:
@@ -93,6 +118,7 @@ class LiberoMaxBenchmarkAdapter:
         return items
 
     def worker_process(self, context: WorkerContext) -> ProcessSpec:
+        c = self.config
         command = (
             sys.executable,
             "-m",
@@ -102,21 +128,33 @@ class LiberoMaxBenchmarkAdapter:
             "--policy-socket",
             str(context.replica_socket),
             "--track",
-            self.config.suite,
+            c.suite,
             "--upstream-root",
-            str(self.config.upstream_root),
+            str(c.upstream_root),
             "--upstream-checksums",
-            str(self.config.upstream_checksums),
+            str(c.upstream_checksums),
             "--plus-python",
-            str(self.config.plus_python),
+            str(c.plus_python),
             "--pro-python",
-            str(self.config.pro_python),
+            str(c.pro_python),
             "--libero-plus-root",
-            str(self.config.libero_plus_root),
+            str(c.libero_plus_root),
             "--libero-pro-root",
-            str(self.config.libero_pro_root),
+            str(c.libero_pro_root),
+            "--plus-config-dir",
+            str(c.plus_config_dir),
+            "--pro-config-dir",
+            str(c.pro_config_dir),
+            "--pro-data-root",
+            str(c.pro_data_root),
+            "--pro-checksums",
+            str(c.pro_checksums),
             "--settle-steps",
-            str(self.config.settle_steps),
+            str(c.settle_steps),
+            "--query-interval",
+            str(c.query_interval),
+            "--resolution",
+            str(env_resolution(context.execution_contract.image_sizes)),
             "--action-representation",
             context.execution_contract.action_representation,
             "--queue-dir",
@@ -124,20 +162,19 @@ class LiberoMaxBenchmarkAdapter:
             "--worker-state-dir",
             str(context.state_dir),
         )
-        threads = str(self.config.cpu_threads)
+        threads = str(c.cpu_threads)
         env = {
-            "PYTHONPATH": os.pathsep.join([str(kit_import_root()), str(self.config.upstream_root / "src")]),
-            "MUJOCO_GL": self.config.render_backend,
-            "PYOPENGL_PLATFORM": self.config.render_backend,
+            "PYTHONPATH": str(kit_import_root()),
+            "MUJOCO_GL": c.render_backend,
+            "PYOPENGL_PLATFORM": c.render_backend,
             "OMP_NUM_THREADS": threads,
             "MKL_NUM_THREADS": threads,
             "OPENBLAS_NUM_THREADS": threads,
             "NUMEXPR_NUM_THREADS": threads,
-            "ROBOSCOPE_POLICY_ENCODING": self.config.policy_encoding,
-            "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": "1",
+            "ROBOSCOPE_POLICY_ENCODING": c.policy_encoding,
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        if self.config.render_backend == "egl":
+        if c.render_backend == "egl":
             env["CUDA_VISIBLE_DEVICES"] = str(context.gpu_device)
         return ProcessSpec(command=command, env=env)
 
@@ -167,6 +204,7 @@ class LiberoMaxBenchmarkAdapter:
                     or meta.get("task_suite_name") != exp_suite
                     or meta.get("change_type") != exp_event
                     or meta.get("paired_audit_passed") is not True
+                    or meta.get("query_interval") != self.config.query_interval
                 ):
                     raise ValueError(f"invalid paired audit metadata for LIBERO-Max case {cid!r}")
                 base_ok = meta.get("control_success")
@@ -245,6 +283,8 @@ class LiberoMaxBenchmarkAdapter:
             "planned_cases": len(self.rows),
             "render_backend": self.config.render_backend,
             "policy_encoding": self.config.policy_encoding,
+            "query_interval": self.config.query_interval,
+            "warmup_steps": self.config.settle_steps,
         }
 
 

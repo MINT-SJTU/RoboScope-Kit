@@ -1,7 +1,11 @@
 {
   "schema_version": 3,
-  "supported_benchmarks": ["libero_max"],
-  "protocol_versions": {"libero_max": "libero-max-v1"},
+  "supported_benchmarks": [
+    "libero_max"
+  ],
+  "protocol_versions": {
+    "libero_max": "libero-max-v1"
+  },
   "supported_suites": {
     "libero_max": [
       "max8000",
@@ -10,15 +14,20 @@
   },
   "runtime": {
     "upstream_root": "LIBERO-MAX",
+    "upstream_checksums": "upstream-files.sha256",
     "plus_python": "libero_plus/env/bin/python",
     "pro_python": "libero_pro/env/bin/python",
     "libero_plus_root": "libero_plus/LIBERO-plus",
-    "libero_pro_root": "libero_pro/LIBERO-PRO",
-    "upstream_checksums": "upstream-files.sha256"
+    "libero_pro_root": "LIBERO-PRO",
+    "plus_config_dir": "config/libero-plus",
+    "pro_config_dir": "config/libero-pro",
+    "pro_data_root": "libero-pro-data",
+    "pro_checksums": "pro-files.sha256"
   },
   "defaults": {
     "episodes": null,
     "settle_steps": 10,
+    "query_interval": 16,
     "render_backend": "egl",
     "client_cpu_threads": 1,
     "policy_encoding": "msgpack",
@@ -28,11 +37,17 @@
     "libero_max": {
       "upstream_repo": "https://github.com/liberomax/LIBERO-MAX",
       "upstream_commit": "01625e290b1aa07511bdc820781e635e851353cc",
-      "upstream_checksums_sha256": "8592ad993e70ec5b2af29fd890ad02b6e189953c70ac6836bb4568953ba3f613",
-      "upstream_checksums_files": 27,
+      "upstream_checksums_sha256": "14d27e50425c2ddcc8b8a35824fe1b0fd81c8a2d4bbf40c5e7f8dc34f24061a8",
+      "upstream_checksums_files": 29,
       "substrate_revisions": {
         "plus": "4976dc30028e805ff8094b55501d532c48fec182",
         "pro": "2b910b5b5f53016bef9907632f6f840f1ce2229c"
+      },
+      "pro_dataset": {
+        "repo": "zhouxueyang/LIBERO-Pro",
+        "revision": "c86fc3b8293185a6f373677018ff3e37f8391602",
+        "checksums_sha256": "d2d0edf7aaa198435a6b758bc970393e62e2144613d404e688a264c99f9dcf2d",
+        "files": 670
       },
       "tracks": {
         "max8000": {
@@ -46,12 +61,8 @@
           "sha256": "0f2b7fc879e91f1ab85156f005adbb708c68966c631603f179f8153f4f2e22f7"
         }
       },
-      "query_interval": {
-        "libero_spatial": 9,
-        "libero_object": 15,
-        "libero_goal": 13,
-        "libero_10": 11
-      },
+      "warmup_steps": 10,
+      "default_query_interval": 16,
       "max_steps": {
         "libero_spatial": 220,
         "libero_object": 280,
