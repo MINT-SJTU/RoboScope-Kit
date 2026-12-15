@@ -17,6 +17,26 @@ RoboScope Kit for [liberomax/LIBERO-MAX](https://github.com/liberomax/LIBERO-MAX
 > `README.md` and figures; both frozen track SHA-256 digests are identical). Maintainer approval or
 > an upstream license addition is required before final acceptance.
 
+### Drift gates
+
+- **Upstream files.** `benchmarks/libero_max/upstream-files.sha256` lists the SHA-256 of all 27 upstream
+  files the protocol depends on at the pinned commit: both track manifests and their release metadata
+  (including `benchmark/max8000/pro_source_lock.json`), the JSON schemas, the `libero_max` package, the
+  LIBERO source overlay and `scripts/setup_libero_pro_substrate.py`. The list itself has SHA-256
+  `8592ad993e70ec5b2af29fd890ad02b6e189953c70ac6836bb4568953ba3f613`. The build refuses a checkout with
+  edited tracked files or any mismatching file; `roboscope check` and every Worker refuse a runtime where a
+  listed file is missing or changed, or where `benchmark/`, `schemas/`, `scripts/libero_source_overlay/` or
+  `src/libero_max/` hold a file the list does not name.
+- **Substrate revisions.** The upstream release gate ran on LIBERO-plus
+  `4976dc30028e805ff8094b55501d532c48fec182` and LIBERO-PRO `2b910b5b5f53016bef9907632f6f840f1ce2229c`
+  (branch `codex/pr1-bddl-robustness`, recorded in `pro_source_lock.json`). `roboscope check libero_max`
+  refuses substrates at any other revision. The Kit's `libero_pro` runtime is built at LIBERO-PRO `master`
+  (`eafdb809`), so it does not pass this gate yet.
+- **Pins in the repository.** `tests/test_libero_max.py` fails when the commit, track digests, checksum-list
+  digest, substrate revisions, events, horizons or query intervals differ between `protocol.py`, the
+  manifest, the build script, `suite_sizes.py` and these documents, and when the Worker imports a
+  `libero_max` module that does not exist at the pinned commit.
+
 ## 2. Frozen tracks (`max8000` and `lite`)
 
 | Suite (track) | Manifest path | Paired cases | SHA-256 | Source split (`plus` / `pro`) | Event quota (8 events) |

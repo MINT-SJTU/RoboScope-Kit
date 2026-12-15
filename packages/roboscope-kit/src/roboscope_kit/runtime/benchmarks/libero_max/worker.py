@@ -27,6 +27,7 @@ from .protocol import (
     LIBERO_MAX_QUERY_INTERVAL,
     case_source,
     load_track,
+    verify_upstream_tree,
 )
 
 LIBERO_MAX_DELTA_ACTION = "libero.delta-eef-v1"
@@ -163,13 +164,10 @@ def _execute_pair_in_substrate(
     trigger_step = dynamic["trigger_step"]
     trigger_reached = trigger_step is not None
     cutoff = trigger_step if trigger_reached else dynamic["steps"]
-    prefix_match = (
-        control["executed_actions"][:cutoff] == dynamic["executed_actions"][:cutoff]
-        and all(
-            control["query_digests"].get(s) == digest
-            for s, digest in dynamic["query_digests"].items()
-            if s < cutoff
-        )
+    prefix_match = control["executed_actions"][:cutoff] == dynamic["executed_actions"][:cutoff] and all(
+        control["query_digests"].get(s) == digest
+        for s, digest in dynamic["query_digests"].items()
+        if s < cutoff
     )
     return {
         "case_id": cid,
@@ -240,6 +238,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--policy-socket", type=Path, required=True)
     parser.add_argument("--track")
     parser.add_argument("--upstream-root", type=Path)
+    parser.add_argument("--upstream-checksums", type=Path)
     parser.add_argument("--plus-python", type=Path)
     parser.add_argument("--pro-python", type=Path)
     parser.add_argument("--libero-plus-root", type=Path)
@@ -275,6 +274,7 @@ def main() -> int:
         args.worker_id is None
         or args.queue_dir is None
         or args.upstream_root is None
+        or args.upstream_checksums is None
         or args.track is None
         or args.plus_python is None
         or args.pro_python is None
@@ -283,6 +283,7 @@ def main() -> int:
     ):
         raise SystemExit("missing required worker arguments for LIBERO-Max")
 
+    verify_upstream_tree(args.upstream_root, args.upstream_checksums)
     by_id = {str(c["case_id"]): c for c in load_track(args.upstream_root, args.track)}
 
     def run_item(item: WorkItem) -> WorkResult:

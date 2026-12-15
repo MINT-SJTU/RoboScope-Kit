@@ -13,7 +13,8 @@
     "plus_python": "libero_plus/env/bin/python",
     "pro_python": "libero_pro/env/bin/python",
     "libero_plus_root": "libero_plus/LIBERO-plus",
-    "libero_pro_root": "libero_pro/LIBERO-PRO"
+    "libero_pro_root": "libero_pro/LIBERO-PRO",
+    "upstream_checksums": "upstream-files.sha256"
   },
   "defaults": {
     "episodes": null,
@@ -27,6 +28,12 @@
     "libero_max": {
       "upstream_repo": "https://github.com/liberomax/LIBERO-MAX",
       "upstream_commit": "01625e290b1aa07511bdc820781e635e851353cc",
+      "upstream_checksums_sha256": "8592ad993e70ec5b2af29fd890ad02b6e189953c70ac6836bb4568953ba3f613",
+      "upstream_checksums_files": 27,
+      "substrate_revisions": {
+        "plus": "4976dc30028e805ff8094b55501d532c48fec182",
+        "pro": "2b910b5b5f53016bef9907632f6f840f1ce2229c"
+      },
       "tracks": {
         "max8000": {
           "manifest": "benchmark/max8000/libero_max_8000.json",

@@ -16,7 +16,7 @@ from roboscope_kit.runtime.benchmark.manifest import BenchmarkManifest
 from roboscope_kit.runtime.benchmark.selection import Selection, select
 
 from .adapter import LiberoMaxBenchmarkAdapter, LiberoMaxRuntimeConfig
-from .protocol import LIBERO_MAX_TRACKS, load_track
+from .protocol import LIBERO_MAX_TRACKS, load_track, verify_substrate_revisions, verify_upstream_tree
 
 
 def load_cases(manifest: BenchmarkManifest, suite: str) -> list[dict[str, Any]]:
@@ -69,10 +69,15 @@ class LiberoMaxBenchmarkFactory:
             runtime["pro_python"],
             runtime["libero_plus_root"],
             runtime["libero_pro_root"],
+            runtime["upstream_checksums"],
         )
         missing = [str(path) for path in required if not path.exists()]
         if missing:
             raise RuntimeError(f"LIBERO-Max runtime paths are missing: {', '.join(missing)}")
+        verified_files = verify_upstream_tree(runtime["upstream_root"], runtime["upstream_checksums"])
+        substrates = verify_substrate_revisions(
+            {"plus": runtime["libero_plus_root"], "pro": runtime["libero_pro_root"]}
+        )
 
         verified_tracks: dict[str, int] = {}
         for track_name in sorted(LIBERO_MAX_TRACKS):
@@ -102,6 +107,8 @@ class LiberoMaxBenchmarkFactory:
             "benchmark": "libero_max",
             "paths": [str(path) for path in required],
             "verified_tracks": verified_tracks,
+            "verified_upstream_files": verified_files,
+            "substrate_revisions": substrates,
         }
 
     def _adapter(
@@ -114,6 +121,7 @@ class LiberoMaxBenchmarkFactory:
         return LiberoMaxBenchmarkAdapter(
             LiberoMaxRuntimeConfig(
                 upstream_root=runtime["upstream_root"],
+                upstream_checksums=runtime["upstream_checksums"],
                 plus_python=runtime["plus_python"],
                 pro_python=runtime["pro_python"],
                 libero_plus_root=runtime["libero_plus_root"],
@@ -137,6 +145,7 @@ class LiberoMaxBenchmarkFactory:
                 "pro_python",
                 "libero_plus_root",
                 "libero_pro_root",
+                "upstream_checksums",
             )
         }
 

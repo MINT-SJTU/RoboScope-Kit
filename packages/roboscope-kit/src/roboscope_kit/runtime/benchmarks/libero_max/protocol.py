@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import subprocess
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -15,6 +17,23 @@ from typing import Any
 
 LIBERO_MAX_UPSTREAM_REPO = "https://github.com/liberomax/LIBERO-MAX"
 LIBERO_MAX_UPSTREAM_COMMIT = "01625e290b1aa07511bdc820781e635e851353cc"
+
+# SHA-256 of benchmarks/libero_max/upstream-files.sha256, the per-file SHA-256 list of every upstream file the
+# protocol depends on at LIBERO_MAX_UPSTREAM_COMMIT: both frozen track manifests and their release metadata
+# (including pro_source_lock.json), the JSON schemas, the libero_max package, the LIBERO source overlay and
+# the PRO substrate setup script. The build, `roboscope check` and every Worker check the tree against it.
+LIBERO_MAX_UPSTREAM_CHECKSUMS = "upstream-files.sha256"
+LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256 = "8592ad993e70ec5b2af29fd890ad02b6e189953c70ac6836bb4568953ba3f613"
+LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES = 27
+LIBERO_MAX_CHECKED_TREES = ("benchmark", "schemas", "scripts/libero_source_overlay", "src/libero_max")
+
+# Substrate source revisions the upstream release gate was run on: LIBERO-plus from
+# docs/RUNTIME_INTEGRATION.md, and LIBERO-PRO from benchmark/max8000/pro_source_lock.json
+# (`pro_runtime_revision_tested`, branch codex/pr1-bddl-robustness; covered by the checksum list above).
+LIBERO_MAX_SUBSTRATE_REVISIONS: dict[str, str] = {
+    "plus": "4976dc30028e805ff8094b55501d532c48fec182",
+    "pro": "2b910b5b5f53016bef9907632f6f840f1ce2229c",
+}
 
 LIBERO_MAX_EVENTS = (
     "target_relocation",
@@ -106,6 +125,80 @@ def load_track(upstream_root: Path, track: str) -> list[dict[str, Any]]:
     return list(cases)
 
 
+_CHECKSUM_LINE = re.compile(r"^([0-9a-f]{64})  ([^\n]+)$")
+
+
+def parse_upstream_checksums(text: str) -> dict[str, str]:
+    """Parse a sorted ``sha256sum`` listing into ``{relative_path: sha256}``, rejecting anything ambiguous."""
+
+    entries: dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), start=1):
+        match = _CHECKSUM_LINE.match(line)
+        if match is None:
+            raise ValueError(f"malformed LIBERO-Max checksum line {number}: {line!r}")
+        digest, relative = match.groups()
+        if relative.startswith("/") or ".." in Path(relative).parts or relative in entries:
+            raise ValueError(f"invalid or duplicate LIBERO-Max checksum path: {relative!r}")
+        entries[relative] = digest
+    if list(entries) != sorted(entries):
+        raise ValueError("LIBERO-Max checksum list must be sorted by path")
+    return entries
+
+
+def verify_upstream_tree(upstream_root: Path, checksums_path: Path) -> int:
+    """Check the pinned LIBERO-MAX files byte for byte; return the number of files verified."""
+
+    raw = checksums_path.read_bytes()
+    actual_list_sha = hashlib.sha256(raw).hexdigest()
+    if actual_list_sha != LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256:
+        raise RuntimeError(
+            f"{checksums_path} has SHA-256 {actual_list_sha}, expected {LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256}"
+        )
+    entries = parse_upstream_checksums(raw.decode("utf-8"))
+    if len(entries) != LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES:
+        raise RuntimeError(
+            f"{checksums_path} lists {len(entries)} files, expected {LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES}"
+        )
+    drifted: list[str] = []
+    for relative, expected in entries.items():
+        path = upstream_root / relative
+        if not path.is_file() or path.is_symlink():
+            drifted.append(f"{relative} (missing)")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            drifted.append(relative)
+    for tree in LIBERO_MAX_CHECKED_TREES:
+        for path in sorted((upstream_root / tree).rglob("*")):
+            if "__pycache__" in path.parts or path.is_dir():
+                continue
+            relative = path.relative_to(upstream_root).as_posix()
+            if relative not in entries:
+                drifted.append(f"{relative} (not in the pinned list)")
+    if drifted:
+        raise RuntimeError(
+            f"LIBERO-MAX upstream files drifted from {LIBERO_MAX_UPSTREAM_COMMIT}: {', '.join(drifted)}"
+        )
+    return len(entries)
+
+
+def verify_substrate_revisions(roots: Mapping[str, Path]) -> dict[str, str]:
+    """Require each substrate checkout to sit at the revision the upstream release gate was run on."""
+
+    found: dict[str, str] = {}
+    for source, root in roots.items():
+        expected = LIBERO_MAX_SUBSTRATE_REVISIONS[source]
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+        )
+        actual = result.stdout.strip()
+        if result.returncode != 0 or actual != expected:
+            raise RuntimeError(
+                f"LIBERO-Max {source} substrate {root} is at {actual or 'an unknown revision'}, expected "
+                f"{expected}, the revision LIBERO-MAX {LIBERO_MAX_UPSTREAM_COMMIT[:8]} was released with"
+            )
+        found[source] = actual
+    return found
+
+
 def _metric_block(
     cases: int,
     base_success: int,
@@ -193,11 +286,16 @@ def aggregate_paired_rows(
 
 __all__ = [
     "LIBERO_MAX_BASE_SUITES",
+    "LIBERO_MAX_CHECKED_TREES",
     "LIBERO_MAX_EVENTS",
     "LIBERO_MAX_MAX_STEPS",
     "LIBERO_MAX_QUERY_INTERVAL",
     "LIBERO_MAX_SOURCES",
+    "LIBERO_MAX_SUBSTRATE_REVISIONS",
     "LIBERO_MAX_TRACKS",
+    "LIBERO_MAX_UPSTREAM_CHECKSUMS",
+    "LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES",
+    "LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256",
     "LIBERO_MAX_UPSTREAM_COMMIT",
     "LIBERO_MAX_UPSTREAM_REPO",
     "LiberoMaxTrackSpec",
@@ -205,4 +303,7 @@ __all__ = [
     "aggregate_paired_rows",
     "case_source",
     "load_track",
+    "parse_upstream_checksums",
+    "verify_substrate_revisions",
+    "verify_upstream_tree",
 ]

@@ -30,6 +30,7 @@ from .protocol import (
 @dataclass(frozen=True)
 class LiberoMaxRuntimeConfig:
     upstream_root: Path
+    upstream_checksums: Path
     plus_python: Path
     pro_python: Path
     libero_plus_root: Path
@@ -104,6 +105,8 @@ class LiberoMaxBenchmarkAdapter:
             self.config.suite,
             "--upstream-root",
             str(self.config.upstream_root),
+            "--upstream-checksums",
+            str(self.config.upstream_checksums),
             "--plus-python",
             str(self.config.plus_python),
             "--pro-python",
@@ -123,9 +126,7 @@ class LiberoMaxBenchmarkAdapter:
         )
         threads = str(self.config.cpu_threads)
         env = {
-            "PYTHONPATH": os.pathsep.join(
-                [str(kit_import_root()), str(self.config.upstream_root / "src")]
-            ),
+            "PYTHONPATH": os.pathsep.join([str(kit_import_root()), str(self.config.upstream_root / "src")]),
             "MUJOCO_GL": self.config.render_backend,
             "PYOPENGL_PLATFORM": self.config.render_backend,
             "OMP_NUM_THREADS": threads,

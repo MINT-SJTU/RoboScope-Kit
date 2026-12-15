@@ -6,7 +6,7 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Added
 
-- Add LIBERO-Max (`libero_max`, protocol `libero-max-v1`) paired dynamic robustness benchmark integration supporting both frozen tracks (`max8000`: 8,000 pairs, `lite`: 800 pairs) with SHA-256 manifest verification, isolated `plus`/`pro` substrate execution, paired Base/Dynamic pre-event audit enforcement, complete-denominator paired metrics (`base_sr`, `dynamic_sr`, `sr_drop_pp`, `conditional_regression_rate`), and lossless shard result reduction.
+- Add LIBERO-Max (`libero_max`, protocol `libero-max-v1`) paired dynamic robustness benchmark integration supporting both frozen tracks (`max8000`: 8,000 pairs, `lite`: 800 pairs) with SHA-256 manifest verification, isolated `plus`/`pro` substrate execution, paired Base/Dynamic pre-event audit enforcement, complete-denominator paired metrics (`base_sr`, `dynamic_sr`, `sr_drop_pp`, `conditional_regression_rate`), lossless shard result reduction, and drift gates: a SHA-256 list of the 27 upstream files the protocol depends on (checked by the build, `roboscope check` and every Worker) and the substrate source revisions of the upstream release.
 
 ## 0.15.0b1 - 2026-12-14
 

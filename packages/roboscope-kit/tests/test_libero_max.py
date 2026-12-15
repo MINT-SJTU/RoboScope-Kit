@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -40,6 +42,7 @@ from roboscope_kit.runtime.benchmarks.libero_max import factory as libero_max_fa
 from roboscope_kit.runtime.benchmarks.libero_max import protocol as libero_max_protocol
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+BENCH_DIR = REPO_ROOT / "benchmarks" / "libero_max"
 
 
 def _manifest():
@@ -84,6 +87,7 @@ def test_libero_max_spec_and_action_negotiation() -> None:
 def test_libero_max_config_and_source_classification(tmp_path: Path) -> None:
     base = {
         "upstream_root": tmp_path / "LIBERO-MAX",
+        "upstream_checksums": tmp_path / "upstream-files.sha256",
         "plus_python": tmp_path / "plus_py",
         "pro_python": tmp_path / "pro_py",
         "libero_plus_root": tmp_path / "LIBERO-plus",
@@ -173,6 +177,7 @@ def test_libero_max_paired_aggregation_and_strict_audit_rejection(tmp_path: Path
     cases = _synthetic_cases(n_per_event=1)[:4]
     cfg = LiberoMaxRuntimeConfig(
         upstream_root=tmp_path / "LIBERO-MAX",
+        upstream_checksums=tmp_path / "upstream-files.sha256",
         plus_python=tmp_path / "plus_py",
         pro_python=tmp_path / "pro_py",
         libero_plus_root=tmp_path / "LIBERO-plus",
@@ -242,6 +247,7 @@ def test_libero_max_shard_reduce_matches_unsharded(tmp_path: Path, shard_count: 
     cases = _synthetic_cases(n_per_event=2)
     cfg = LiberoMaxRuntimeConfig(
         upstream_root=tmp_path / "LIBERO-MAX",
+        upstream_checksums=tmp_path / "upstream-files.sha256",
         plus_python=tmp_path / "plus_py",
         pro_python=tmp_path / "pro_py",
         libero_plus_root=tmp_path / "LIBERO-plus",
@@ -309,3 +315,189 @@ def test_libero_max_build_script_syntax_and_manifest_json() -> None:
     assert raw["schema_version"] == 3
     assert raw["supported_benchmarks"] == ["libero_max"]
     assert set(raw["supported_suites"]["libero_max"]) == set(LIBERO_MAX_TRACKS)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Consistency and drift gates: protocol.py is the source of every pinned value; the manifest, build script,
+# documents and the committed checksum list must repeat it exactly.
+
+
+def _script() -> str:
+    return (BENCH_DIR / "build-runtime.sh").read_text()
+
+
+def _script_var(name: str) -> str:
+    match = re.search(rf'^{name}="?([^"\n]+)"?$', _script(), re.M)
+    assert match is not None, name
+    return match.group(1)
+
+
+def _checksums() -> dict[str, str]:
+    return libero_max_protocol.parse_upstream_checksums((BENCH_DIR / "upstream-files.sha256").read_text())
+
+
+def test_libero_max_pins_agree_across_code_manifest_script_and_docs() -> None:
+    raw = json.loads((BENCH_DIR / "benchmark-manifest.json").read_text())
+    proto = raw["benchmark_protocols"]["libero_max"]
+    commit = libero_max_protocol.LIBERO_MAX_UPSTREAM_COMMIT
+    assert proto["upstream_commit"] == commit == _script_var("SOURCE_REF")
+    assert proto["upstream_repo"] == libero_max_protocol.LIBERO_MAX_UPSTREAM_REPO
+    assert proto["upstream_checksums_sha256"] == libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256
+    assert _script_var("UPSTREAM_SUMS_SHA256") == libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256
+    assert proto["upstream_checksums_files"] == libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES
+    assert int(_script_var("UPSTREAM_SUMS_FILES")) == libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES
+    assert raw["runtime"]["upstream_checksums"] == libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS
+    assert proto["substrate_revisions"] == libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS
+    assert raw["supported_suites"]["libero_max"] == list(LIBERO_MAX_TRACKS)
+    assert proto["events"] == list(LIBERO_MAX_EVENTS)
+    assert proto["query_interval"] == libero_max_protocol.LIBERO_MAX_QUERY_INTERVAL
+    assert proto["max_steps"] == libero_max_protocol.LIBERO_MAX_MAX_STEPS
+    script_sha = {"max8000": _script_var("MAX8000_SHA256"), "lite": _script_var("LITE_SHA256")}
+    checksums = _checksums()
+    from roboscope_kit.runtime.benchmark.suite_sizes import SUITE_SIZES
+
+    for name, spec in LIBERO_MAX_TRACKS.items():
+        assert proto["tracks"][name] == {
+            "manifest": spec.relative_path,
+            "cases": spec.expected_cases,
+            "sha256": spec.sha256,
+        }
+        assert script_sha[name] == spec.sha256
+        assert checksums[spec.relative_path] == spec.sha256
+        assert SUITE_SIZES[("libero_max", name)].fixed_total_records == spec.expected_cases
+    for doc in (
+        BENCH_DIR / "README.md",
+        REPO_ROOT / "packages" / "roboscope-kit" / "LIBERO_MAX_EVALUATION_PROTOCOL.md",
+    ):
+        text = doc.read_text()
+        assert commit in text, doc
+        assert set(re.findall(r"\b[0-9a-f]{40}\b", text)) <= {
+            commit,
+            *libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS.values(),
+        }, doc
+        pinned = {spec.sha256 for spec in LIBERO_MAX_TRACKS.values()}
+        pinned.add(libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256)
+        assert set(re.findall(r"\b[0-9a-f]{64}\b", text)) <= pinned, doc
+    protocol_doc = (
+        REPO_ROOT / "packages" / "roboscope-kit" / "LIBERO_MAX_EVALUATION_PROTOCOL.md"
+    ).read_text()
+    assert libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256 in protocol_doc
+    for spec in LIBERO_MAX_TRACKS.values():
+        assert spec.sha256 in protocol_doc
+    for revision in libero_max_protocol.LIBERO_MAX_SUBSTRATE_REVISIONS.values():
+        assert revision in protocol_doc
+
+
+def test_libero_max_checksum_list_is_pinned_and_covers_the_protocol() -> None:
+    raw = (BENCH_DIR / "upstream-files.sha256").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256
+    entries = _checksums()
+    assert len(entries) == libero_max_protocol.LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES
+    for required in (
+        "benchmark/max8000/pro_source_lock.json",
+        "scripts/setup_libero_pro_substrate.py",
+        "src/libero_max/runtime.py",
+        "src/libero_max/pro_runtime.py",
+    ):
+        assert required in entries
+
+
+def test_libero_max_worker_imports_only_pinned_upstream_modules() -> None:
+    """Every ``libero_max`` module the Worker imports must exist at the pinned upstream commit."""
+
+    source = (
+        REPO_ROOT / "packages/roboscope-kit/src/roboscope_kit/runtime/benchmarks/libero_max/worker.py"
+    ).read_text()
+    imported = {
+        node.module
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "libero_max"
+    }
+    assert imported, "the Worker must run upstream LIBERO-MAX code"
+    entries = _checksums()
+    missing = sorted(
+        module
+        for module in imported
+        if f"src/{module.replace('.', '/')}.py" not in entries
+        and f"src/{module.replace('.', '/')}/__init__.py" not in entries
+    )
+    assert not missing, (
+        f"modules absent from LIBERO-MAX {libero_max_protocol.LIBERO_MAX_UPSTREAM_COMMIT}: {missing}"
+    )
+
+
+def test_libero_max_upstream_tree_verification_rejects_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "LIBERO-MAX"
+    files = {
+        "benchmark/lite/x.json": b"{}",
+        "src/libero_max/runtime.py": b"x = 1\n",
+        "pyproject.toml": b"[p]",
+    }
+    for relative, data in files.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes(data)
+    listing = "".join(f"{hashlib.sha256(data).hexdigest()}  {rel}\n" for rel, data in sorted(files.items()))
+    sums = tmp_path / "upstream-files.sha256"
+    sums.write_text(listing)
+    monkeypatch.setattr(
+        libero_max_protocol,
+        "LIBERO_MAX_UPSTREAM_CHECKSUMS_SHA256",
+        hashlib.sha256(listing.encode()).hexdigest(),
+    )
+    monkeypatch.setattr(libero_max_protocol, "LIBERO_MAX_UPSTREAM_CHECKSUMS_FILES", len(files))
+    monkeypatch.setattr(libero_max_protocol, "LIBERO_MAX_CHECKED_TREES", ("benchmark", "src/libero_max"))
+    verify = libero_max_protocol.verify_upstream_tree
+    assert verify(root, sums) == 3
+
+    (root / "src/libero_max/events.py").write_text("def build_event_controller(): ...\n")
+    with pytest.raises(RuntimeError, match="events.py \\(not in the pinned list\\)"):
+        verify(root, sums)
+    (root / "src/libero_max/events.py").unlink()
+
+    (root / "src/libero_max/runtime.py").write_bytes(b"x = 2\n")
+    with pytest.raises(RuntimeError, match="runtime.py"):
+        verify(root, sums)
+    (root / "src/libero_max/runtime.py").write_bytes(b"x = 1\n")
+
+    sums.write_text(listing.replace("pyproject", "pyproject2"))
+    with pytest.raises(RuntimeError, match="has SHA-256"):
+        verify(root, sums)
+
+
+def test_libero_max_substrate_revision_gate(tmp_path: Path) -> None:
+    roots = {}
+    for source in ("plus", "pro"):
+        root = tmp_path / source
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+            check=True,
+        )
+        roots[source] = root
+    with pytest.raises(RuntimeError, match="plus substrate"):
+        libero_max_protocol.verify_substrate_revisions(roots)
+    with pytest.raises(RuntimeError, match="unknown revision"):
+        libero_max_protocol.verify_substrate_revisions({"pro": tmp_path / "missing"})
+
+
+def test_libero_max_build_script_enforces_the_checksum_list() -> None:
+    script = _script()
+    assert 'sha256sum --check --quiet --strict "${UPSTREAM_SUMS}"' in script
+    assert 'cp -- "${UPSTREAM_SUMS}" "${INSTALL_DIR}/upstream-files.sha256"' in script
+    assert "--porcelain --untracked-files=no" in script
