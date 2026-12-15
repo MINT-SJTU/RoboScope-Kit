@@ -417,20 +417,30 @@ def test_deploy_on_demand_visual_capture_and_warmup(monkeypatch: pytest.MonkeyPa
             self.capture_manager = object()
             self.skipped_renders = 0
             self.state_only_reads = 0
+            self.cached_full_reads = 0
 
         def render_for_capture(self) -> None:
             self.skipped_renders += 1
 
         def get_obs(self, env_idx_list: list[int] | None = None) -> dict[int, dict[str, Any]]:
             del env_idx_list
-            assert self.capture_manager is None
-            self.state_only_reads += 1
             arm = {
                 f"{side}_{name}": np.zeros(size, dtype=np.float32)
                 for side in ("left", "right")
                 for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
             }
-            return {0: {"vision": {}, "state": arm, "instruction": "cover"}}
+            if self.capture_manager is None:
+                self.state_only_reads += 1
+                return {0: {"vision": {}, "state": arm, "instruction": "cover"}}
+            self.cached_full_reads += 1
+            img = np.zeros((2, 2, 3), dtype=np.uint8)
+            return {
+                0: {
+                    "vision": {c: {"color": img} for c in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+                    "state": arm,
+                    "instruction": "cover",
+                }
+            }
 
     class _FakeEnv:
         task_name = "cover_blocks"
@@ -516,13 +526,14 @@ def test_deploy_on_demand_visual_capture_and_warmup(monkeypatch: pytest.MonkeyPa
     assert env_fast.obs_manager.skipped_renders == 3
     assert cli_fast.seen_images_omitted == [False, True, True, True, True, True, False]
 
-    # strict mode (warmup=-1): renders every step for RTX equivalence, still skips get_obs() readback.
+    # strict mode (warmup=-1): renders every step once for RTX equivalence, reuses rendered buffer on observe.
     monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "-1")
     env_strict = _FakeEnv()
     cli_strict = _FakeClient()
     deploy.eval_one_episode(env_strict, cli_strict)
     assert env_strict.take_action_cnt[0] == 5
-    assert env_strict.full_obs_calls == 2
+    assert env_strict.full_obs_calls == 1
+    assert env_strict.obs_manager.cached_full_reads == 1
     assert env_strict.obs_manager.state_only_reads == 5
     assert env_strict.obs_manager.skipped_renders == 5
 
@@ -718,3 +729,102 @@ def test_inference_pool_cuda_mps_skips_attach_check_for_interactive(
         pool._launch_replica(ctx, ready_timeout_s=5.0)
         assert mps.attached_pids == expected_pids
     assert all("CUDA_MPS_PIPE_DIRECTORY" in env for env in started_envs)
+
+
+def test_strict_on_demand_observe_does_not_double_render(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    deploy_path = Path(__file__).resolve().parents[3] / "benchmarks/robodojo/roboscope_policy/deploy.py"
+    spec = importlib.util.spec_from_file_location("_robodojo_deploy_test", deploy_path)
+    assert spec is not None and spec.loader is not None
+    deploy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(deploy)
+
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_ACTION_REPRESENTATION", "robodojo.x5-joint-v1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_INTERACTIVE", "1")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_STEP_UPDATES", "0")
+    monkeypatch.setenv("ROBOSCOPE_ROBODOJO_RENDER_WARMUP_FRAMES", "-1")
+
+    img = np.zeros((4, 4, 3), dtype=np.uint8)
+    arm = {
+        f"{side}_{name}": np.zeros(size, dtype=np.float32)
+        for side in ("left", "right")
+        for name, size in (("arm_joint_state", 6), ("ee_joint_state", 1), ("ee_pose", 7))
+    }
+    raw_full = {
+        "instruction": "test",
+        "state": arm,
+        "vision": {c: {"color": img} for c in ("cam_head", "cam_left_wrist", "cam_right_wrist")},
+    }
+
+    class _ObsMgr:
+        def __init__(self) -> None:
+            self.capture_manager = object()
+            self.render_calls = 0
+            self.obs_calls = 0
+
+        def render_for_capture(self) -> None:
+            self.render_calls += 1
+
+        def get_obs(self, env_idx_list=None):
+            del env_idx_list
+            self.obs_calls += 1
+            if self.capture_manager is None:
+                return {0: {k: v for k, v in raw_full.items() if k != "vision"}}
+            return {0: raw_full}
+
+    class _FakeEnv:
+        task_name = "cover_blocks"
+        env_seeds = [0]
+        step_lim = 10
+        eval_seed = 1
+        success = [False]
+        end_flag = [False]
+
+        def __init__(self) -> None:
+            self.take_action_cnt = [0]
+            self.obs_manager = _ObsMgr()
+
+        def is_episode_end(self) -> bool:
+            return self.take_action_cnt[0] >= 3
+
+        def get_obs(self):
+            self.obs_manager.render_for_capture()
+            return self.obs_manager.get_obs([0])[0]
+
+        def take_action(self, _action) -> None:
+            self.take_action_cnt[0] += 1
+
+    class _FakeClient:
+        episode_id = "ep-1"
+
+        def __init__(self) -> None:
+            self.answers = iter([
+                ActionChunk(actions=np.zeros((1, 14), dtype=np.float32), observe_images=False),
+                ActionChunk(actions=np.zeros((1, 14), dtype=np.float32), observe_images=False),
+                EpisodeControl("observe"),
+                EpisodeControl("finish"),
+            ])
+            self.seen_images: list[bool] = []
+
+        def begin_episode(self, task: str, layout_id: int) -> str:
+            del task, layout_id
+            return self.episode_id
+
+        def act(self, observation: Observation):
+            self.seen_images.append("images.head" in observation.features)
+            return next(self.answers)
+
+        def episode_outcome(self, episode_id: str, outcome: dict[str, Any]) -> None:
+            del episode_id, outcome
+
+        def end_episode(self, episode_id: str | None = None) -> None:
+            del episode_id
+            self.episode_id = None
+
+    env = _FakeEnv()
+    client = _FakeClient()
+    deploy.eval_one_episode(env, client)
+    # 1 initial render at step 0 + 1 render per step (steps 1 and 2) = 3 total (no extra render on observe).
+    assert env.obs_manager.render_calls == 3
+    assert client.seen_images == [True, False, False, True]

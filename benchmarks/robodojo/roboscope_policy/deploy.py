@@ -138,6 +138,25 @@ def _render_skipped_step(TASK_ENV) -> None:
         TASK_ENV.get_obs()
 
 
+def _capture_already_rendered_raw(task_env):
+    """Read full observation when ``obs_manager.render_for_capture()`` already ran for this step."""
+    if getattr(task_env, "physx_monitor_enabled", False):
+        if hasattr(task_env, "_check_physx_broken_envs"):
+            task_env._check_physx_broken_envs()
+        if hasattr(task_env, "_check_endpose_finite"):
+            task_env._check_endpose_finite([0])
+    obs_manager = getattr(task_env, "obs_manager", None)
+    if obs_manager is not None and hasattr(obs_manager, "get_obs"):
+        data = obs_manager.get_obs(env_idx_list=[0])
+        raw = data[0] if isinstance(data, dict) and 0 in data else data
+        if isinstance(raw, dict) and "vision" in raw and "state" in raw:
+            end_flag = getattr(task_env, "end_flag", None)
+            if hasattr(task_env, "_stream_vision") and (not end_flag or not end_flag[0]):
+                task_env._stream_vision(0, raw)
+            return raw
+    return task_env.get_obs()
+
+
 def _state_only_raw(task_env):
     """Read proprioceptive and task metadata without camera capture or GPU->CPU image readback."""
     if getattr(task_env, "physx_monitor_enabled", False):
@@ -236,17 +255,22 @@ def eval_one_episode(TASK_ENV, model_client):
     need_images = True
     unrendered_steps = 0
     warmed_frames = 0
+    rendered_step: int | None = None
     try:
         while not TASK_ENV.is_episode_end():
             step = int(TASK_ENV.take_action_cnt[0])
             if need_images:
-                if interactive and unrendered_steps > 0 and warmup_frames > 0:
-                    needed = min(unrendered_steps, warmup_frames) - warmed_frames
-                    for _ in range(max(0, needed)):
-                        _render_skipped_step(TASK_ENV)
+                if interactive and rendered_step == step:
+                    raw = _capture_already_rendered_raw(TASK_ENV)
+                else:
+                    if interactive and unrendered_steps > 0 and warmup_frames > 0:
+                        needed = min(unrendered_steps, warmup_frames) - warmed_frames
+                        for _ in range(max(0, needed)):
+                            _render_skipped_step(TASK_ENV)
+                    raw = TASK_ENV.get_obs()
                 unrendered_steps = 0
                 warmed_frames = 0
-                raw = TASK_ENV.get_obs()
+                rendered_step = step
             else:
                 raw = _state_only_raw(TASK_ENV)
             observation = _observation(
@@ -281,6 +305,7 @@ def eval_one_episode(TASK_ENV, model_client):
             chunk_len = len(actions)
             for index, action in enumerate(actions):
                 TASK_ENV.take_action(_action(action, representation))
+                rendered_step = None
                 if TASK_ENV.is_episode_end():
                     break
                 if index + 1 < chunk_len:
@@ -289,11 +314,13 @@ def eval_one_episode(TASK_ENV, model_client):
                         if step % stride == 0:
                             observation = _observation(episode_id, step, TASK_ENV.get_obs())
                             model_client.observe(observation)
+                            rendered_step = step
                         elif (
                             warmup_frames < 0
                             or _steps_to_next_obs(step, stride, chunk_len - index - 1) <= warmup_frames
                         ):
                             _render_skipped_step(TASK_ENV)
+                            rendered_step = step
                     elif interactive:
                         if warmup_frames < 0 or (
                             observe_images and (chunk_len - index - 1) <= warmup_frames
@@ -302,6 +329,7 @@ def eval_one_episode(TASK_ENV, model_client):
                             # without GPU->CPU image readbacks or per-waypoint IPC.
                             _render_skipped_step(TASK_ENV)
                             warmed_frames += 1
+                            rendered_step = int(TASK_ENV.take_action_cnt[0])
                         else:
                             unrendered_steps += 1
                             warmed_frames = 0
@@ -310,6 +338,7 @@ def eval_one_episode(TASK_ENV, model_client):
                     if warmup_frames < 0:
                         _render_skipped_step(TASK_ENV)
                         warmed_frames += 1
+                        rendered_step = int(TASK_ENV.take_action_cnt[0])
                     else:
                         unrendered_steps += 1
                         warmed_frames = 0
