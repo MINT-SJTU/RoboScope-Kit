@@ -622,3 +622,167 @@ def test_vla_arena_worker_hands_policies_upright_frames() -> None:
     # Upstream's evaluators rotate both robosuite renders by 180 degrees before the model sees them.
     assert np.array_equal(features["images.primary"], agent[::-1, ::-1])
     assert np.array_equal(features["images.wrist"], wrist[::-1, ::-1])
+
+
+def test_vla_arena_worker_video_writer_records_upright_frames(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmark.video import FrameRecorder
+    from roboscope_kit.runtime.benchmarks.vla_arena.worker import create_video_writer
+
+    encoded: list[tuple[Path, list[np.ndarray]]] = []
+
+    def fake_encoder(path: Path, frames, _fps, transform) -> None:
+        encoded.append((path, [transform(frame) if transform else frame for frame in frames]))
+        path.write_bytes(b"mp4")
+
+    args = SimpleNamespace(
+        video_mode="all",
+        video_dir=tmp_path / "out" / "videos",
+        worker_id=2,
+        max_videos=1,
+    )
+    writer = create_video_writer(args)
+    assert writer is not None
+    writer._encoder = fake_encoder
+
+    frame = np.arange(4 * 4 * 3, dtype=np.uint8).reshape(4, 4, 3)
+    recorder = FrameRecorder()
+    recorder.append(frame)
+    recorder.append(frame)  # skipped camera frame sharing identity is deduplicated
+    rel_path = writer.submit(
+        "safety_static_obstacles-L0_t0-episode-0000", "pick bowl", True, recorder.frames
+    )
+    assert rel_path is not None and rel_path.startswith("videos/") and rel_path.endswith(".mp4")
+    # Quota of 1 is exhausted so the second episode drops video recording cleanly.
+    assert writer.records is False
+    assert (
+        writer.submit("safety_static_obstacles-L0_t0-episode-0001", "pick bowl", True, recorder.frames)
+        is None
+    )
+    writer.close()
+
+    assert len(encoded) == 1
+    assert len(encoded[0][1]) == 1
+    assert np.array_equal(encoded[0][1][0], frame[::-1, ::-1])
+
+
+def test_vla_arena_cli_reports_official_suite_macro_and_pooled(tmp_path: Path) -> None:
+    from roboscope_kit import cli
+
+    summaries = []
+    for name in VLA_ARENA_SUITES:
+        suite_dir = tmp_path / name
+        suite_dir.mkdir()
+        if name == "long_horizon":
+            # L0 (100 eps) all succeed; L1 (50 eps) & L2 (50 eps) fail -> suite macro = 1/3, pooled = 100/200.
+            payload = {
+                "result": {"episodes": 200, "successes": 100, "success_rate": 0.5},
+                "official_result": {"suite_success_rate": 1.0 / 3.0},
+            }
+        else:
+            payload = {
+                "result": {"episodes": 150, "successes": 0, "success_rate": 0.0},
+                "official_result": {"suite_success_rate": 0.0},
+            }
+        (suite_dir / "result.json").write_text(json.dumps(payload), encoding="utf-8")
+        summaries.append(cli.eval_summary("vla_arena", name, suite_dir, cli.EXIT_OK, 1.0))
+
+    counts = cli.total_counts(summaries)
+    assert counts["episodes"] == 1700
+    assert counts["successes"] == 100
+    assert counts["success_rate"] == pytest.approx(100 / 1700)
+    assert counts["suite_macro_success_rate"] == pytest.approx((1.0 / 3.0) / 11.0)
+    line = cli.format_total(
+        {
+            "benchmark": "vla_arena",
+            "suites": summaries,
+            "failed": [],
+            "not_run": [],
+            "wall_s": 10.0,
+            "output_dir": str(tmp_path),
+            **counts,
+        },
+        len(summaries),
+    )
+    assert "suite macro 3.0%" in line
+
+
+def test_vla_arena_shard_reduce_rejects_gating_and_task_key_mismatch(tmp_path: Path) -> None:
+    adapter = VlaArenaBenchmarkAdapter(
+        VlaArenaRuntimeConfig(
+            python=tmp_path / "python",
+            benchmark_root=tmp_path / "VLA-Arena",
+            upstream_checksums=tmp_path / "upstream-files.sha256",
+            suite="safety_static_obstacles",
+            num_trials=1,
+            task_keys=("L0_t0",),
+            safety_cost_gating=True,
+        )
+    )
+    build = {"kit_version": "0.15.0b2", "manifest_sha256": "a" * 64}
+
+    def make_doc(task_row: dict, *, gating: bool) -> dict:
+        rec = EvaluationRecord("r0", bool(task_row["successes"]), steps=10, elapsed_s=0.1, metadata={})
+        res = WorkResult("item-0", "L0_t0", 0, (rec,), {})
+        return {
+            "sdk_version": 1,
+            "shard": shard_info(0, 1, 1, 1, True, build),
+            "benchmark": adapter.metadata(),
+            "result": aggregate_standard_results([res], 1),
+            "official_result": {
+                "tasks": [task_row],
+                "levels": {},
+                "suite_success_rate": 0.0,
+                "safety_constrained": True,
+                "safety_cost_threshold": 10.0,
+                "safety_cost_gating": gating,
+                "runtime_metrics": {"inference_wait_s": 0.0, "episode_elapsed_s": 0.1},
+            },
+        }
+
+    bad_gated = make_doc(
+        {
+            "task_key": "L0_t0",
+            "level": 0,
+            "task_id": 0,
+            "episodes": 1,
+            "successes": 1,
+            "raw_successes": 1,
+            "safe_successes": 0,
+            "cost_sum": 12.0,
+        },
+        gating=True,
+    )
+    with pytest.raises(ValueError, match="safety_cost_gating"):
+        merge_shard_results([bad_gated])
+
+    bad_ungated = make_doc(
+        {
+            "task_key": "L0_t0",
+            "level": 0,
+            "task_id": 0,
+            "episodes": 1,
+            "successes": 0,
+            "raw_successes": 1,
+            "safe_successes": 0,
+            "cost_sum": 12.0,
+        },
+        gating=False,
+    )
+    with pytest.raises(ValueError, match="safety_cost_gating"):
+        merge_shard_results([bad_ungated])
+
+    bad_key = make_doc(
+        {
+            "task_key": "L0_t0",
+            "level": 1,
+            "task_id": 0,
+            "episodes": 1,
+            "successes": 1,
+            "raw_successes": 1,
+            "safe_successes": 1,
+            "cost_sum": 0.0,
+        },
+        gating=True,
+    )
+    with pytest.raises(ValueError, match="disagrees with level=1"):
+        merge_shard_results([bad_key])

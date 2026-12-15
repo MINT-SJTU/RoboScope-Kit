@@ -227,7 +227,7 @@ def _merge_roboinf_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, A
 
 
 def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    from roboscope_kit.runtime.benchmarks.vla_arena.protocol import compute_level_summary
+    from roboscope_kit.runtime.benchmarks.vla_arena.protocol import compute_level_summary, task_key
 
     layout = [row["task_key"] for row in partials[0]["tasks"]]
     if len(layout) != len(set(layout)):
@@ -250,11 +250,20 @@ def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str,
         ):
             raise ValueError("VLA-Arena shards disagree on safety configuration")
         for row in partial["tasks"]:
+            level = require_count(row.get("level"), "VLA-Arena task level")
+            task_id = require_count(row.get("task_id"), "VLA-Arena task_id")
+            if row["task_key"] != task_key(level, task_id):
+                raise ValueError(
+                    f"VLA-Arena task_key {row['task_key']!r} disagrees with level={level}, task_id={task_id}"
+                )
             episodes = require_count(row["episodes"], "VLA-Arena task episodes")
             successes = require_count(row["successes"], "VLA-Arena task successes")
             raw_successes = require_count(row.get("raw_successes"), "VLA-Arena task raw_successes")
             safe_successes = require_count(row.get("safe_successes"), "VLA-Arena task safe_successes")
-            if successes > raw_successes or safe_successes > raw_successes or raw_successes > episodes:
+            expected_successes = safe_successes if gating else raw_successes
+            if successes != expected_successes:
+                raise ValueError("VLA-Arena task successes disagree with safety_cost_gating")
+            if safe_successes > raw_successes or raw_successes > episodes:
                 raise ValueError("VLA-Arena task success counts are inconsistent")
             cost_sum = float(row.get("cost_sum", 0.0))
             if not math.isfinite(cost_sum) or cost_sum < 0:
@@ -263,8 +272,8 @@ def _merge_vla_arena_results(partials: Sequence[Mapping[str, Any]]) -> dict[str,
                 row["task_key"],
                 {
                     "task_key": row["task_key"],
-                    "level": int(row["level"]),
-                    "task_id": int(row["task_id"]),
+                    "level": level,
+                    "task_id": task_id,
                     "task_description": str(row.get("task_description", "")),
                     "episodes": 0,
                     "successes": 0,

@@ -102,6 +102,24 @@ def _image_size(value: str) -> tuple[int, int]:
     return height, width
 
 
+def upright(frame: np.ndarray) -> np.ndarray:
+    """robosuite renders upside down and mirrored; Policies and videos see upright frames."""
+
+    return frame[::-1, ::-1]
+
+
+def create_video_writer(args: argparse.Namespace) -> AsyncVideoWriter | None:
+    if args.video_mode == "none" or args.video_dir is None:
+        return None
+    return AsyncVideoWriter(
+        args.video_dir,
+        mode=args.video_mode,
+        worker_id=args.worker_id,
+        max_videos=args.max_videos,
+        transform=upright,
+    )
+
+
 def build_observation(
     episode_id: str,
     step: int,
@@ -110,8 +128,8 @@ def build_observation(
 ) -> Observation:
     # robosuite renders upside down and mirrored; upstream's evaluators (OpenVLA-OFT, OpenPI, SmolVLA) rotate
     # both cameras by 180 degrees before the model sees them, as the Kit's LIBERO worker does.
-    primary = np.ascontiguousarray(raw_obs["agentview_image"][::-1, ::-1], dtype=np.uint8)
-    wrist = np.ascontiguousarray(raw_obs["robot0_eye_in_hand_image"][::-1, ::-1], dtype=np.uint8)
+    primary = np.ascontiguousarray(upright(raw_obs["agentview_image"]), dtype=np.uint8)
+    wrist = np.ascontiguousarray(upright(raw_obs["robot0_eye_in_hand_image"]), dtype=np.uint8)
     proprio = np.concatenate(
         [
             np.asarray(raw_obs["robot0_eef_pos"], dtype=np.float32).reshape(3),
@@ -310,11 +328,7 @@ def main() -> int:
     camera_widths = [args.primary_size[1], args.wrist_size[1]]
 
     runtimes: dict[str, ArenaTaskRuntime] = {}
-    videos = (
-        AsyncVideoWriter(args.video_dir, args.video_mode, args.max_videos)
-        if args.video_mode != "none" and args.video_dir is not None
-        else None
-    )
+    videos = create_video_writer(args)
 
     def get_runtime(level: int, task_id: int, tkey: str) -> ArenaTaskRuntime:
         existing = runtimes.get(tkey)
@@ -371,7 +385,8 @@ def main() -> int:
             )
             init_state = runtime.initial_states[init_idx] if init_idx is not None else None
             record_id = f"{args.suite}-{tkey}-episode-{ep_idx:04d}"
-            recorder = FrameRecorder(videos) if videos is not None else None
+            recorder = FrameRecorder() if videos is not None and videos.records else None
+            recorded_renders = -1
             started = time.perf_counter()
 
             _reset_env_with_retry(runtime.env, seed=args.seed, episode_idx=ep_idx)
@@ -404,9 +419,10 @@ def main() -> int:
                     _set_controller_mode(runtime.env, args.action_representation)
 
                     for step in range(max_steps):
+                        if recorder is not None and (not gate_on or cameras.renders != recorded_renders):
+                            recorder.append(obs["agentview_image"])
+                            recorded_renders = cameras.renders
                         action = queue.step(obs, runtime.task_description, step)
-                        if recorder is not None and (not gate_on or queue.last_inferred):
-                            recorder.add(obs["agentview_image"])
                         if gate_on:
                             cameras.required = not queue.actions.size
                         action_list = np.asarray(action, dtype=np.float64).tolist()
@@ -449,10 +465,11 @@ def main() -> int:
             )
             elapsed_s = time.perf_counter() - started
             video_path = (
-                recorder.finish(record_id, runtime.task_description, success)
-                if recorder is not None
+                videos.submit(record_id, runtime.task_description, success, recorder.frames)
+                if videos is not None and recorder is not None
                 else None
             )
+            del recorder
             meta: dict[str, Any] = {
                 "suite": args.suite,
                 "level": level,
