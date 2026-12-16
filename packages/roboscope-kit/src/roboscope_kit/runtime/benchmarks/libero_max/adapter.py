@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from roboscope_kit.policy import PolicyExecutionContract
 from roboscope_kit.protocol import ENCODINGS
 from roboscope_kit.runtime.benchmark import ProcessSpec, WorkerContext, WorkItem, WorkResult
 from roboscope_kit.runtime.benchmark.kit_path import kit_import_root
@@ -86,6 +87,27 @@ class LiberoMaxBenchmarkAdapter:
         self.config = config
         self.track = LIBERO_MAX_TRACKS[config.suite]
         self.rows = [dict(row) for row in rows]
+        self._negotiated_query_interval: int | None = None
+
+    def _resolve_query_interval(self, contract: PolicyExecutionContract) -> int:
+        """Select the open-loop query interval from PolicyCapabilities, falling back to manifest default."""
+
+        supported = contract.action_chunk_sizes
+        if not supported:
+            return self.config.query_interval
+        if len(supported) == 1:
+            return int(supported[0])
+        if self.config.query_interval in supported:
+            return self.config.query_interval
+        return int(supported[-1])
+
+    @property
+    def active_query_interval(self) -> int:
+        return (
+            self._negotiated_query_interval
+            if self._negotiated_query_interval is not None
+            else self.config.query_interval
+        )
 
     def work_items(self) -> Sequence[WorkItem]:
         # Longest-horizon base suites first so sharded multi-GPU runs stay balanced.
@@ -119,6 +141,14 @@ class LiberoMaxBenchmarkAdapter:
 
     def worker_process(self, context: WorkerContext) -> ProcessSpec:
         c = self.config
+        query_interval = self._resolve_query_interval(context.execution_contract)
+        if self._negotiated_query_interval is None:
+            self._negotiated_query_interval = query_interval
+        elif self._negotiated_query_interval != query_interval:
+            raise ValueError(
+                f"LIBERO-Max workers negotiated conflicting query intervals: "
+                f"{self._negotiated_query_interval} vs {query_interval}"
+            )
         command = (
             sys.executable,
             "-m",
@@ -152,7 +182,7 @@ class LiberoMaxBenchmarkAdapter:
             "--settle-steps",
             str(c.settle_steps),
             "--query-interval",
-            str(c.query_interval),
+            str(query_interval),
             "--resolution",
             str(env_resolution(context.execution_contract.image_sizes)),
             "--action-representation",
@@ -204,7 +234,7 @@ class LiberoMaxBenchmarkAdapter:
                     or meta.get("task_suite_name") != exp_suite
                     or meta.get("change_type") != exp_event
                     or meta.get("paired_audit_passed") is not True
-                    or meta.get("query_interval") != self.config.query_interval
+                    or meta.get("query_interval") != self.active_query_interval
                 ):
                     raise ValueError(f"invalid paired audit metadata for LIBERO-Max case {cid!r}")
                 base_ok = meta.get("control_success")
@@ -283,7 +313,7 @@ class LiberoMaxBenchmarkAdapter:
             "planned_cases": len(self.rows),
             "render_backend": self.config.render_backend,
             "policy_encoding": self.config.policy_encoding,
-            "query_interval": self.config.query_interval,
+            "query_interval": self.active_query_interval,
             "warmup_steps": self.config.settle_steps,
         }
 

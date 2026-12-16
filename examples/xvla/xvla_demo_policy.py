@@ -13,7 +13,7 @@ X-VLA evaluation clients verbatim:
 - calvin      -> X-VLA-Calvin-ABC_D  (domain_id 2, compact absolute EE)
 - libero      -> X-VLA-Libero        (domain_id 3, absolute EE)
 - libero_plus -> X-VLA-Libero        (same observation/action contract as libero)
-- libero_max  -> X-VLA-Libero        (same contract; set the runtime's defaults.query_interval to 30)
+- libero_max  -> X-VLA-Libero        (same contract; query_interval negotiated from chunk size)
 - robotwin    -> X-VLA-RoboTwin2     (domain_id 6, compact absolute EE)
 
 robocasa is intentionally unsupported: X-VLA has no RoboCasa checkpoint and

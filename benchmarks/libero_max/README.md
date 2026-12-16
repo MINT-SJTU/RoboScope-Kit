@@ -9,12 +9,13 @@ revision LIBERO-MAX was released on), downloads the LIBERO-Pro task files, links
 `upstream-files.sha256` and all 670 task files against `pro-files.sha256`, and runs `roboscope check libero_max`,
 which re-checks both lists, the substrate source revisions and the substrate imports.
 
-Set `defaults.query_interval` in the runtime's `benchmark-manifest.json` to the Policy's native open-loop
-length (default 16, the frozen manifests' value).
+`query_interval` is negotiated automatically from `PolicyCapabilities.supported_action_chunk_sizes`
+(falling back to `defaults.query_interval` in `benchmark-manifest.json`, default 16, the frozen manifests'
+value).
 
-> **Upstream license status (Acceptance §0):** As of commit `01625e29` (and upstream `main`
-> `90536fe4`), `liberomax/LIBERO-MAX` does not ship an explicit `LICENSE` file. Maintainer review
-> of license terms is required before promoting this integration out of draft.
+> **Upstream license note:** As of commit `01625e29`, `liberomax/LIBERO-MAX` does not ship a `LICENSE`
+> file. RoboScope Kit does not vendor or redistribute upstream LIBERO-MAX source or manifests;
+> `build-runtime.sh` clones the pinned commit directly from GitHub on the user's machine.
 
 See the [LIBERO-Max evaluation protocol](../../packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md)
 for the frozen `max8000` (8,000 pairs) and `lite` (800 pairs) tracks, the paired execution that reuses

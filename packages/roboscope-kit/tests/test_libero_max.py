@@ -170,7 +170,7 @@ def test_libero_max_factory_selection_and_worker_spec(
     assert len(adapter.work_items()) == 1
     assert adapter.metadata()["formal"] is False
 
-    caps = PolicyCapabilities(("libero_max",), ())
+    caps = PolicyCapabilities(("libero_max",), (), supported_action_chunk_sizes=(16,))
     contract = negotiate_policy_action_contract(get_benchmark_spec("libero_max", "lite"), caps)
     ctx = WorkerContext(
         worker_id=0,
@@ -198,6 +198,46 @@ def test_libero_max_factory_selection_and_worker_spec(
     assert command[command.index("--settle-steps") + 1] == "10"
     assert command[command.index("--resolution") + 1] == "256"
     assert adapter.metadata()["query_interval"] == 16
+
+    # Policies declaring a single native chunk length (e.g. X-VLA's 30) negotiate query_interval directly.
+    adapter_xvla = factory.create(req, manifest)
+    caps_xvla = PolicyCapabilities(("libero_max",), (), supported_action_chunk_sizes=(30,))
+    contract_xvla = negotiate_policy_action_contract(get_benchmark_spec("libero_max", "lite"), caps_xvla)
+    ctx_xvla = WorkerContext(
+        worker_id=0,
+        gpu_slot=0,
+        gpu_device="0",
+        replica_id=0,
+        replica_port=0,
+        replica_socket=tmp_path / "policy.sock",
+        queue_dir=tmp_path / "q",
+        state_dir=tmp_path / "state",
+        output_dir=tmp_path / "out",
+        execution_contract=contract_xvla,
+    )
+    proc_xvla = adapter_xvla.worker_process(ctx_xvla)
+    cmd_xvla = list(proc_xvla.command)
+    assert cmd_xvla[cmd_xvla.index("--query-interval") + 1] == "30"
+    assert adapter_xvla.metadata()["query_interval"] == 30
+
+    # Multi-length Policies prefer the manifest default when supported, otherwise the longest declared chunk.
+    adapter_multi = factory.create(req, manifest)
+    caps_multi = PolicyCapabilities(("libero_max",), (), supported_action_chunk_sizes=(8, 16, 32))
+    contract_multi = negotiate_policy_action_contract(get_benchmark_spec("libero_max", "lite"), caps_multi)
+    ctx_multi = WorkerContext(
+        worker_id=0,
+        gpu_slot=0,
+        gpu_device="0",
+        replica_id=0,
+        replica_port=0,
+        replica_socket=tmp_path / "policy.sock",
+        queue_dir=tmp_path / "q",
+        state_dir=tmp_path / "state",
+        output_dir=tmp_path / "out",
+        execution_contract=contract_multi,
+    )
+    cmd_multi = list(adapter_multi.worker_process(ctx_multi).command)
+    assert cmd_multi[cmd_multi.index("--query-interval") + 1] == "16"
 
     env = libero_max_worker.substrate_environment(
         upstream_root=tmp_path / "LIBERO-MAX",

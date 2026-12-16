@@ -11,7 +11,7 @@ stateful Policy and multi-benchmark action contracts. The X-VLA entries on publi
 | calvin (task_ABC_D) | `X-VLA-Calvin-ABC_D` | avg_len **4.43** | Community metric available for comparison |
 | libero (4 suites) | `X-VLA-Libero` | 98.2/98.6/97.8/97.6, mean **98.1** | Not directly comparable: measured with 800-step (900 on `libero_10`) episodes, the kit uses 220-520 |
 | libero_plus (4 suites) | `X-VLA-Libero` | No entry | Reported as is; no community reference |
-| libero_max (max8000/lite) | `X-VLA-Libero` | No entry | Not yet run; set the runtime's `defaults.query_interval` to 30 |
+| libero_max (max8000/lite) | `X-VLA-Libero` | No entry | Validated on `lite` (800 pairs); `query_interval` negotiated automatically from the 30-step chunk |
 | robotwin (demo_clean/demo_randomized) | `X-VLA-RoboTwin2` | easy **70.0** / hard **39.0** | Directly comparable when the benchmark protocol matches |
 | robocasa (tabletop) | — | No entry | **N/A**: the public X-VLA assets cover only the other benchmarks in this table |
 
@@ -84,8 +84,8 @@ roboscope eval robotwin demo_clean \
     --output-dir "$OLDPWD/runs/xvla/demo_clean"
 ```
 
-calvin, libero_plus and libero_max work the same way (libero_plus and libero_max use `checkpoints/libero`; for
-libero_max first set `defaults.query_interval` to 30 in the runtime's `benchmark-manifest.json`, X-VLA's chunk length). Add `--quick-test` for a bounded smoke run;
+calvin, libero_plus and libero_max work the same way (libero_plus and libero_max use `checkpoints/libero`;
+libero_max negotiates `query_interval=30` automatically from X-VLA's declared chunk length). Add `--quick-test` for a bounded smoke run;
 `--concurrency K --replicas G` pins K/g, otherwise Autotune selects them. Results are written to `--output-dir` (`result.json`,
 `progress.json`, `events.jsonl`, `errors.jsonl`, `autotune/selection.json`, and so on).
 

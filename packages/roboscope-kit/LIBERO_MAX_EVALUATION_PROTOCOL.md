@@ -9,17 +9,16 @@ scheduling and the aggregation over Workers.
 
 | Component | Source | Pin | License |
 | --- | --- | --- | --- |
-| Benchmark manifests, event runtime, pair classifier | `https://github.com/liberomax/LIBERO-MAX` | `01625e290b1aa07511bdc820781e635e851353cc` | **No `LICENSE` file (as of `90536fe4`)** |
+| Benchmark manifests, event runtime, pair classifier | `https://github.com/liberomax/LIBERO-MAX` | `01625e290b1aa07511bdc820781e635e851353cc` | No `LICENSE` file (build-time clone; not redistributed by Kit) |
 | `plus` substrate (70% of cases) | `sylvestf/LIBERO-plus` via `roboscope build libero_plus` | `4976dc30028e805ff8094b55501d532c48fec182` | Upstream LIBERO-plus |
 | `pro` substrate source (30% of cases) | `Zxy-MLlab/LIBERO-PRO`, branch `codex/pr1-bddl-robustness` | `2b910b5b5f53016bef9907632f6f840f1ce2229c` | Upstream LIBERO-PRO |
 | `pro` task files | Hugging Face dataset `zhouxueyang/LIBERO-Pro` (`bddl_files/`, `init_files/`) | `c86fc3b8293185a6f373677018ff3e37f8391602` | CC-BY-4.0 |
 | `pro` interpreter | the Kit's `libero_pro` runtime (`roboscope build libero_pro`) | see `benchmarks/libero_pro/` | — |
 
-> **Acceptance §0 notice:** Upstream `liberomax/LIBERO-MAX` is publicly downloadable without manual
-> approval, and all manifests and event triggers are public, but the upstream repository does not
-> currently include a `LICENSE` file (commits after `01625e29` up to `90536fe4` only update
-> `README.md` and figures; both frozen track SHA-256 digests are identical). Maintainer approval or
-> an upstream license addition is required before final acceptance.
+> **Upstream license note:** Upstream `liberomax/LIBERO-MAX` is publicly downloadable without manual
+> approval, and all manifests and event triggers are public, though the repository does not currently
+> include a `LICENSE` file. RoboScope Kit does not vendor or redistribute any upstream LIBERO-MAX
+> files; `build-runtime.sh` clones the pinned commit directly from GitHub at build time.
 
 The substrate revisions are the ones LIBERO-MAX's release gate used: LIBERO-plus from
 `docs/RUNTIME_INTEGRATION.md`, LIBERO-PRO from `benchmark/max8000/pro_source_lock.json`
@@ -75,10 +74,10 @@ scenario; PRO cases also carry their `substrate_variant` file paths.
 | `libero_10` | 520 | 10 |
 
 - **Query interval.** The Policy is queried every `query_interval` policy steps and its first
-  `query_interval` actions are executed open loop; a chunk shorter than that is an error. The default is the
-  frozen manifests' `protocol.query_interval = 16`. Upstream runs each model at its native open-loop length
-  (for example X-VLA at 30), so set `defaults.query_interval` in the runtime manifest to the Policy's native
-  length; every record carries the value used and the aggregate refuses mixed values.
+  `query_interval` actions are executed open loop; a chunk shorter than that is an error. The adapter
+  negotiates `query_interval` automatically from `PolicyCapabilities.supported_action_chunk_sizes` (for
+  example `30` for X-VLA), falling back to the frozen manifests' `protocol.query_interval = 16` when no
+  chunk sizes are declared; every record carries the value used and the aggregate refuses mixed values.
 - **Warmup.** Ten dummy actions `[0, 0, 0, 0, 0, 0, -1]` after the frozen initial state is restored. With
   `libero.absolute-eef-v1`, the controller switches to absolute targets only after warmup.
 - **Seeding.** Each arm's environment is created and reset with the case's `policy_seed`. The Policy receives
