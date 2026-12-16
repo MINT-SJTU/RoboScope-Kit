@@ -22,8 +22,10 @@ Mirrors upstream ``PKU-Alignment/VLA-Arena@babe582e``
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -57,19 +59,27 @@ ALL_VLA_ARENA_SUITES = (
 
 DEFAULT_SEED = 7
 DEFAULT_UNNORM_KEY = "vla_arena_l0_l"
+DEFAULT_VLA_ARENA_ROOT = Path.home() / ".roboscope" / "benchmarks" / "vla_arena" / "VLA-Arena"
 CHUNK_SIZE = 8
 
 
-def _resolve_vla_arena_root() -> Path:
-    explicit = os.environ.get("VLA_ARENA_ROOT")
-    if explicit:
-        return Path(explicit).expanduser().resolve()
+def _resolve_vla_arena_root(explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        root = explicit.expanduser().resolve()
+        if not root.is_dir():
+            raise RuntimeError(f"--vla-arena-root does not exist: {root}")
+        return root
     runtime = os.environ.get("ROBOSCOPE_RUNTIME_VLA_ARENA")
     if runtime:
-        return (Path(runtime).expanduser().resolve() / "VLA-Arena").resolve()
+        candidate = (Path(runtime).expanduser().resolve() / "VLA-Arena").resolve()
+        if candidate.is_dir():
+            return candidate
+    default_root = DEFAULT_VLA_ARENA_ROOT.expanduser().resolve()
+    if default_root.is_dir():
+        return default_root
     raise RuntimeError(
-        "Set VLA_ARENA_ROOT (or ROBOSCOPE_RUNTIME_VLA_ARENA) to the built VLA-Arena checkout "
-        "so upstream vla_arena.models.openvla_oft helpers can be imported."
+        f"VLA-Arena checkout not found at {default_root}; run `roboscope build vla_arena` or pass "
+        "`--vla-arena-root <runtime-dir>/VLA-Arena` in --policy."
     )
 
 
@@ -87,7 +97,16 @@ def _disable_tf_gpus() -> None:
 class OpenVLAOFTVlaArenaPolicy(Policy):
     """RoboScope Kit wrapper around upstream OpenVLA-OFT VLA-Arena inference."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        vla_arena_root: Path | None = None,
+        seed: int = DEFAULT_SEED,
+        unnorm_key: str = DEFAULT_UNNORM_KEY,
+    ) -> None:
+        self._vla_arena_root = vla_arena_root
+        self._seed = seed
+        self._unnorm_key = unnorm_key
         self._cfg: Any = None
         self._model: Any = None
         self._action_head: Any = None
@@ -125,7 +144,7 @@ class OpenVLAOFTVlaArenaPolicy(Policy):
             )
         _disable_tf_gpus()
 
-        vla_arena_root = _resolve_vla_arena_root()
+        vla_arena_root = _resolve_vla_arena_root(self._vla_arena_root)
         if str(vla_arena_root) not in sys.path:
             sys.path.insert(0, str(vla_arena_root))
 
@@ -146,8 +165,8 @@ class OpenVLAOFTVlaArenaPolicy(Policy):
             quat2axisangle,
         )
 
-        seed = int(os.environ.get("OPENVLA_SEED", str(DEFAULT_SEED)))
-        unnorm_key = os.environ.get("OPENVLA_UNNORM_KEY", DEFAULT_UNNORM_KEY)
+        seed = self._seed
+        unnorm_key = self._unnorm_key
         checkpoint = str(Path(ctx.checkpoint_path).expanduser().resolve())
 
         cfg = GenerateConfig(
@@ -249,10 +268,34 @@ class OpenVLAOFTVlaArenaPolicy(Policy):
             pass
 
 
-def main() -> None:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Serve OpenVLA-OFT on VLA-Arena via RoboScope Kit")
+    parser.add_argument(
+        "--vla-arena-root",
+        type=Path,
+        default=None,
+        help="Path to the built VLA-Arena checkout (default: ~/.roboscope/benchmarks/vla_arena/VLA-Arena)",
+    )
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Model RNG seed (default: 7)")
+    parser.add_argument(
+        "--unnorm-key",
+        default=DEFAULT_UNNORM_KEY,
+        help="Action un-normalization key (default: vla_arena_l0_l)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
     from roboscope_kit.server import run
 
-    run(OpenVLAOFTVlaArenaPolicy())
+    args = parse_args(argv)
+    run(
+        OpenVLAOFTVlaArenaPolicy(
+            vla_arena_root=args.vla_arena_root,
+            seed=args.seed,
+            unnorm_key=args.unnorm_key,
+        )
+    )
 
 
 if __name__ == "__main__":

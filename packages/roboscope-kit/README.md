@@ -513,6 +513,7 @@ dependencies of the PyPI package; the benchmark manifest points the runtime at t
 | LIBERO | SDK-native adapter and persistent LIBERO worker | Pinned LIBERO environment, simulator source, dataset, and initial states |
 | LIBERO-Plus | SDK-native adapter reusing the LIBERO worker | Pinned LIBERO-Plus environment, simulator source, dataset, and initial states |
 | LIBERO-Pro | SDK-native adapter reusing the LIBERO worker, with the perturbed BDDL instruction and the base suite's horizon | Pinned LIBERO-Pro environment (CPython 3.11), simulator source and assets, and the released perturbed BDDL and initial-state files |
+| VLA-Arena | SDK-native adapter and persistent VLA-Arena worker with `robosuite 1.5.1` chunk camera gating and safety-cost scoring | Pinned VLA-Arena environment (CPython 3.11.18, robosuite 1.5.1, MuJoCo 3.2.6), upstream source, BDDL files, and initial states |
 | RoboTwin | SDK-native adapter and worker calling the pinned RoboTwin launcher | RoboTwin environment and source, deploy policy, checkpoint assets, and validated seed cache |
 | RoboDojo | SDK-native adapter and worker calling the pinned RoboDojo simulator | Isaac Sim environment, RoboDojo source and evaluation assets |
 | RoboInF | SDK-native adapter and worker running the released RoboInF case loop, with live physics scoring and a Kit-managed GR00T example | Pinned SAPIEN environment with CuRobo, the RoboInF judge and bundled RoboTwin source, the separately licensed RoboTwin assets, and the released case tables |
@@ -534,6 +535,10 @@ The exact contracts are in the protocol documents:
   environment build, invocation, checkpoint staging, observation/action mapping, episode setup and horizons,
   success detection, output files, errors, and the validation sequence; also LIBERO-Plus and LIBERO-Pro
   (supported perturbation suites, instruction source, and the correctness and performance baseline).
+- [VLA-Arena](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/VLA_ARENA_EVALUATION_PROTOCOL.md):
+  the 11 suites across L0/L1/L2 (170 tasks, 1,700 episodes), SHA-256 drift gates, `float64` action support,
+  `robosuite 1.5.1` chunk camera gating, safety-cost scoring, equal-weight level aggregation, and the OpenVLA-OFT
+  example.
 - [CALVIN](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/CALVIN_EVALUATION_PROTOCOL.md):
   manifest, observation/action mapping, official long-horizon evaluator, aggregation, and validation.
 - [MetaWorld](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/METAWORLD_EVALUATION_PROTOCOL.md):

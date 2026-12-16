@@ -956,6 +956,18 @@ def test_vla_arena_openvla_oft_example_manifest_policy_and_compare(tmp_path: Pat
     assert dl.verify_file(sample, {"bytes": 6, "sha256": "0" * 64}) is False
 
     pol_mod = _load("test_vla_arena_pol", ex_dir / "openvla_oft_policy.py")
+    parsed_default = pol_mod.parse_args([])
+    assert parsed_default.vla_arena_root is None
+    assert parsed_default.seed == 7
+    assert parsed_default.unnorm_key == "vla_arena_l0_l"
+    fake_root = tmp_path / "VLA-Arena"
+    fake_root.mkdir()
+    parsed_custom = pol_mod.parse_args(
+        ["--vla-arena-root", str(fake_root), "--seed", "11", "--unnorm-key", "custom_key"]
+    )
+    assert pol_mod._resolve_vla_arena_root(parsed_custom.vla_arena_root) == fake_root.resolve()
+    assert parsed_custom.seed == 11
+    assert parsed_custom.unnorm_key == "custom_key"
     pol = pol_mod.OpenVLAOFTVlaArenaPolicy()
     caps = pol.describe()
     assert caps.supported_benchmarks == ("vla_arena",)

@@ -17,15 +17,15 @@ A `roboscope-kit` `Policy` example for the public OpenVLA-OFT checkpoint
 
 - **Upright images:** RoboScope Kit's `vla_arena` worker already rotates `images.primary` and `images.wrist` by 180 degrees to upright frames, matching upstream `get_vla_arena_image` and `get_vla_arena_wrist_image`. The Policy passes them directly to upstream `resize_image_for_policy` (with TensorFlow pinned to CPU so PyTorch owns GPU VRAM).
 - **Precision (`float64`):** Upstream `OpenVLA-OFT` returns `float64` unnormalized actions. Returning `dtype=np.float64` chunks (supported via `additional_dtypes=("float64",)` in `vla_arena`'s benchmark spec) avoids `float32` truncation divergences in MuJoCo contact trajectories.
-- **Configuration defaults:** `OPENVLA_SEED=7` and `OPENVLA_UNNORM_KEY=vla_arena_l0_l` match upstream `vla_arena/configs/evaluation/openvla_oft.yaml`.
+- **Configuration defaults:** `--seed 7` and `--unnorm-key vla_arena_l0_l` match upstream `vla_arena/configs/evaluation/openvla_oft.yaml`. By default, `openvla_oft_policy.py` locates the built checkout at `~/.roboscope/benchmarks/vla_arena/VLA-Arena`; pass `--vla-arena-root` inside `--policy` if you built into another directory.
 
 ## Reproduction Commands
 
-1. **Build and check the pinned VLA-Arena simulator runtime:**
+1. **Build and check the pinned VLA-Arena simulator runtime** (installs into `~/.roboscope/benchmarks/vla_arena` by default):
 
    ```bash
-   roboscope build vla_arena ./runtimes/vla_arena
-   roboscope check vla_arena ./runtimes/vla_arena
+   roboscope build vla_arena
+   roboscope check vla_arena
    ```
 
 2. **Download and SHA-256-verify the public OpenVLA-OFT checkpoint:**
@@ -35,29 +35,31 @@ A `roboscope-kit` `Policy` example for the public OpenVLA-OFT checkpoint
      ./models/openvla-7b-oft-finetuned-vla-arena
    ```
 
-3. **Create the OpenVLA-OFT inference environment** (separately from the simulator runtime) with PyTorch CUDA, `transformers`, `timm`, `tensorflow-cpu` (for upstream JPEG/Lanczos resize), and `roboscope-kit`, then point `VLA_ARENA_ROOT` at `./runtimes/vla_arena/VLA-Arena`:
-
-   ```bash
-   export VLA_ARENA_ROOT="$PWD/runtimes/vla_arena/VLA-Arena"
-   export OPENVLA_SEED=7
-   export OPENVLA_UNNORM_KEY=vla_arena_l0_l
-   ```
+3. **Create the OpenVLA-OFT inference environment** (separately from the simulator runtime) with PyTorch CUDA, `transformers`, `timm`, `tensorflow-cpu` (for upstream JPEG/Lanczos resize), and `roboscope-kit`. No environment variables are required when using the default runtime path and upstream defaults.
 
 4. **Run `--quick-test` and the full 11-suite / 1,700-episode evaluation:**
 
    ```bash
    roboscope eval vla_arena safety_static_obstacles --quick-test \
      --checkpoint ./models/openvla-7b-oft-finetuned-vla-arena \
-     --runtime ./runtimes/vla_arena \
      --policy examples/vla_arena_openvla_oft/openvla_oft_policy.py \
      --output-dir runs/vla_arena_quick
 
    roboscope eval vla_arena \
      --checkpoint ./models/openvla-7b-oft-finetuned-vla-arena \
-     --runtime ./runtimes/vla_arena \
      --policy examples/vla_arena_openvla_oft/openvla_oft_policy.py \
      --output-dir runs/vla_arena_full11 \
      --eval-mode fast --concurrency 4 --replicas 1 --videos none
+   ```
+
+   To use a custom runtime directory, seed, or un-normalization key, pass CLI flags in `--policy`:
+
+   ```bash
+   roboscope eval vla_arena safety_static_obstacles --quick-test \
+     --checkpoint ./models/openvla-7b-oft-finetuned-vla-arena \
+     --runtime ./runtimes/vla_arena \
+     --policy "python examples/vla_arena_openvla_oft/openvla_oft_policy.py --vla-arena-root ./runtimes/vla_arena/VLA-Arena --seed 7 --unnorm-key vla_arena_l0_l" \
+     --output-dir runs/vla_arena_quick
    ```
 
 5. **Compare against upstream native `vla_arena/models/openvla_oft/evaluator.py` (seed 7, L0/L1/L2):**
