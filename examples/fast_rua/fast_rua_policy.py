@@ -534,13 +534,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--budget-s", type=float, default=5400.0)
     parser.add_argument("--images-max", type=int, default=20)
     parser.add_argument("--images-low", type=int, default=14)
-    parser.add_argument("--motion", default="v1")
+    parser.add_argument("--motion", default="v2")
     parser.add_argument("--skills", action="store_true")
     parser.add_argument(
         "--ladder",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Include Fast-RUA task ladder hints in the task card.",
+        default=False,
+        help="Include Fast-RUA task ladder hints in the task card (upstream deploy.yml default: false).",
     )
     parser.add_argument(
         "--head-depth",

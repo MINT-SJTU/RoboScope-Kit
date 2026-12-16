@@ -20,6 +20,9 @@ checkpoint with any OpenAI-compatible vLLM server (for example on `http://127.0.
 
 ### TurboRUA (`Qwen3.5-4B-TurboRUA-RL`)
 
+Serve `336labs/Qwen3.5-4B-TurboRUA-RL` with `--max-model-len 65536` (thinking turns can exceed
+8,192 tokens; pass `--max-tokens 24576` or higher to avoid truncating `<think>` blocks):
+
 ```bash
 roboscope eval libero libero_spatial \
   --runtime ~/.roboscope/runtimes/libero \
@@ -29,6 +32,7 @@ roboscope eval libero libero_spatial \
     --api-base http://127.0.0.1:8000/v1 \
     --model Qwen3.5-4B-TurboRUA-RL \
     --policy-name turborua \
+    --max-tokens 24576 \
     --context-trigger-turns 20 --context-keep-first 1 --context-keep-recent 3 --context-max-milestones 4"
 ```
 
