@@ -535,8 +535,9 @@ The exact contracts are in the protocol documents:
 
 - [LIBERO](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md):
   environment build, invocation, checkpoint staging, observation/action mapping, episode setup and horizons,
-  success detection, output files, errors, and the validation sequence; also LIBERO-Plus and LIBERO-Pro
-  (supported perturbation suites, instruction source, and the correctness and performance baseline).
+  success detection, output files, errors, and the validation sequence; also LIBERO-Plus, LIBERO-Pro, and
+  LIBERO-Pro2.0 (supported perturbation suites, instruction source, and the correctness and performance
+  baselines).
 - [LIBERO-Max](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md):
   the frozen `max8000` (8,000 pairs) and `lite` (800 pairs) paired dynamic robustness tracks, SHA-256 drift
   gates, source-isolated `plus`/`pro` substrates, negotiated `query_interval`, and complete-denominator paired
