@@ -92,7 +92,7 @@ class LiberoMaxBenchmarkAdapter:
     def _resolve_query_interval(self, contract: PolicyExecutionContract) -> int:
         """Select the open-loop query interval from PolicyCapabilities, falling back to manifest default."""
 
-        supported = contract.action_chunk_sizes
+        supported = getattr(contract, "action_chunk_sizes", ())
         if not supported:
             return self.config.query_interval
         if len(supported) == 1:
