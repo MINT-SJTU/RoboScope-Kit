@@ -513,6 +513,7 @@ dependencies of the PyPI package; the benchmark manifest points the runtime at t
 | LIBERO | SDK-native adapter and persistent LIBERO worker | Pinned LIBERO environment, simulator source, dataset, and initial states |
 | LIBERO-Plus | SDK-native adapter reusing the LIBERO worker | Pinned LIBERO-Plus environment, simulator source, dataset, and initial states |
 | LIBERO-Pro | SDK-native adapter reusing the LIBERO worker, with the perturbed BDDL instruction and the base suite's horizon | Pinned LIBERO-Pro environment (CPython 3.11), simulator source and assets, and the released perturbed BDDL and initial-state files |
+| LIBERO-Max | SDK-native adapter routing paired Base/Dynamic cases to source-isolated LIBERO-Plus and LIBERO-PRO substrate children with upstream intervention and pair-audit rules | Pinned LIBERO-MAX checkout (`01625e29`), LIBERO-Plus and LIBERO-PRO substrate runtimes, and the pinned LIBERO-Pro dataset files |
 | VLA-Arena | SDK-native adapter and persistent VLA-Arena worker with `robosuite 1.5.1` chunk camera gating and safety-cost scoring | Pinned VLA-Arena environment (CPython 3.11.18, robosuite 1.5.1, MuJoCo 3.2.6), upstream source, BDDL files, and initial states |
 | RoboTwin | SDK-native adapter and worker calling the pinned RoboTwin launcher | RoboTwin environment and source, deploy policy, checkpoint assets, and validated seed cache |
 | RoboDojo | SDK-native adapter and worker calling the pinned RoboDojo simulator | Isaac Sim environment, RoboDojo source and evaluation assets |
@@ -535,6 +536,10 @@ The exact contracts are in the protocol documents:
   environment build, invocation, checkpoint staging, observation/action mapping, episode setup and horizons,
   success detection, output files, errors, and the validation sequence; also LIBERO-Plus and LIBERO-Pro
   (supported perturbation suites, instruction source, and the correctness and performance baseline).
+- [LIBERO-Max](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md):
+  the frozen `max8000` (8,000 pairs) and `lite` (800 pairs) paired dynamic robustness tracks, SHA-256 drift
+  gates, source-isolated `plus`/`pro` substrates, negotiated `query_interval`, and complete-denominator paired
+  aggregation.
 - [VLA-Arena](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/VLA_ARENA_EVALUATION_PROTOCOL.md):
   the 11 suites across L0/L1/L2 (170 tasks, 1,700 episodes), SHA-256 drift gates, `float64` action support,
   `robosuite 1.5.1` chunk camera gating, safety-cost scoring, equal-weight level aggregation, and the OpenVLA-OFT
@@ -838,6 +843,9 @@ your own dependencies.
 The `maniskill` adapter runs ManiSkill task, robot, observation, and controller profiles in GPU-vectorized
 Workers through the standard `Policy` lifecycle. Each profile reports its native metric, success or episode
 return, and merged shard results keep that distinction.
+CLI summaries exclude return-only episodes from the success-rate denominator. When a run includes those
+episodes, `--json` reports `success_evaluated_episodes` and `return_evaluated_episodes` alongside the total
+`episodes`.
 
 The pinned inventory declares 55 tasks. ManiSkill is not yet listed under supported benchmarks because some
 tasks still need a task-trained model and a comparison with upstream evaluation; the

@@ -325,6 +325,7 @@ class PolicyExecutionContract:
     active_fast_optimizations: tuple[str, ...] = ()
     # Image features rendered at a size other than the benchmark's canonical one, as (height, width).
     image_sizes: dict[str, ImageSize] = field(default_factory=dict)
+    action_chunk_sizes: tuple[int, ...] = ()
     policy_name: str | None = None
 
     @property
@@ -344,6 +345,7 @@ class PolicyExecutionContract:
             "active_fast_optimizations": list(self.active_fast_optimizations),
             "image_sizes": {feature: list(size) for feature, size in sorted(self.image_sizes.items())},
             "canonical_observations": self.canonical_observations,
+            **({"action_chunk_sizes": list(self.action_chunk_sizes)} if self.action_chunk_sizes else {}),
             **({"policy_name": self.policy_name} if self.policy_name is not None else {}),
         }
 
@@ -391,6 +393,7 @@ def negotiate_policy_action_contract(
         eval_mode=eval_mode,
         active_fast_optimizations=active_fast_optimizations,
         image_sizes=negotiate_image_sizes(benchmark, capabilities.image_sizes, camera_support),
+        action_chunk_sizes=capabilities.supported_action_chunk_sizes,
         policy_name=capabilities.policy_name,
     )
 
