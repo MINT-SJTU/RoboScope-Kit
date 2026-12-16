@@ -109,6 +109,14 @@ these timers do not establish verified Nsight hardware coverage.
 Each benchmark keeps its profiling findings in its own documentation, newest first, with the date, machine,
 configuration, and Kit version:
 
+- [RoboDojo general RUA simulator & protocol optimizations (`HexaShell` + `PyRUA-Lean`)](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md#2026-12-14-general-simulator--protocol-optimizations-for-rua-workloads-hexashell--pyrua-lean):
+  Colab L4 24 GB profiling (`2026-12-14`, Kit `0.15.0b2`, RoboDojo `a2bf7a7e`, unmodified `HexaShell` `main`
+  and `PyRUA-Lean` `264862317e`) added protocol-level on-demand visual capture (`ActionChunk.observe_images=False`
+  + `EpisodeControl("observe")` + `fast_render_warmup_frames`), disabled unused native `ffmpeg` writers
+  (`0` processes/worker), and fixed interactive concurrency/MPS handling: cutting single-episode wall **`1.48×`**
+  on `HexaShell` (`18.95 → 12.84 s`, `step_wait 1.82×`, `21.8×` fewer camera readbacks, `moves_equal=True`) and
+  **`1.31×`** on `PyRUA-Lean` (`25.58 → 19.47 s`, `step_wait 1.78×`, `12.4×` fewer camera readbacks, `0.0000 mm`
+  error / `exact_json=True`), and scaling 4-episode `K=2, G=2` **`1.44×`** (`238.88 → 166.08 s`) at `7.5 GiB` VRAM.
 - [LIBERO-Pro](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/libero_pro/README.md#profiling):
   Nsight Systems (`cuda-sw,nvtx,opengl`) on one dedicated RTX 4090 (2026-11-16 to 2026-11-18, StarVLA
   `Qwen2.5-VL-OFT-LIBERO-4in1`, `OMP_NUM_THREADS=1`) showed unconsumed RGB sensor renders within 8-step
@@ -129,5 +137,10 @@ configuration, and Kit version:
   with one Worker and 94% with twelve, which run 2.09x faster; Policy wait is under 5% of Worker
   time. Spreading recycling Workers across tasks (0.8.0b71, 2026-11-19, three runs) reaches 2.33x with eight Workers.
   Measured from Kit timing records and GPU sampling, not an Nsight capture.
+- [RoboDojo `Simate_beta` Blackwell PMU profiling & 100%-equivalent optimization stack](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md#2026-12-11-simate_beta-end-to-end-profiling-and-100-equivalent-optimization-stack):
+  Nsight GB20x PMU counters (`GR Active 95.6%` vs `SMs Active 50.9%` / `SM Issue 17.4%`) pinpoint Vulkan RTX ↔
+  CUDA MPS preemption from the unused 1280 × 720 editor viewport, per-step `deepcopy` in `LayoutManager`, and eager
+  cuRobo startup; removing them alongside `--cuda-mps` and horizon-first sharding improves throughput on RTX PRO 6000
+  96 GB with open-loop pixel and physics equivalence (2026-12-11).
 - [RoboDojo](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robodojo/README.md#profiling):
   `arx_x5` keeps the GPU busy only about 11% of an episode (2026-11-05).

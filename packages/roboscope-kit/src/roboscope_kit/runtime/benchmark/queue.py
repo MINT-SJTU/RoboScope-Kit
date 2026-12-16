@@ -5,10 +5,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import math
+import os
+import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
 
 from .schema import WorkItem, WorkResult
 
@@ -59,6 +69,10 @@ class WorkQueue:
     def partial_dir(self) -> Path:
         return self.root / "partial"
 
+    @property
+    def schedule_path(self) -> Path:
+        return self.root / "schedule.json"
+
     def initialize(self, items: list[WorkItem]) -> None:
         ordinals = [item.ordinal for item in items]
         item_ids = [item.item_id for item in items]
@@ -72,6 +86,7 @@ class WorkQueue:
                 existing.unlink()
         (self.root / "start").unlink(missing_ok=True)
         (self.root / "stop").unlink(missing_ok=True)
+        self.schedule_path.unlink(missing_ok=True)
         for item in items:
             atomic_json(self.pending_dir / item_filename(item), item.to_dict())
 
@@ -89,6 +104,7 @@ class WorkQueue:
                 temporary.unlink()
         (self.root / "start").unlink(missing_ok=True)
         (self.root / "stop").unlink(missing_ok=True)
+        self.schedule_path.unlink(missing_ok=True)
         requeued = 0
         for claimed_path in sorted(self.running_dir.glob("worker-*-item-*.json")):
             name = claimed_path.name.split("-", 2)[2]
@@ -133,6 +149,72 @@ class WorkQueue:
     def request_stop(self) -> None:
         (self.root / "stop").touch()
 
+    def update_schedule(
+        self,
+        *,
+        active_workers: int | None = None,
+        group_seconds: Mapping[str, float] | None = None,
+    ) -> None:
+        """Publish live worker count and measured per-episode group durations for online scheduling."""
+
+        cur_workers, cur_groups, _ = self._read_schedule()
+        workers = max(1, int(active_workers)) if active_workers is not None else cur_workers
+        if group_seconds is not None:
+            encoded = {
+                group_token(str(group)): float(seconds)
+                for group, seconds in group_seconds.items()
+                if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds > 0
+            }
+        else:
+            encoded = cur_groups
+        unmeasured: float | None = None
+        if encoded:
+            ordered = sorted(encoded.values())
+            pos = 0.75 * (len(ordered) - 1)
+            lo = int(math.floor(pos))
+            hi = int(math.ceil(pos))
+            unmeasured = ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+        atomic_json(
+            self.schedule_path,
+            {
+                "active_workers": workers,
+                "group_seconds": encoded,
+                "unmeasured_seconds": unmeasured,
+            },
+        )
+
+    def _read_schedule(self) -> tuple[int, dict[str, float], float | None]:
+        try:
+            payload = json.loads(self.schedule_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, json.JSONDecodeError):
+            return 1, {}, None
+        if not isinstance(payload, dict):
+            return 1, {}, None
+        raw_workers = payload.get("active_workers", 1)
+        workers = int(raw_workers) if isinstance(raw_workers, int) and raw_workers >= 1 else 1
+        raw_groups = payload.get("group_seconds")
+        groups: dict[str, float] = {}
+        if isinstance(raw_groups, dict):
+            for key, value in raw_groups.items():
+                if (
+                    isinstance(key, str)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    and value > 0
+                ):
+                    groups[key] = float(value)
+        raw_unmeasured = payload.get("unmeasured_seconds")
+        unmeasured = (
+            float(raw_unmeasured)
+            if (
+                isinstance(raw_unmeasured, (int, float))
+                and math.isfinite(raw_unmeasured)
+                and raw_unmeasured > 0
+            )
+            else None
+        )
+        return workers, groups, unmeasured
+
     def claim(
         self, worker_id: int, preferred_group: str | None = None, *, spread_groups: bool = False,
     ) -> ClaimedWork | None:
@@ -147,17 +229,115 @@ class WorkQueue:
                     if spread_groups:
                         break
                     continue
+                with contextlib.suppress(OSError):
+                    os.utime(claimed_path, None)
                 payload = json.loads(claimed_path.read_text(encoding="utf-8"))
                 return ClaimedWork(claimed_path, WorkItem.from_dict(payload))
             else:
                 return None
 
+    def claim_batch(
+        self,
+        worker_id: int,
+        max_items: int = 1,
+        preferred_group: str | None = None,
+        *,
+        spread_groups: bool = False,
+        align_to: int = 1,
+    ) -> list[ClaimedWork]:
+        """Atomically claim 1..target pending items from a single group.
+
+        Batch size shrinks via Guided Self-Scheduling (``total_pending // (2 * active_workers)``)
+        as the queue drains so idle workers automatically split and steal tail episodes.
+        When the entire initial workload fits in one launch per idle worker, it is divided evenly
+        across idle workers to avoid fragmenting small/medium runs into extra cold starts.
+        """
+        with self._claim_lock():
+            return self._claim_batch_locked(
+                worker_id,
+                max_items=max_items,
+                preferred_group=preferred_group,
+                spread_groups=spread_groups,
+                align_to=align_to,
+            )
+
+    @contextlib.contextmanager
+    def _claim_lock(self):
+        if fcntl is None:
+            yield
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        with (self.root / ".claim.lock").open("a", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+    def _claim_batch_locked(
+        self,
+        worker_id: int,
+        max_items: int = 1,
+        preferred_group: str | None = None,
+        *,
+        spread_groups: bool = False,
+        align_to: int = 1,
+    ) -> list[ClaimedWork]:
+
+        total_pending = sum(1 for _ in self.pending_dir.glob("item-*.json"))
+        if total_pending == 0:
+            return []
+        active_workers, _, _ = self._read_schedule()
+        if max_items <= 1:
+            target = 1
+        elif active_workers > 1:
+            # Never split below ``align_to`` (e.g. a single GPU-batched simulator step of N envs):
+            # splitting a SIMD/GPU batch multiplies worker-seconds without cutting latency.
+            floor = max(1, min(align_to, max_items))
+            busy_workers = len({
+                path.name.split("-", 2)[1]
+                for path in self.running_dir.glob("worker-*-item-*.json")
+            })
+            idle_workers = max(1, active_workers - busy_workers)
+            has_completed = any(self.completed_dir.glob("item-*.json"))
+            if not has_completed and total_pending <= idle_workers * max_items:
+                # When the entire initial workload fits in a single launch per idle worker,
+                # divide it evenly across idle workers instead of fragmenting into extra cold starts.
+                raw = min(max_items, max(floor, math.ceil(total_pending / idle_workers)))
+            else:
+                raw = min(max_items, max(floor, total_pending // (2 * active_workers)))
+            target = max(floor, (raw // align_to) * align_to) if align_to > 1 else raw
+        else:
+            target = max_items
+        first = self.claim(worker_id, preferred_group, spread_groups=spread_groups)
+        if first is None:
+            return []
+        claimed = [first]
+        if target <= 1:
+            return claimed
+        token = group_token(first.item.group_id)
+        for pending_path in sorted(self.pending_dir.glob(f"item-*-{token}.json")):
+            if len(claimed) >= target:
+                break
+            claimed_path = self.running_dir / f"worker-{worker_id:03d}-{pending_path.name}"
+            try:
+                pending_path.replace(claimed_path)
+            except FileNotFoundError:
+                continue
+            with contextlib.suppress(OSError):
+                os.utime(claimed_path, None)
+            payload = json.loads(claimed_path.read_text(encoding="utf-8"))
+            claimed.append(ClaimedWork(claimed_path, WorkItem.from_dict(payload)))
+        return claimed
+
     def complete(self, claimed: ClaimedWork, result: WorkResult) -> None:
         self._validate_result(claimed.item, result)
-        if len(result.records) != claimed.item.expected_results:
+        # An episode the benchmark's evaluator excluded accounts for itself without a record.
+        if len(result.records) + len(result.excluded) != claimed.item.expected_results:
             raise ValueError(
                 f"work item {claimed.item.item_id} expected {claimed.item.expected_results} "
                 f"records, received {len(result.records)}"
+                + (f" and {len(result.excluded)} excluded episodes" if result.excluded else "")
             )
         completed_path = self.completed_dir / item_filename(claimed.item)
         if completed_path.exists():
@@ -171,7 +351,7 @@ class WorkQueue:
 
     def publish_partial(self, item: WorkItem, result: WorkResult) -> None:
         self._validate_result(item, result)
-        if not 0 < len(result.records) <= item.expected_results:
+        if result.excluded or not 0 < len(result.records) <= item.expected_results:
             raise ValueError(
                 f"partial work result for {item.item_id} must contain between 1 and "
                 f"{item.expected_results} records"
@@ -233,17 +413,57 @@ class WorkQueue:
             preferred = sorted(self.pending_dir.glob(f"item-*-{group_token(preferred_group)}.json"))
             if preferred:
                 return preferred
-        if not spread_groups:
+        _, group_seconds, unmeasured_seconds = self._read_schedule()
+        if not spread_groups and not group_seconds:
             return paths
-        # Start the group with the most pending items per Worker already on it, so Workers
-        # that pay for every group change spread over groups instead of moving together.
         pending: dict[str, list[Path]] = {}
         for path in paths:
             pending.setdefault(_path_group(path), []).append(path)
-        running: dict[str, int] = {}
-        for path in self.running_dir.glob("worker-*-item-*.json"):
-            running[_path_group(path)] = running.get(_path_group(path), 0) + 1
-        groups = sorted(pending, key=lambda token: -len(pending[token]) / (running.get(token, 0) + 1))
+        running_workers: dict[str, set[str]] = {}
+        running_age: dict[str, float] = {}
+        now = time.time()
+        if spread_groups:
+            for path in self.running_dir.glob("worker-*-item-*.json"):
+                try:
+                    mtime = path.stat().st_mtime
+                except OSError:
+                    continue
+                token = _path_group(path)
+                parts = path.name.split("-", 2)
+                worker_key = parts[1] if len(parts) >= 2 else path.name
+                running_workers.setdefault(token, set()).add(worker_key)
+                age = max(0.0, now - mtime)
+                if age > running_age.get(token, 0.0):
+                    running_age[token] = age
+        running = {token: len(workers) for token, workers in running_workers.items()}
+        if group_seconds:
+            fallback = unmeasured_seconds if unmeasured_seconds is not None else max(group_seconds.values())
+            if spread_groups:
+                # Online LPT + live running-age straggler stealing: measured groups use their
+                # per-episode duration; unmeasured groups use max(p75, live_age) so slow
+                # in-flight groups are stolen before their first batch even finishes.
+                def _est(token: str) -> float:
+                    if token in group_seconds:
+                        return group_seconds[token]
+                    return max(fallback, running_age.get(token, 0.0))
+
+                groups = sorted(
+                    pending,
+                    key=lambda token: (
+                        -(_est(token) / (running.get(token, 0) + 1)),
+                        -len(pending[token]),
+                        pending[token][0].name,
+                    ),
+                )
+            else:
+                groups = sorted(
+                    pending,
+                    key=lambda token: (-group_seconds.get(token, fallback), pending[token][0].name),
+                )
+        else:
+            # Start the group with the most pending items per Worker already on it, so Workers
+            # that pay for every group change spread over groups instead of moving together.
+            groups = sorted(pending, key=lambda token: -len(pending[token]) / (running.get(token, 0) + 1))
         return [path for token in groups for path in pending[token]]
 
     @staticmethod

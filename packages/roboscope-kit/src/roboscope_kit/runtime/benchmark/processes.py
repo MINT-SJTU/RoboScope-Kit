@@ -43,6 +43,8 @@ OOM_PATTERNS = (
     re.compile(r"(?im)^.*runtimeerror:\s*cannot create buffer\s*$"),
     re.compile(r"(?im)^.*failed to allocate device memory.*$"),
     re.compile(r"(?im)^.*mps backend out of memory.*$"),
+    # Vulkan, as Isaac Sim reports it.
+    re.compile(r"(?im)^.*error_out_of_device_memory.*$"),
     # PhysX GPU (SAPIEN) logs only the allocator's source path when a device allocation fails;
     # the simulation then stops with CUDA error 700 (illegal address), not "out of memory".
     re.compile(r"(?im)^.*\[critical\].*pxgcudamemoryallocator\.cpp(?::\d+)?(?:\s.*)?$"),
@@ -469,8 +471,11 @@ class InferencePool:
         if managed.spec.ready_socket is not None:
             wait_socket(managed.spec.ready_socket, managed.process, ready_timeout_s)
         self.adapter.initialize_replica(context)
-        if self.cuda_mps is not None:
-            # The loaded Policy holds a CUDA context, so it must be an MPS client now.
+        contract_fn = getattr(self.adapter, "execution_contract", None)
+        contract = contract_fn() if callable(contract_fn) else None
+        if self.cuda_mps is not None and not getattr(contract, "interactive", False):
+            # Non-interactive GPU policies hold a CUDA context and must attach to MPS.
+            # Interactive RUA policies are often API-driven CPU processes sharing MPS GPUs with workers.
             self.cuda_mps.require_attached(managed.process.pid)
 
     def _healthcheck(self, replica_id: int) -> None:

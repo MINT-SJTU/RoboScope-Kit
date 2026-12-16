@@ -1,0 +1,370 @@
+diff --git a/roboscope_physx_buffers.py b/roboscope_physx_buffers.py
+index 79f279c..342f8eb 100644
+--- a/roboscope_physx_buffers.py
++++ b/roboscope_physx_buffers.py
+@@ -44,6 +44,13 @@ def report():
+     )
+ 
+ 
++def reset():
++    """Clear cached stage handles and per-task peaks before switching tasks on a new stage."""
++    global _handles
++    _peak.clear()
++    _handles = None
++
++
+ def check():
+     """Stop the simulator when a step needed more than a compact buffer holds; PhysX would drop the excess."""
+     global _handles
+diff --git a/src/eval_client/main.py b/src/eval_client/main.py
+index ce93a39..21a309b 100644
+--- a/src/eval_client/main.py
++++ b/src/eval_client/main.py
+@@ -62,6 +62,12 @@ parser.add_argument(
+ 
+ 
+ parser.add_argument("--seed", type=int, required=True, help="policy seed for eval")
++parser.add_argument(
++    "--control_socket",
++    type=str,
++    default="",
++    help="Unix domain socket path for persistent cross-task simulator mode.",
++)
+ 
+ AppLauncher.add_app_launcher_args(parser)
+ args_cli = parser.parse_args()
+@@ -115,8 +121,12 @@ if not os.environ.get("ROBODOJO_RUN_ID"):
+     os.environ["ROBODOJO_RUN_ID"] = make_run_id()
+ os.environ["ROBODOJO_RUN_ID"] = safe_path_component(os.environ["ROBODOJO_RUN_ID"], "ROBODOJO_RUN_ID")
+ 
+-enable_monitor = _physx_monitor_needed(args_cli.task_name)
+-print(f"[main] PhysX monitor enabled={enable_monitor} (task={args_cli.task_name})")
++persistent_mode = bool(args_cli.control_socket)
++enable_monitor = True if persistent_mode else _physx_monitor_needed(args_cli.task_name)
++print(
++    f"[main] PhysX monitor enabled={enable_monitor} "
++    f"(task={args_cli.task_name}, persistent={persistent_mode})"
++)
+ if enable_monitor:
+     # Start before AppLauncher so Kit inherits the redirected stdout/stderr fds.
+     from src.eval_client.physx_warning_monitor import (
+@@ -255,13 +265,13 @@ def _is_fatal_infra_error(exc: Exception) -> bool:
+     )
+ 
+ 
+-def _close_failed_evaluation(env):
++def _close_failed_evaluation(env, *, persistent: bool = False):
+     _close_model_client(env)
+     try:
+         env.close()
+     except Exception:
+         pass
+-    if enable_monitor:
++    if enable_monitor and not persistent:
+         get_monitor().shutdown()
+ 
+ 
+@@ -271,12 +281,86 @@ def _exit_for_shell_restart(env, fatal_msg):
+     exit_for_shell_restart(env, fatal_msg)
+ 
+ 
+-def main():
+-    """Assemble the env config, build the eval env, and run the eval loop with
+-    PhysX crash/resume recovery until the requested episode count is reached.
+-    """
+-    task_name = args_cli.task_name
+-    num_envs = args_cli.num_envs
++def _cleanup_between_tasks():
++    """Release stage, SimulationContext, Replicator and CUDA state between tasks."""
++    import gc
++    import torch
++
++    try:
++        import roboscope_physx_buffers
++
++        roboscope_physx_buffers.reset()
++    except Exception:
++        pass
++
++    for mod_name, attr in (
++        ("isaaclab.sim", "SimulationContext"),
++        ("isaacsim.core.api.simulation_context", "SimulationContext"),
++        ("isaacsim.core.api.physics_context", "PhysicsContext"),
++    ):
++        try:
++            cls = getattr(importlib.import_module(mod_name), attr, None)
++            if cls is not None and hasattr(cls, "clear_instance"):
++                cls.clear_instance()
++        except Exception:
++            pass
++
++    try:
++        import omni.replicator.core as rep
++
++        rep.orchestrator.stop()
++    except Exception:
++        pass
++
++    try:
++        import omni.usd
++
++        ctx = omni.usd.get_context()
++        if ctx.get_stage() is None:
++            ctx.new_stage()
++    except Exception:
++        pass
++
++    gc.collect()
++    if torch.cuda.is_available():
++        torch.cuda.empty_cache()
++
++
++def _run_single_task(
++    *,
++    task_name: str,
++    num_envs: int,
++    seed: int,
++    eval_batch_override: bool | None = None,
++    eval_num_override: int | str | None = None,
++    run_id: str | None = None,
++    layout_ids: list[int] | None = None,
++    first_observation: str | None = None,
++    persistent: bool = False,
++) -> dict:
++    """Assemble env_cfg for one task, run its eval loop, and close the env."""
++    import json
++    import time
++
++    t_start = time.monotonic()
++    if run_id is not None:
++        os.environ["ROBODOJO_RUN_ID"] = safe_path_component(run_id, "ROBODOJO_RUN_ID")
++    if layout_ids is not None:
++        os.environ["ROBODOJO_LAYOUT_IDS"] = json.dumps(layout_ids)
++    if eval_num_override is not None:
++        os.environ["EVAL_NUM"] = str(eval_num_override)
++    if first_observation is not None:
++        if first_observation:
++            os.environ["ROBOSCOPE_ROBODOJO_FIRST_OBSERVATION"] = first_observation
++        else:
++            os.environ.pop("ROBOSCOPE_ROBODOJO_FIRST_OBSERVATION", None)
++    if eval_batch_override is not None:
++        if eval_batch_override:
++            os.environ["ROBODOJO_EVAL_BATCH"] = "1"
++        else:
++            os.environ.pop("ROBODOJO_EVAL_BATCH", None)
++
++    task_monitor = _physx_monitor_needed(task_name) if persistent else enable_monitor
+     eval_cfg_name = args_cli.env_cfg_type
+     eval_cfg = load_yaml(os.path.join(ENV_CONFIG_PATH, eval_cfg_name + ".yml"))
+     eval_cfg["task_name"] = task_name
+@@ -288,8 +372,8 @@ def main():
+     eval_cfg["eval_batch"] = eval_batch
+     eval_cfg["policy_name"] = args_cli.policy_name
+     eval_cfg["additional_info"] = args_cli.additional_info
+-    eval_cfg["seed"] = args_cli.seed
+-    eval_cfg["physx_monitor_enabled"] = enable_monitor
++    eval_cfg["seed"] = seed
++    eval_cfg["physx_monitor_enabled"] = task_monitor
+ 
+     deploy_cfg = {}
+     deploy_cfg["policy_name"] = args_cli.policy_name
+@@ -360,9 +444,12 @@ def main():
+     )
+ 
+     env_cfg.sim.seed = [0 for _ in range(num_envs)]
+-    run_id = os.environ["ROBODOJO_RUN_ID"]
+-    resume_state = _load_resume_manifest(eval_cfg, run_id)
++    active_run_id = os.environ["ROBODOJO_RUN_ID"]
++    resume_state = _load_resume_manifest(eval_cfg, active_run_id)
+     env = create_eval_env(env_cfg, simulation_app, resume_state=resume_state)
++    t_env_created = time.monotonic()
++    reset_s = 0.0
++    eval_s = 0.0
+     eval_time = env.success_nums + env.fail_nums
+     if eval_time >= eval_num:
+         # Already complete on resume - nothing left to do.
+@@ -375,16 +462,21 @@ def main():
+             get_monitor().reset()
+         bad_envs = None
+         try:
++            t_r0 = time.monotonic()
+             env.reset(seed=env.env_seeds)
++            t_r1 = time.monotonic()
++            reset_s += t_r1 - t_r0
+             env.run_eval()
++            t_r2 = time.monotonic()
++            eval_s += t_r2 - t_r1
+             env.seed_manager.eval_step()
+ 
+         except PhysXFatalError as e:
+             # Unrecoverable: GPU/CUDA context is dead. Persist progress
+-            # and re-exec (or sys.exit(99) for bash to restart).
+-            if not enable_monitor:
++            # and re-exec (or sys.exit(99) for bash/worker to restart).
++            if not task_monitor:
+                 raise
+-            if get_monitor().requires_shell_restart():
++            if persistent or get_monitor().requires_shell_restart():
+                 _exit_for_shell_restart(env, str(e))
+             _restart_or_exit(env, str(e))
+ 
+@@ -404,7 +496,7 @@ def main():
+             env.seed_manager.eval_step()
+         except ResultStoreError:
+             # Publication conflicts belong to the run storage, not to the policy.
+-            _close_failed_evaluation(env)
++            _close_failed_evaluation(env, persistent=persistent)
+             raise
+         except Exception as e:
+             import traceback
+@@ -414,13 +506,13 @@ def main():
+                 flush=True,
+             )
+             traceback.print_exc()
+-            if enable_monitor and get_monitor().is_fatal():
++            if task_monitor and get_monitor().is_fatal():
+                 fatal_msg = get_monitor().get_fatal_message() or str(e)
+-                if get_monitor().requires_shell_restart():
++                if persistent or get_monitor().requires_shell_restart():
+                     _exit_for_shell_restart(env, fatal_msg)
+                 _restart_or_exit(env, fatal_msg)
+             active_env_slots = set(getattr(env, "current_env_seed_map", {}).keys())
+-            bad = {i for i in get_monitor().get_broken_envs() if i in active_env_slots} if enable_monitor else set()
++            bad = {i for i in get_monitor().get_broken_envs() if i in active_env_slots} if task_monitor else set()
+             if bad:
+                 print(
+                     f"[PhysX] downstream exception {type(e).__name__} with "
+@@ -432,13 +524,13 @@ def main():
+                     f"[Eval] fatal infrastructure error ({type(e).__name__}); aborting evaluation.",
+                     flush=True,
+                 )
+-                _close_failed_evaluation(env)
++                _close_failed_evaluation(env, persistent=persistent)
+                 raise
+             else:
+                 try:
+                     env.record_batch_failure(e)
+                 except ResultStoreError:
+-                    _close_failed_evaluation(env)
++                    _close_failed_evaluation(env, persistent=persistent)
+                     raise
+                 env.seed_manager.eval_step()
+ 
+@@ -457,9 +549,9 @@ def main():
+             active_bad = bad_env_set & set(env.current_env_seed_map)
+             already_unstable_seeds = set(getattr(env, "unstable_seeds", ()))
+             new_batch = [None] * env.num_envs
+-            for env_idx, seed in env.current_env_seed_map.items():
+-                if env_idx not in bad_env_set and seed not in already_unstable_seeds:
+-                    new_batch[env_idx] = seed
++            for env_idx, seed_val in env.current_env_seed_map.items():
++                if env_idx not in bad_env_set and seed_val not in already_unstable_seeds:
++                    new_batch[env_idx] = seed_val
+             for k, env_idx in enumerate(bad_envs):
+                 if k < len(replacements):
+                     new_batch[env_idx] = replacements[k]
+@@ -493,9 +585,104 @@ def main():
+ 
+         env.close()
+ 
++    t_close0 = time.monotonic()
+     _close_model_client(env)
+     env.close()
+     _delete_resume_manifest(env)
++    t_close1 = time.monotonic()
++    return {
++        "env_create_s": round(t_env_created - t_start, 4),
++        "reset_s": round(reset_s, 4),
++        "eval_s": round(eval_s, 4),
++        "close_s": round(t_close1 - t_close0, 4),
++    }
++
++
++def _run_persistent_server(socket_path: str):
++    """Serve multiple tasks sequentially inside one warm SimulationApp process."""
++    import json
++    import socket
++    import time
++    import traceback
++
++    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++    sock.connect(socket_path)
++    reader = sock.makefile("r", encoding="utf-8")
++    writer = sock.makefile("w", encoding="utf-8")
++
++    def _send(payload: dict):
++        writer.write(json.dumps(payload) + "\n")
++        writer.flush()
++
++    _send({"status": "ready", "pid": os.getpid()})
++    try:
++        for raw_line in reader:
++            line = raw_line.strip()
++            if not line:
++                continue
++            req = json.loads(line)
++            cmd = req.get("cmd")
++            if cmd == "shutdown":
++                _send({"status": "bye"})
++                break
++            if cmd != "run":
++                _send({"status": "error", "error": f"unknown command: {cmd!r}", "fatal": False})
++                continue
++            t0 = time.monotonic()
++            try:
++                timings = _run_single_task(
++                    task_name=str(req["task_name"]),
++                    num_envs=int(req.get("num_envs", 1)),
++                    seed=int(req.get("seed", args_cli.seed)),
++                    eval_batch_override=bool(req.get("eval_batch", False)),
++                    eval_num_override=req.get("eval_num"),
++                    run_id=str(req["run_id"]),
++                    layout_ids=req.get("layout_ids"),
++                    first_observation=req.get("first_observation", ""),
++                    persistent=True,
++                )
++                t1 = time.monotonic()
++                _cleanup_between_tasks()
++                t2 = time.monotonic()
++                timings["cleanup_s"] = round(t2 - t1, 4)
++                timings["total_s"] = round(t2 - t0, 4)
++                print(
++                    f"[persistent] task={req['task_name']} done in {timings['total_s']:.2f}s "
++                    f"(create={timings['env_create_s']:.2f}s reset={timings['reset_s']:.2f}s "
++                    f"eval={timings['eval_s']:.2f}s close={timings['close_s']:.2f}s "
++                    f"cleanup={timings['cleanup_s']:.2f}s)",
++                    flush=True,
++                )
++                _send({"status": "ok", "timings": timings})
++            except BaseException as exc:
++                traceback.print_exc()
++                try:
++                    _cleanup_between_tasks()
++                except Exception:
++                    pass
++                _send({"status": "error", "error": f"{type(exc).__name__}: {exc}", "fatal": True})
++                break
++    finally:
++        for handle in (writer, reader, sock):
++            try:
++                handle.close()
++            except Exception:
++                pass
++
++
++def main():
++    """Assemble the env config, build the eval env, and run the eval loop with
++    PhysX crash/resume recovery until the requested episode count is reached.
++    """
++    if persistent_mode:
++        _run_persistent_server(args_cli.control_socket)
++    else:
++        _run_single_task(
++            task_name=args_cli.task_name,
++            num_envs=args_cli.num_envs,
++            seed=args_cli.seed,
++            persistent=False,
++        )
+     if enable_monitor:
+         get_monitor().shutdown()
+     simulation_app.close()

@@ -1,14 +1,15 @@
 # Copyright 2026 RoboScope Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""Optional NVIDIA CUDA MPS session shared by the inference replicas of one run.
+"""Optional NVIDIA CUDA MPS session shared by the GPU processes of one run.
 
-CUDA MPS (Multi-Process Service) lets kernels from several replica processes
-run on one GPU at the same time instead of time-slicing their contexts. The
-session runs a private MPS control daemon for the lifetime of an evaluation:
+CUDA MPS (Multi-Process Service) lets kernels from several processes run on
+one GPU at the same time instead of time-slicing their contexts. The session
+runs a private MPS control daemon for the lifetime of an evaluation:
 
 - it refuses to start next to another MPS daemon or server;
-- replicas join it through ``client_env``; simulator workers do not;
+- replicas join it through ``client_env``, and so do the Workers of a benchmark
+  that declares ``simulator_cuda_mps``, whose simulators inherit that environment;
 - every replica must attach after loading, so a run never falls back to
   plain contexts while reporting MPS as enabled;
 - a replica's MPS clients are terminated through the daemon before the
@@ -65,6 +66,8 @@ class CudaMpsSession:
         self.control = control
         self.pipe_dir: Path | None = None
         self.max_clients = 0
+        # Set once a Worker is started with ``client_env``.
+        self.simulator_workers = False
         self._controller: subprocess.Popen | None = None
         self._controller_log: TextIO | None = None
         # Replicas on different GPUs start in parallel; the control daemon refuses
@@ -163,7 +166,7 @@ class CudaMpsSession:
             time.sleep(0.2)
 
     def terminate_clients(self, process_group: int) -> None:
-        """Remove the MPS clients of one replica before it is signalled."""
+        """Remove the MPS clients in one process group (a replica or Worker) before it is signalled."""
 
         if self._controller is None or self._controller.poll() is not None:
             return
@@ -184,6 +187,7 @@ class CudaMpsSession:
             "enabled": True,
             "gpu_devices": list(self.gpu_devices),
             "active_thread_percentage": ACTIVE_THREAD_PERCENTAGE,
+            "simulator_workers": self.simulator_workers,
             "max_observed_clients": self.max_clients,
             "log_dir": str(self.log_dir),
         }

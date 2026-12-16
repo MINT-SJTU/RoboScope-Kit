@@ -112,7 +112,11 @@ def validate_shard_accounting(shard: Mapping[str, Any]) -> None:
 
     result = shard["result"]
     index = shard_metadata(shard)["index"]
-    episodes = require_count(result["episodes"], f"shard {index} episodes", minimum=1)
+    # Episodes the benchmark's evaluator excluded account for the rest of the shard's workload.
+    excluded = require_count(result.get("excluded_episodes", 0), f"shard {index} excluded_episodes")
+    if excluded != len(shard.get("excluded", ())):
+        raise ValueError(f"shard {index} excluded episode count disagrees with its excluded episodes")
+    episodes = require_count(result["episodes"], f"shard {index} episodes", minimum=0 if excluded else 1)
     total = require_count(result["total_episodes"], f"shard {index} total_episodes", minimum=1)
     successes = require_count(result["successes"], f"shard {index} successes")
     failures = require_count(result["failures"], f"shard {index} failures")
@@ -139,5 +143,5 @@ def validate_shard_accounting(shard: Mapping[str, Any]) -> None:
             for row in shard["official_result"].get("tasks", [])
         ):
             raise ValueError(f"shard {index} ManiSkill return records require explicit scoring counts")
-    if episodes != total or successes + failures != scored:
+    if episodes + excluded != total or successes + failures != scored:
         raise ValueError(f"shard {index} partition is not complete or its counts are inconsistent")

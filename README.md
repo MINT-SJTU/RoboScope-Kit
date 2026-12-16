@@ -31,17 +31,19 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 
 ## News
 
-- 🤝 **2026-12-10:** [StarVLA](https://github.com/starVLA/starVLA) integrated RoboScope Kit as an optional [fast-evaluation extension](https://github.com/starVLA/starVLA/tree/starVLA_dev/examples/modelExtensions/RoboScope-Kit) ([PR #526](https://github.com/starVLA/starVLA/pull/526)) for LIBERO, RoboTwin 2.0, CALVIN, and RoboDojo.
-- 🎉 **2026-12-10:** [v0.13.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.13.0) is released: multi-host SSH build and eval, `--resume`, automatic build mirrors, LIBERO videos & failure tracing, and RoboTwin MessagePack.
-- 🎉 **2026-12-02:** [v0.12.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.12.0) is released: `roboscope build` builds every benchmark.
-- 🤖 **2026-11-29:** [RoboInF](benchmarks/roboinf/README.md) (`test` and `test_random`) is supported.
-- 📄 **2026-11-24:** [Technical report v2](https://arxiv.org/abs/2611.03850v2) is out with new 4-GPU (**15.8×**) and 1-GPU (**13.2×**) RoboTwin Easy results.
-- 🤖 **2026-11-19:** [RoboCasa365](packages/roboscope-kit/docs/robocasa365-protocol.md) is supported.
-- 🤖 **2026-11-14:** [SimplerEnv](packages/roboscope-kit/SIMPLER_ENV_EVALUATION_PROTOCOL.md) is supported.
-- 🤖 **2026-11-10:** [RLBench](packages/roboscope-kit/RLBENCH_EVALUATION_PROTOCOL.md) (the PerAct 18-task suite) is supported.
-- 🤖 **2026-11-06:** [robomimic](packages/roboscope-kit/ROBOMIMIC_EVALUATION_PROTOCOL.md) and [LIBERO-Pro](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#11-libero-pro) are supported.
-- 🎉 **2026-11-05:** RoboScope Kit is released! See the [technical report](https://arxiv.org/abs/2611.03850).
-- 🤖 **2026-11-04:** [RoboDojo](benchmarks/robodojo/README.md) is supported.
+- **[2026/12]** 🤖 [LIBERO-Max](packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md) is supported.
+- **[2026/12]** 🎉 [v0.14.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.14.0) is released: live build/eval progress UI, concurrent resumable downloads, `--videos` for RoboTwin/RoboCasa, LIBERO native reset parity, RoboTwin mesh reuse, and `--autotune`.
+- **[2026/12]** 🤝 [StarVLA](https://github.com/starVLA/starVLA) integrated RoboScope Kit as an optional [fast-evaluation extension](https://github.com/starVLA/starVLA/tree/starVLA_dev/examples/modelExtensions/RoboScope-Kit) ([PR #526](https://github.com/starVLA/starVLA/pull/526)) for LIBERO, RoboTwin 2.0, CALVIN, and RoboDojo.
+- **[2026/12]** 🎉 [v0.13.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.13.0) is released: multi-host SSH build and eval, `--resume`, automatic build mirrors, LIBERO videos & failure tracing, and RoboTwin MessagePack.
+- **[2026/12]** 🎉 [v0.12.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.12.0) is released: `roboscope build` builds every benchmark.
+- **[2026/11]** 🤖 [RoboInF](benchmarks/roboinf/README.md) (`test` and `test_random`) is supported.
+- **[2026/11]** 📄 [Technical report v2](https://arxiv.org/abs/2611.03850v2) is out with new 4-GPU (**15.8×**) and 1-GPU (**13.2×**) RoboTwin Easy results.
+- **[2026/11]** 🤖 [RoboCasa365](packages/roboscope-kit/docs/robocasa365-protocol.md) is supported.
+- **[2026/11]** 🤖 [SimplerEnv](packages/roboscope-kit/SIMPLER_ENV_EVALUATION_PROTOCOL.md) is supported.
+- **[2026/11]** 🤖 [RLBench](packages/roboscope-kit/RLBENCH_EVALUATION_PROTOCOL.md) (the PerAct 18-task suite) is supported.
+- **[2026/11]** 🤖 [robomimic](packages/roboscope-kit/ROBOMIMIC_EVALUATION_PROTOCOL.md) and [LIBERO-Pro](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#11-libero-pro) are supported.
+- **[2026/11]** 🎉 RoboScope Kit is released! See the [technical report](https://arxiv.org/abs/2611.03850).
+- **[2026/11]** 🤖 [RoboDojo](benchmarks/robodojo/README.md) is supported.
 
 ## Highlights
 
@@ -99,6 +101,7 @@ CUDA MPS, and cross-instance sharding, and the [toy guide](benchmarks/toy/README
 | [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10`, `libero_90` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
 | [LIBERO-Plus](https://github.com/sylvestf/LIBERO-plus) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
 | [LIBERO-Pro](https://github.com/Zxy-MLlab/LIBERO-PRO) | `libero_{goal,spatial,10,object}_{object,swap,lan,task}` | [LIBERO protocol, section 11](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#11-libero-pro) |
+| [LIBERO-Max](https://github.com/liberomax/LIBERO-MAX) | `max8000`, `lite` | [LIBERO-Max protocol](packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md) |
 | [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) | `demo_clean`, `demo_randomized` | [Seed protocol](benchmarks/robotwin/SEED_PROTOCOL.md) |
 | [RoboDojo](https://github.com/RoboDojo-Benchmark/RoboDojo) | `arx_x5`, `arx_x5_randomized` | [RoboDojo guide](benchmarks/robodojo/README.md) |
 | [RoboInF](https://github.com/SJTU-DeepVisionLab/RoboInF) | `test`, `test_random` | [RoboInF guide](benchmarks/roboinf/README.md) |
@@ -121,7 +124,7 @@ Start from an existing `Policy` for these models and frameworks:
 | --- | --- | --- |
 | [StarVLA](https://github.com/starVLA/starVLA) Compatible | LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop, CALVIN, MetaWorld, SimplerEnv | [`examples/starvla/`](examples/starvla/README.md) |
 | [OpenVLA](https://github.com/openvla/openvla) | LIBERO | [`examples/openvla/`](examples/openvla/README.md) |
-| [X-VLA](https://github.com/2toINF/X-VLA) | LIBERO, LIBERO-Plus, RoboTwin, CALVIN | [`examples/xvla/`](examples/xvla/README.md) |
+| [X-VLA](https://github.com/2toINF/X-VLA) | LIBERO, LIBERO-Plus, LIBERO-Max, RoboTwin, CALVIN | [`examples/xvla/`](examples/xvla/README.md) |
 | [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) Compatible | RoboDojo | [`examples/xpolicylab/`](examples/xpolicylab/README.md) |
 | [PerAct](https://github.com/peract/peract) | RLBench | [`examples/peract/`](examples/peract/README.md) |
 | [Official RoboCasa365 Diffusion Policy](https://github.com/robocasa-benchmark/diffusion_policy) | RoboCasa365 | [`examples/robocasa365_diffusion/`](examples/robocasa365_diffusion/README.md) |
@@ -154,11 +157,15 @@ Evaluation on `demo_clean` (50 tasks × 10 or 100 episodes), matching the offici
 
 ### RoboDojo
 
-126 episodes (42 `arx_x5` tasks × 3 layouts) on one RTX 4090, matching upstream success rate (20.6%, McNemar *p* = 1.0):
+VLA track (`Simate_beta`, 126 episodes across 42 `arx_x5` tasks × 3 layouts; `strict` matches baseline at McNemar *p* = 1.00, `fast` at *p* = 0.77 warm / 1.00 cold) and Agent / RUA track (`HexaShell` & `PyRUA-Lean` on 1× L4 24 GB; `strict` matches native `8/8` and `0.000 mm` across all 6 physics categories, `fast` matches `strict` on `46/48 = 95.8%` paired layouts):
 
 | Model | Configuration | Baseline | Kit | Speedup | Details |
 | --- | --- | ---: | ---: | ---: | :---: |
-| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
+| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX 4090, `K2/G1` | 6.6 h (official) | **4.4 h** | **1.51×** | [📊](docs/results.md#robodojo) |
+| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K10/G2`, CUDA MPS (`strict`) | 151.9 min (Kit, `K6/G2`, Policy MPS) | **93.2 min** | **1.63×** (14.82 vs. 9.04 steps/s) | [📊](docs/results.md#robodojo) |
+| [`Simate_beta`](https://huggingface.co/SIPAILab/sipai-robodojo-eval-ae) | 1× RTX PRO 6000 96 GB, `K6/G3`, CUDA MPS (`--eval-mode fast`, `--run-cache use`) | 151.9 min (Kit, `K6/G2`, Policy MPS) | **37.7 min** | **4.03×** (37.49 vs. 9.04 steps/s; 3.68× cold) | [📊](docs/results.md#robodojo) |
+| [`HexaShell`](https://github.com/HexaFuture/HexaShell) (Agent / RUA, pure sim) | 20 ep. (5 tasks), 1× L4 24 GB, `K4/G4` (`strict` / `fast`) | 16.7 min (native `K1`) | **6.7 min / 4.4 min** | **2.50×** (`strict`) / **3.81×** (`fast`) | [📊](docs/results.md#1-l4-24-gb-agent--rua-track) |
+| [`PyRUA-Lean`](https://github.com/DAGroup-PKU/PyRUA-Lean) + `sam3_http` (real VLM replay) | 8 ep. (4 Agent Track dims, 1,000 s LLM think delay), 1× L4 24 GB, `K3` `strict` / `K4` `fast` | 38.2 min (native `K1`) | **15.9 min / 11.9 min** | **2.40×** (`strict`) / **3.21×** (`fast`) | [📊](docs/results.md#1-l4-24-gb-agent--rua-track) |
 
 ### RoboInF
 
@@ -250,6 +257,6 @@ Ask questions, share your results, and discuss new benchmarks in
 [Issues](https://github.com/MINT-SJTU/RoboScope-Kit/issues).
 
 WeChat users can also scan the QR code to join the RoboScope Kit group (the invitation is valid before
-December 16, 2026):
+December 22, 2026):
 
 <img src="docs/community-qr.png" alt="WeChat QR code for the RoboScope Kit community" width="240">

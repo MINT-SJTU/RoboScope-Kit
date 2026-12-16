@@ -1,0 +1,210 @@
+diff --git a/env/environment/base_env.py b/env/environment/base_env.py
+index f46abce..c2be4b2 100644
+--- a/env/environment/base_env.py
++++ b/env/environment/base_env.py
+@@ -92,6 +92,40 @@ def _apply_render_settings(render_cfg, render_config, frequency_settings):
+     render_cfg.carb_settings = carb_settings
+ 
+ 
++_NON_RIGID_SECTIONS = ("Garment", "Fluid", "Articulation", "Deformable")
++_NON_RIGID_TYPES = ("garment", "fluid", "articulation", "deformable")
++
++
++def _scene_has_non_rigid_objects(task_config) -> bool:
++    """Return True if the task scene declares non-rigid physics objects (or config is absent)."""
++    if task_config is None:
++        return True
++    try:
++        container = (
++            OmegaConf.to_container(task_config, resolve=False)
++            if isinstance(task_config, DictConfig)
++            else task_config
++        )
++    except Exception:
++        return True
++
++    def _scan(node) -> bool:
++        if isinstance(node, dict):
++            phys = node.get("physics")
++            if isinstance(phys, dict) and phys.get("type") in _NON_RIGID_TYPES:
++                return True
++            for key, value in node.items():
++                if key in _NON_RIGID_SECTIONS and value:
++                    return True
++                if _scan(value):
++                    return True
++        elif isinstance(node, (list, tuple)):
++            return any(_scan(item) for item in node)
++        return False
++
++    return _scan(container)
++
++
+ class BaseEnv(gym.Env):
+     def __init__(self, config: DictConfig, app, **kwargs):
+         """
+@@ -102,7 +136,14 @@ class BaseEnv(gym.Env):
+         self.app = app
+         self.config = config
+         self.device = self.config.get("device", DEFAULT_SIM_DEVICE)
+-        self.use_fabric = self.config.get("use_fabric", DEFAULT_USE_FABRIC)
++        self._has_non_rigid = _scene_has_non_rigid_objects(kwargs.get("task_config", None))
++        self._fast_rigid_physics = (
++            os.environ.get("ROBODOJO_FAST_RIGID_PHYSICS") == "1"
++            and self.device == "cpu"
++            and not self._has_non_rigid
++        )
++        default_fabric = True if self._fast_rigid_physics else DEFAULT_USE_FABRIC
++        self.use_fabric = self.config.get("use_fabric", default_fabric)
+         self._seed_list: list[int] | None = None
+         self._global_seed: int | None = None
+         self.env_seeds: list[int] | None = None
+@@ -202,7 +243,10 @@ class BaseEnv(gym.Env):
+         """
+         # enable cpu garment and deformable
+         self.physics_interface = acquire_physx_interface()
+-        self.physics_interface.overwrite_gpu_setting(1)
++        if getattr(self, "_fast_rigid_physics", False):
++            self.physics_interface.overwrite_gpu_setting(0)
++        else:
++            self.physics_interface.overwrite_gpu_setting(1)
+ 
+         # expose physics context
+         self.physics_context = sim.sim.get_physics_context()
+diff --git a/env/environment/task_env.py b/env/environment/task_env.py
+index ed18761..b829c49 100644
+--- a/env/environment/task_env.py
++++ b/env/environment/task_env.py
+@@ -33,7 +33,13 @@ class TaskEnv(BaseEnv):
+         self._interactiveSceneCfg = self.robot_manager._get_SceneCfg(
+             num_envs=self.num_envs, env_spacing=self.env_spacing
+         )
+-        super().__init__(self.sim_config, app=app, interactiveSceneCfg=self._interactiveSceneCfg, **kwargs)
++        super().__init__(
++            self.sim_config,
++            app=app,
++            interactiveSceneCfg=self._interactiveSceneCfg,
++            task_config=config.get("task_env", None),
++            **kwargs,
++        )
+         self.env_seed_list = self.env_seeds
+ 
+         self.scene_manager = SceneManager(
+diff --git a/env/reward_manager/func_parser.py b/env/reward_manager/func_parser.py
+index 3c66630..1789274 100644
+--- a/env/reward_manager/func_parser.py
++++ b/env/reward_manager/func_parser.py
+@@ -1795,31 +1795,41 @@ class Func_Parser:
+         if inst_name_A is None or inst_name_B is None:
+             return 0.0
+ 
+-        pos_A, rot_A = self.layout_manager.get_instance_pose(inst_name=inst_name_A, env_idx=env_idx)
+-        pos_B, rot_B = self.layout_manager.get_instance_pose(inst_name=inst_name_B, env_idx=env_idx)
+-
+-        A_origin_bbox_points = self.layout_manager.get_instance_bbox_vertices(inst_name=inst_name_A, env_idx=env_idx)
+-        if A_origin_bbox_points is None:
++        pose_cache = getattr(self, "_step_pose_cache", None)
++        poly_cache = getattr(self, "_step_poly_cache", None)
++
++        def _get_pose_poly(inst_name):
++            key = (env_idx, inst_name)
++            if poly_cache is not None and key in poly_cache:
++                return poly_cache[key]
++            if pose_cache is not None and key in pose_cache:
++                pos, rot = pose_cache[key]
++            else:
++                pos, rot = self.layout_manager.get_instance_pose(inst_name=inst_name, env_idx=env_idx)
++                if pose_cache is not None:
++                    pose_cache[key] = (pos, rot)
++            bbox = self.layout_manager.get_instance_bbox_vertices(inst_name=inst_name, env_idx=env_idx)
++            if bbox is None:
++                return None
++            bbox_arr = np.asarray(bbox, dtype=float).reshape(-1, 3)
++            pose = np.concatenate([pos, rot])
++            poly_res = calc_polygon(origin_pose=pose, origin_bbox_points=bbox_arr)
++            res = (pos, rot, bbox_arr, pose, poly_res)
++            if poly_cache is not None:
++                poly_cache[key] = res
++            return res
++
++        res_A = _get_pose_poly(inst_name_A)
++        if res_A is None:
+             print(f"Instance {inst_name_A} has no bbox for is_A_cover_B check.")
+             return 0.0
+-        A_origin_bbox_points = np.asarray(A_origin_bbox_points, dtype=float).reshape(-1, 3)
+-        pose_A = np.concatenate([pos_A, rot_A])
++        pos_A, rot_A, A_origin_bbox_points, pose_A, (A_polygon, A_z_min, A_z_max) = res_A
+ 
+-        B_origin_bbox_points = self.layout_manager.get_instance_bbox_vertices(inst_name=inst_name_B, env_idx=env_idx)
+-        if B_origin_bbox_points is None:
++        res_B = _get_pose_poly(inst_name_B)
++        if res_B is None:
+             print(f"Instance {inst_name_B} has no bbox for is_A_cover_B check.")
+             return 0.0
+-        B_origin_bbox_points = np.asarray(B_origin_bbox_points, dtype=float).reshape(-1, 3)
+-        pose_B = np.concatenate([pos_B, rot_B])
+-        A_polygon, A_z_min, A_z_max = calc_polygon(
+-            origin_pose=pose_A,
+-            origin_bbox_points=A_origin_bbox_points,
+-        )
+-
+-        B_polygon, B_z_min, B_z_max = calc_polygon(
+-            origin_pose=pose_B,
+-            origin_bbox_points=B_origin_bbox_points,
+-        )
++        pos_B, rot_B, B_origin_bbox_points, pose_B, (B_polygon, B_z_min, B_z_max) = res_B
+         if not A_polygon.contains(B_polygon):
+             return 0.0
+         if args.get("inverted_cup", False):
+diff --git a/env/reward_manager/reward_manager.py b/env/reward_manager/reward_manager.py
+index b6ed767..e0b21c3 100644
+--- a/env/reward_manager/reward_manager.py
++++ b/env/reward_manager/reward_manager.py
+@@ -416,7 +416,15 @@ class RewardManager:
+ 
+     def step(self, env_idx_list=None):
+         env_idx_list = list(range(self.num_envs)) if env_idx_list is None else list(env_idx_list)
++        self.func_parser._step_pose_cache = {}
++        self.func_parser._step_poly_cache = {}
++        try:
++            self._step_inner(env_idx_list)
++        finally:
++            self.func_parser._step_pose_cache = None
++            self.func_parser._step_poly_cache = None
+ 
++    def _step_inner(self, env_idx_list):
+         with self._contact_eval_context(env_idx_list, reuse_if_unchanged=False):
+             for env_idx in env_idx_list:
+                 for query in self.query_list[env_idx]:
+diff --git a/env/robot_manager/robot_manager.py b/env/robot_manager/robot_manager.py
+index 7b30d85..5acadd5 100644
+--- a/env/robot_manager/robot_manager.py
++++ b/env/robot_manager/robot_manager.py
+@@ -470,13 +470,20 @@ class RobotManager:
+                         arm_velocity[id] = torch.tensor(meta_control[arm_key]["velocity"], device=sim.device, dtype=torch.float32)
+                         gripper_position[id][:] = torch.tensor(meta_control[gripper_key]["position"], device=sim.device, dtype=torch.float32)
+ 
+-                arm.set_joint_position_target(arm_position, joint_ids=robot.arm_joint_indices, env_ids=env_ids)  # arm
+-                arm.set_joint_velocity_target(arm_velocity, joint_ids=robot.arm_joint_indices, env_ids=env_ids)  # arm
+-                arm.set_joint_position_target(
+-                    gripper_position,
+-                    joint_ids=robot.gripper_joint_indices,
+-                    env_ids=env_ids,
+-                )  # gripper
++                if _CONTROL_STATE_REUSE and plan_num == num_envs and sim.device == "cpu":
++                    arm._data.joint_pos_target[:, robot.arm_joint_indices] = arm_position
++                    if arm_vel_np.any() or getattr(arm, "_roboscope_vel_nonzero", True):
++                        arm._data.joint_vel_target[:, robot.arm_joint_indices] = arm_velocity
++                        arm._roboscope_vel_nonzero = bool(arm_vel_np.any())
++                    arm._data.joint_pos_target[:, robot.gripper_joint_indices] = gripper_position
++                else:
++                    arm.set_joint_position_target(arm_position, joint_ids=robot.arm_joint_indices, env_ids=env_ids)  # arm
++                    arm.set_joint_velocity_target(arm_velocity, joint_ids=robot.arm_joint_indices, env_ids=env_ids)  # arm
++                    arm.set_joint_position_target(
++                        gripper_position,
++                        joint_ids=robot.gripper_joint_indices,
++                        env_ids=env_ids,
++                    )  # gripper
+             else:
+                 pass
+ 

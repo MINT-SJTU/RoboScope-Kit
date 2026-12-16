@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from roboscope_kit.benchmark_specs import BenchmarkName
-from roboscope_kit.build_fetch import CONNECTIONS_ENV, DEFAULT_CONNECTIONS, JOBS_ENV
+from roboscope_kit.build_fetch import CONNECTIONS_ENV, JOBS_ENV
 from roboscope_kit.build_ui import is_rich_tty, run_build_command
 from roboscope_kit.eval_ui import EvalProgressWatcher
 from roboscope_kit.licenses import (
@@ -75,6 +75,7 @@ BUILDABLE_BENCHMARKS: dict[BenchmarkName, int] = {
     BenchmarkName.LIBERO: 10,
     BenchmarkName.LIBERO_PLUS: 25,
     BenchmarkName.LIBERO_PRO: 10,
+    BenchmarkName.LIBERO_MAX: 35,
     BenchmarkName.MANISKILL: 15,
     BenchmarkName.METAWORLD: 2,
     BenchmarkName.RLBENCH: 40,
@@ -683,6 +684,7 @@ def eval_summary(
             "episodes": standard.get("episodes"),
             "successes": standard.get("successes"),
             "success_rate": standard.get("success_rate"),
+            **({"excluded_episodes": excluded} if (excluded := standard.get("excluded_episodes")) else {}),
             "evaluation_s": (result.get("phase_timings") or {}).get("evaluation_s"),
             "autotune": result.get("autotune"),
         })
@@ -718,6 +720,13 @@ def format_episode_counts(summary: Mapping[str, Any]) -> str:
     return f"{summary['successes']}/{summary['episodes']} episodes succeeded{rate_text}"
 
 
+def excluded_text(summary: dict) -> str:
+    """Episodes the benchmark's own evaluator did not count, which the success rate leaves out."""
+
+    count = summary.get("excluded_episodes")
+    return f", {count} excluded by the benchmark's evaluator" if count else ""
+
+
 def format_eval_summary(summary: dict) -> str:
     target = f"{summary['benchmark']}/{summary['suite']}"
     if summary["exit_code"] == EXIT_OK and summary.get("episodes") is not None:
@@ -736,7 +745,7 @@ def format_eval_summary(summary: dict) -> str:
         warning = f"\n{PROG} eval {target}: {summary['warning']}" if "warning" in summary else ""
         return (
             f"{PROG} eval {target}: {format_episode_counts(summary)}"
-            f"{partial}{timing}, wall {summary['wall_s']:.0f} s; results in "
+            f"{excluded_text(summary)}{partial}{timing}, wall {summary['wall_s']:.0f} s; results in "
             f"{summary['output_dir']}{warning}"
         )
     # The last line of a recorded error is the exception itself, after any Worker traceback.
@@ -1081,10 +1090,12 @@ def total_counts(summaries: Sequence[dict[str, Any]]) -> dict[str, Any]:
         item.get("success_rate") is not None or item.get("success_evaluated_episodes") == 0
         for item in finished
     )
+    excluded = sum(item.get("excluded_episodes", 0) for item in summaries if item["exit_code"] == EXIT_OK)
     return {
         "episodes": episodes,
         "successes": successes,
         "success_rate": successes / scored if has_rate else None,
+        **({"excluded_episodes": excluded} if excluded else {}),
         **({
             "success_evaluated_episodes": scored,
             "return_evaluated_episodes": episodes - scored,
@@ -1098,6 +1109,7 @@ def format_total(total: dict[str, Any], count: int) -> str:
     text = (
         f"{PROG} eval {total['benchmark']}: {done} of {count} suites finished, "
         f"{format_episode_counts(total)}"
+        + excluded_text(total)
         + (f" [{kind}: {', '.join(total['partial'])}]" if "partial" in total else "")
         + f", wall {total['wall_s']:.0f} s; results in {total['output_dir']}"
     )
@@ -1432,7 +1444,6 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
             mirrors_summary = ", ".join(f"{ch}={lbl}" for ch, lbl in selection.selected.items())
         if not use_rich and (notice := selection.format_notice(benchmark)):
             print(notice, file=sys.stderr, flush=True)
-    effective_streams = jobs if jobs is not None else DEFAULT_CONNECTIONS
     log_path: Path | None = None
     error_tail: list[str] = []
     if use_rich:
@@ -1443,7 +1454,7 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
                 benchmark=benchmark.value,
                 install_dir=install_dir,
                 mirrors_summary=mirrors_summary,
-                concurrency_summary=f"{effective_streams} streams",
+                concurrency_summary=f"{jobs} streams" if jobs is not None else None,
                 verbose=verbose,
             )
         finally:
@@ -1476,6 +1487,30 @@ def command_build(args: argparse.Namespace, run: Callable[..., Any] = subprocess
 
 # ---------------------------------------------------------------------------------------------------------
 # Parser
+
+
+class _AutotuneAction(argparse.Action):
+    """Select K/g autotuning and clear any earlier --concurrency/--replicas."""
+
+    def __init__(
+        self,
+        option_strings: Sequence[str],
+        dest: str,
+        default: Any = False,
+        help: str | None = None,
+    ) -> None:
+        super().__init__(option_strings, dest, nargs=0, default=default, help=help)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, True)
+        namespace.concurrency = None
+        namespace.replicas = None
 
 
 def _benchmark_argument(parser: argparse.ArgumentParser, help_text: str, names: Sequence[str] = ()) -> None:
@@ -1576,13 +1611,21 @@ def build_parser() -> argparse.ArgumentParser:
         "requires --concurrency",
     )
     evaluate.add_argument(
+        "--autotune", action=_AutotuneAction, help="autotune K/g (default); clears any earlier "
+        "--concurrency and --replicas",
+    )
+    evaluate.add_argument(
         "--autotune-strategy", metavar="STRATEGY", help="K/g autotune strategy overriding the manifest's",
     )
     evaluate.add_argument(
         "--run-cache", choices=CACHE_MODES, help="use (default), refresh or off: reuse this host's earlier "
         "K/g search and task times",
     )
-    evaluate.add_argument("--cuda-mps", action="store_true", help="run Policy replicas under CUDA MPS")
+    evaluate.add_argument(
+        "--cuda-mps", action="store_true",
+        help="run Policy replicas, and the simulators of benchmarks that support it (RoboDojo), "
+        "under CUDA MPS",
+    )
     evaluate.add_argument(
         "--profile", action="store_true", help="capture each Worker's first episode with Nsight Systems; "
         "needs --quick-test or --concurrency and --replicas",

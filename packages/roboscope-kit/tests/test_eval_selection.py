@@ -33,6 +33,8 @@ def runtime(tmp_path, monkeypatch):
     """Build any benchmark's adapter from its committed manifest, without a simulator runtime."""
 
     from roboscope_kit.runtime.benchmarks.calvin import adapter as calvin
+    from roboscope_kit.runtime.benchmarks.libero_max import factory as libero_max
+    from roboscope_kit.runtime.benchmarks.libero_max import protocol as libero_max_proto
     from roboscope_kit.runtime.benchmarks.roboinf import factory as roboinf
     from roboscope_kit.runtime.benchmarks.robotwin import factory as robotwin
 
@@ -44,6 +46,16 @@ def runtime(tmp_path, monkeypatch):
     tasks = tasks[::2] + tasks[1::2]  # a task's cases are not contiguous
     rows = [{"case_id": f"case-{index:03d}", "task": task} for index, task in enumerate(tasks)]
     monkeypatch.setattr(roboinf, "cases", lambda manifest: list(rows))
+    max_rows = [
+        {
+            "case_id": f"max-{idx:03d}",
+            "task_suite_name": libero_max_proto.LIBERO_MAX_BASE_SUITES[idx % 4],
+            "scenario": {"change_type": event, "scenario_id": f"s-{idx}", "seed": idx},
+            "substrate_variant": {"benchmark": "LIBERO-PRO"} if idx % 10 < 3 else None,
+        }
+        for idx, event in enumerate(libero_max_proto.LIBERO_MAX_EVENTS * 2)
+    ]
+    monkeypatch.setattr(libero_max, "load_cases", lambda manifest, suite: list(max_rows))
     validated: list[tuple[int, int]] = []
 
     def validate(*, generation_dir, tasks, episodes, **_):
@@ -94,13 +106,14 @@ UNCHANGED = {
     "libero": "a72a88669875526029e1b59dfe833f0a8e331b6d205c115c3e34494e890caf61",
     "libero_plus": "40af4cadefab4d6478711a3f859d608533740009d85c2957141c9ac02755b3bd",
     "libero_pro": "24c8c8b1b3156a5a7bf99c641d3ebb3e2b872ae5074b8efa01cb8a2039abae31",
+    "libero_max": "4799a0341f3b933d9a8c01dd61feeb2c232e1281f77a1660bdbb3e94cb1db9d0",
     "robocasa": "f7d269ceb815a2b9c3a9e8909f787c53bae71dd6051b01a9aa68cbc573187a91",
     "robocasa365": "5469ead7f76330e086e3552ae7484be0c76c4d68562c2b462c54e48bf246a67a",
     "robotwin": "d9e479fed80938fe73852de93e5923f0151837dabd7c785b9a6b626a1f7e8884",
     "roboinf": "453a021a533a4f51ba41aab63ce0b1d17d64f46e39b94934c8167b8c316ce5ae",
     "calvin": "6d955dc59b9924f9ec78ccb5f7b85210b72137d5fb73099b1e14f517d2de143d",
     "metaworld": "762c688f13fc5d91306264980c2a5925cff667e4d0a109bb083a67a7f9089911",
-    "robodojo": "c879104ac14cc5f61b3801f56644736ed30a24d9d51e136a8a4132dd6c1d2e98",
+    "robodojo": "2a28b2590600f0d1b4762d43c39cf9b9ef724ca6e1b502c8291cbf97dac9efda",
     "rlbench": "545dca0931f3505e281b706f93b2b42021a8e510d3b5ba2a349e44be1b469162",
     "robomimic": "0104298793eaccb7359838e0b869628847f1ef8df44e4af2f7c959c3a98cb6e5",
     "maniskill": "9d66701aade089ece6c7e53321579ed5dd502e6d3e53e56ad1818b07a3038f99",

@@ -57,10 +57,14 @@ ENV_ROOT="${CONDA_ROOT}/envs/RoboDojo"
 TOOLS_ROOT="${INSTALL_ROOT}/tools"
 BUILD_TOOLS_ROOT="${INSTALL_ROOT}/build-tools"
 SOURCE_URL="https://github.com/RoboDojo-Benchmark/RoboDojo.git"
-SOURCE_COMMIT="f57e1633ffed59761bc8e568cfe7530c4b33381c"
+SOURCE_COMMIT="a2bf7a7e640eea2d9df9e8d8b967c809d079ad13"
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/download/24.11.3-2/Miniforge3-24.11.3-2-Linux-x86_64.sh"
 MINIFORGE_SHA256="65af53dad30b3fcbd1cb1d4ad62fd3a86221464754844544558aae3a28795189"
+emit_stage() {
+  "${KIT_PYTHON}" -I -m roboscope_kit.build_fetch stage "$@" || true
+}
 
+emit_stage source running "Fetch pinned sources"
 if [[ ! -d "${SOURCE_ROOT}/.git" ]]; then
   git clone --no-checkout "${SOURCE_URL}" "${SOURCE_ROOT}"
   git -C "${SOURCE_ROOT}" checkout --detach "${SOURCE_COMMIT}"
@@ -71,14 +75,21 @@ fi
 
 # The upstream script uses `submodule update --remote`. Give it local
 # remote-tracking refs at the tested commits so that command remains pinned
-# even when the upstream main branches advance.
-git -C "${SOURCE_ROOT}" submodule update --init third_party/IsaacLab third_party/curobo XPolicyLab
+# even when the upstream main branches advance. Each submodule fetches only its
+# tested commit, without history.
 pin_submodule() {
   local path="$1" commit="$2" branch="roboscope-pinned-$2"
   local checkout="${SOURCE_ROOT}/$1"
-  if ! git -C "${checkout}" cat-file -e "${commit}^{commit}" 2>/dev/null; then
-    git -C "${checkout}" fetch origin "${commit}"
+  git -C "${SOURCE_ROOT}" submodule init "${path}"
+  if [[ ! -e "${checkout}/.git" ]]; then
+    mkdir -p "${checkout}" "$(dirname -- "${SOURCE_ROOT}/.git/modules/${path}")"
+    git init -q --separate-git-dir "${SOURCE_ROOT}/.git/modules/${path}" "${checkout}"
+    git -C "${checkout}" remote add origin "$(git -C "${SOURCE_ROOT}" config "submodule.${path}.url")"
   fi
+  if ! git -C "${checkout}" cat-file -e "${commit}^{commit}" 2>/dev/null; then
+    git -C "${checkout}" fetch --depth 1 origin "${commit}"
+  fi
+  git -C "${checkout}" checkout -q --detach "${commit}"
   git -C "${checkout}" config fetch.prune false
   git -C "${checkout}" config remote.origin.prune false
   git -C "${checkout}" update-ref "refs/remotes/origin/${branch}" "${commit}"
@@ -88,6 +99,22 @@ pin_submodule third_party/IsaacLab afca7b09d60d8beb9c1cb28b43066499940b969b
 pin_submodule third_party/curobo 895c6517243f8cb091c73c018c8167192d39599a
 pin_submodule XPolicyLab c7479d6fb014b0a23dfc292ef214eb1990f27029
 
+# Download the assets while the environment builds; the step that needs them waits below.
+# The downloader uses only the standard library, so the kit's Python runs it.
+# Verify every asset against the immutable upstream inventory. The optional
+# mirror is a byte transport only; it cannot change the accepted hashes.
+asset_workers="${ROBODOJO_ASSET_WORKERS:-${ROBOSCOPE_BUILD_CONNECTIONS:-32}}"
+(( asset_workers <= 32 )) || asset_workers=32
+asset_args=(--transport "${ROBODOJO_ASSET_TRANSPORT:-primary}" --workers "${asset_workers}")
+if [[ -n "${ROBODOJO_ASSET_INVENTORY:-}" ]]; then
+  asset_args+=(--inventory "${ROBODOJO_ASSET_INVENTORY}")
+fi
+asset_log="${INSTALL_ROOT}/assets-download.log"
+"${KIT_PYTHON}" -I "${BUILDER_DIR}/download_assets.py" "${SOURCE_ROOT}" "${asset_args[@]}" > "${asset_log}" 2>&1 &
+asset_pid=$!
+trap 'kill "${asset_pid}" 2>/dev/null || true' EXIT
+
+emit_stage env running "Create Python environment"
 unset CONDA_PREFIX CONDA_DEFAULT_ENV CONDA_SHLVL PYTHONPATH PYTHONHOME VIRTUAL_ENV || true
 installer="${INSTALL_ROOT}/miniforge-installer.sh"
 if [[ ! -x "${CONDA_ROOT}/bin/conda" ]]; then
@@ -189,6 +216,7 @@ if ! command -v gcc >/dev/null; then
   export PATH="${BUILD_TOOLS_ROOT}/bin:${PATH}"
 fi
 
+emit_stage deps running "Install Python dependencies"
 # IsaacLab briefly installs starlette 0.49.1 before upstream pins Isaac Sim's
 # 0.45.3. Constrain all other packages during installation and fix IsaacLab's
 # metadata after the unchanged upstream script has completed.
@@ -198,6 +226,9 @@ export ACCEPT_EULA=Y
 # Upstream activates $HOME/miniconda3 before the Conda hook; use only the hook.
 # shellcheck disable=SC2016 # Match the literal variable in the upstream script.
 sed -i 's#source "$HOME/miniconda3/bin/activate" RoboDojo 2>/dev/null || ##' "${SOURCE_ROOT}/scripts/install.sh"
+# The submodules are already at their pinned commits; do not fetch their full branches again.
+sed -i 's#git submodule update --init --remote --progress#git submodule update --init --remote --no-fetch --progress#' \
+  "${SOURCE_ROOT}/scripts/install.sh"
 ( cd "${SOURCE_ROOT}" && bash scripts/install.sh --from conda )
 for spec in \
   'third_party/IsaacLab:afca7b09d60d8beb9c1cb28b43066499940b969b' \
@@ -220,10 +251,13 @@ apply_once() {
 }
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/layout-shards.patch"
 apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/policy-bridge.patch"
-for name in async-video unpaced-render physics-threads control-state camera-sizes; do
+for name in unpaced-render physics-threads control-state bbox-cache camera-sizes deferred-batch-planner \
+    compact-physx-buffers fast-inner-loop fast-sim-mode fast-rigid-physics persistent-worker; do
   apply_once "${SOURCE_ROOT}" "${BUILDER_DIR}/patches/${name}.patch"
 done
 apply_once "${SOURCE_ROOT}/third_party/IsaacLab" "${BUILDER_DIR}/patches/isaaclab-deps.patch" 3
+install -m 0644 "${BUILDER_DIR}/roboscope.headless.exact.kit" \
+  "${SOURCE_ROOT}/third_party/IsaacLab/apps/roboscope.headless.exact.kit"
 install -d "${SOURCE_ROOT}/XPolicyLab/policy/RoboScopeKit"
 for file in __init__.py client.py deploy.py deploy.yml; do
   install -m 0644 "${BUILDER_DIR}/roboscope_policy/${file}" "${SOURCE_ROOT}/XPolicyLab/policy/RoboScopeKit/${file}"
@@ -238,14 +272,20 @@ python="${ENV_ROOT}/bin/python"
 # The Worker imports the kit that runs the evaluation; earlier builds installed a copy here.
 "${python}" -m pip uninstall -y roboscope-kit
 "${python}" -m pip check
+emit_stage deps done "Install Python dependencies"
 
-# Verify every asset against the immutable upstream inventory. The optional
-# mirror is a byte transport only; it cannot change the accepted hashes.
-asset_args=(--transport "${ROBODOJO_ASSET_TRANSPORT:-primary}" --workers "${ROBODOJO_ASSET_WORKERS:-8}")
-if [[ -n "${ROBODOJO_ASSET_INVENTORY:-}" ]]; then
-  asset_args+=(--inventory "${ROBODOJO_ASSET_INVENTORY}")
+if kill -0 "${asset_pid}" 2>/dev/null; then
+  emit_stage assets running "Finish asset downloads"
 fi
-"${python}" "${BUILDER_DIR}/download_assets.py" "${SOURCE_ROOT}" "${asset_args[@]}"
+wait "${asset_pid}" || {
+  emit_stage assets failed "Download & verify assets"
+  tail -n 10 "${asset_log}" >&2 || true
+  echo "RoboDojo asset download failed (full log: ${asset_log})" >&2
+  exit 6
+}
+tail -n 1 "${asset_log}" || true
+trap - EXIT
+emit_stage check running "Self-test runtime"
 ( cd "${SOURCE_ROOT}" && "${python}" utils/update_embodiment_config_path.py )
 if [[ -e "${INSTALL_ROOT}/env" && ! -L "${INSTALL_ROOT}/env" ]]; then
   echo "Existing env is not the RoboDojo environment symlink: ${INSTALL_ROOT}/env" >&2; exit 5
@@ -254,4 +294,5 @@ ln -sfn "miniforge/envs/RoboDojo" "${INSTALL_ROOT}/env"
 install -m 0644 "${BUILDER_DIR}/benchmark-manifest.json" "${INSTALL_ROOT}/benchmark-manifest.json"
 rm -rf -- "${INSTALL_ROOT}/self-test"
 "${KIT_PYTHON}" -I -m roboscope_kit check robodojo "${INSTALL_ROOT}" --output-dir "${INSTALL_ROOT}/self-test"
+emit_stage check done "Self-test runtime"
 echo "RoboDojo runtime built at ${INSTALL_ROOT}"

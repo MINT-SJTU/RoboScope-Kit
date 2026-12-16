@@ -297,7 +297,9 @@ advance, and stop. Tuning episodes never count toward the score.
 The default search is `diagonal`, described below, on every benchmark. `two-phase`, which ramps `K` on one
 replica per GPU and then ramps replicas when GPU utilization shows inference is the bottleneck, remains
 available. `--autotune-strategy <name>` selects a search for one evaluation, and `autotune_strategy: <name>`
-in a benchmark manifest selects it for every evaluation; the flag wins.
+in a benchmark manifest selects it for every evaluation; the flag wins. Passing `--autotune` explicitly
+requests autotuning and clears any earlier `--concurrency` and `--replicas` flags (the last scheduling flag
+wins, so wrapper scripts that default to fixed `K`/`g` can opt into autotuning via a trailing `--autotune`).
 
 `diagonal` doubles `K` on one replica per GPU until a doubling raises throughput by less than 25% (a step
 the CPU cap shortens needs the same share of linear scaling); the accepted `K` per replica is how many
@@ -421,6 +423,13 @@ RoboTwin accepts a positive observation stride. The default is 1, so every new a
 observation. Randomized lighting, the viewer, video logging, and point-cloud observations always render
 every step, whatever stride you declare.
 
+RoboDojo accepts a positive observation stride too. It applies to `step_observation_updates`: `observe()`
+receives every Nth control-step observation, and `act()` still receives the first observation of each chunk.
+In `--eval-mode strict`, RTX rendering still runs on every step (`render_for_capture()`) so temporal renderer
+state matches upstream (`--eval-mode fast` renders the last `fast_render_warmup_frames` steps before each
+observed step), while skipped intermediate steps omit GPU-to-CPU readbacks and RoboDojo's native video frame
+writes (so native videos contain only sampled steps).
+
 ### Camera image sizes
 
 A Policy may list the camera sizes it accepts as `(height, width)`, most preferred first. The runtime
@@ -504,6 +513,7 @@ dependencies of the PyPI package; the benchmark manifest points the runtime at t
 | LIBERO | SDK-native adapter and persistent LIBERO worker | Pinned LIBERO environment, simulator source, dataset, and initial states |
 | LIBERO-Plus | SDK-native adapter reusing the LIBERO worker | Pinned LIBERO-Plus environment, simulator source, dataset, and initial states |
 | LIBERO-Pro | SDK-native adapter reusing the LIBERO worker, with the perturbed BDDL instruction and the base suite's horizon | Pinned LIBERO-Pro environment (CPython 3.11), simulator source and assets, and the released perturbed BDDL and initial-state files |
+| LIBERO-Max | SDK-native adapter routing paired Base/Dynamic cases to source-isolated LIBERO-Plus and LIBERO-PRO substrate children with upstream intervention and pair-audit rules | Pinned LIBERO-MAX checkout (`01625e29`), LIBERO-Plus and LIBERO-PRO substrate runtimes, and the pinned LIBERO-Pro dataset files |
 | RoboTwin | SDK-native adapter and worker calling the pinned RoboTwin launcher | RoboTwin environment and source, deploy policy, checkpoint assets, and validated seed cache |
 | RoboDojo | SDK-native adapter and worker calling the pinned RoboDojo simulator | Isaac Sim environment, RoboDojo source and evaluation assets |
 | RoboInF | SDK-native adapter and worker running the released RoboInF case loop, with live physics scoring and a Kit-managed GR00T example | Pinned SAPIEN environment with CuRobo, the RoboInF judge and bundled RoboTwin source, the separately licensed RoboTwin assets, and the released case tables |
@@ -525,6 +535,10 @@ The exact contracts are in the protocol documents:
   environment build, invocation, checkpoint staging, observation/action mapping, episode setup and horizons,
   success detection, output files, errors, and the validation sequence; also LIBERO-Plus and LIBERO-Pro
   (supported perturbation suites, instruction source, and the correctness and performance baseline).
+- [LIBERO-Max](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md):
+  the frozen `max8000` (8,000 pairs) and `lite` (800 pairs) paired dynamic robustness tracks, SHA-256 drift
+  gates, source-isolated `plus`/`pro` substrates, negotiated `query_interval`, and complete-denominator paired
+  aggregation.
 - [CALVIN](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/CALVIN_EVALUATION_PROTOCOL.md):
   manifest, observation/action mapping, official long-horizon evaluator, aggregation, and validation.
 - [MetaWorld](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/packages/roboscope-kit/METAWORLD_EVALUATION_PROTOCOL.md):
@@ -582,21 +596,25 @@ shard merging.
 ## CUDA MPS (opt-in)
 
 `--cuda-mps` runs the Policy replicas under NVIDIA CUDA MPS, so replicas sharing a GPU run their kernels
-concurrently instead of taking turns. It is off by default. With it, the runtime:
+concurrently instead of taking turns. A benchmark whose manifest sets `simulator_cuda_mps` (RoboDojo) also runs
+its simulators under it. It is off by default. With it, the runtime:
 
 - starts a private `nvidia-cuda-mps-control` daemon for the visible GPUs with 100% active-thread access, and
   refuses to start if another MPS daemon or server is already running;
-- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client
-  (simulator Workers are not attached);
+- attaches every Policy replica to the daemon and fails the run if a replica is not an MPS client;
+- with `simulator_cuda_mps`, gives each Worker the daemon's client environment, which its simulators inherit,
+  and stops their MPS clients through the daemon before stopping the Worker; a simulator connects only once it
+  starts, so its attachment is not checked;
 - runs autotune and the scored pass in the same mode, so `K`/`g` are tuned for MPS;
 - stops a replica's MPS clients through the daemon before stopping or rebuilding it, and shuts the daemon
   down when the run ends;
 - writes daemon logs to `<output-dir>/cuda-mps/` and records the session under `cuda_mps` in `result.json`
-  (`{"enabled": false}` when off).
+  (`{"enabled": false}` when off), with `simulator_workers` telling whether Workers were attached.
 
 The GPU must be in Default or Exclusive-Process compute mode, and the host must provide
-`nvidia-cuda-mps-control`. Replicas pick their GPU by ordinal within the daemon's devices, so a Policy must
-not change `CUDA_VISIBLE_DEVICES`.
+`nvidia-cuda-mps-control`. Replicas and attached simulators pick their GPU by ordinal within the daemon's
+devices, so a Policy must not change `CUDA_VISIBLE_DEVICES`. Under MPS, a fatal GPU error in one client can
+affect the other clients on the same GPU, simulators included.
 
 ## RoboTwin Policy transport
 
@@ -672,7 +690,8 @@ runtime assets (including RoboTwin's seed cache). For MetaWorld, the merge reads
 each shard recorded in its `evaluation-config.json` and requires every shard to match.
 
 The merged `result.json` contains only counts (successes, episodes, steps) plus each shard's provenance and
-`result.json` SHA-256. Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
+`result.json` SHA-256, and the shards' `excluded` episodes, which a benchmark's own evaluator did not count
+(RoboDojo). Rates such as `steps_per_s` or `elapsed_s` are never combined across instances; report
 cross-instance speedup against the whole job's wall-clock time.
 
 Where neither the benchmark runtime nor the record trees are available, merge from the shard `result.json`

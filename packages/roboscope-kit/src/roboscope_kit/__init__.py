@@ -17,6 +17,7 @@ from roboscope_kit.image_sizes import ANY_SIZE
 from roboscope_kit.policy import (
     ActionChunk,
     EpisodeContext,
+    EpisodeControl,
     Observation,
     Policy,
     PolicyCapabilities,
@@ -42,6 +43,7 @@ __all__ = [
     "BenchmarkName",
     "BenchmarkSpec",
     "EpisodeContext",
+    "EpisodeControl",
     "FeatureKind",
     "FeatureSpec",
     "Observation",

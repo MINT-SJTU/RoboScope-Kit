@@ -56,6 +56,8 @@ SUITE_SIZES: dict[tuple[str, str], SuiteSize] = {
     ("libero_pro", "libero_object_swap"): SuiteSize(tasks=10, episodes_per_task=50),
     ("libero_pro", "libero_object_lan"): SuiteSize(tasks=10, episodes_per_task=50),
     ("libero_pro", "libero_object_task"): SuiteSize(tasks=10, episodes_per_task=50),
+    ("libero_max", "max8000"): SuiteSize(tasks=8, episodes_per_task=None, fixed_total_records=8000),
+    ("libero_max", "lite"): SuiteSize(tasks=8, episodes_per_task=None, fixed_total_records=800),
     ("robotwin", "demo_clean"): SuiteSize(tasks=50, episodes_per_task=100),
     ("robotwin", "demo_randomized"): SuiteSize(tasks=50, episodes_per_task=100),
     ("calvin", "task_D_D"): SuiteSize(tasks=1, episodes_per_task=1000),

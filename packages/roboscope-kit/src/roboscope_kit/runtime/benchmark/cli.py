@@ -134,7 +134,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cuda-mps",
         action="store_true",
-        help="run the Policy replicas under a private NVIDIA CUDA MPS daemon (default: off)",
+        help="run the Policy replicas, and the simulators of benchmarks that support it (RoboDojo), under a "
+        "private NVIDIA CUDA MPS daemon (default: off)",
     )
     parser.add_argument(
         "--eval-mode",
@@ -527,6 +528,7 @@ def _run_request(
         max_videos=getattr(args, "max_videos", None),
         trace=bool(getattr(args, "trace", False)),
         repeats=getattr(args, "repeats", None),
+        eval_mode=getattr(args, "eval_mode", DEFAULT_EVAL_MODE),
     )
 
 

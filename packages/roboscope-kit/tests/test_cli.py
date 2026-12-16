@@ -113,6 +113,48 @@ def test_eval_leaves_runtime_defaults_to_the_runtime(home):
     assert parsed.eval_mode == "strict" and parsed.run_cache == "use"
 
 
+def test_eval_autotune_clears_earlier_fixed_concurrency_and_last_flag_wins(home):
+    from roboscope_kit import hosts
+
+    runtime = _runtime(home / "sim")
+    base = [
+        "eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",
+        "--runtime", str(runtime),
+    ]
+
+    # Standalone --autotune omits fixed K/g from runtime and multi-host forwarded args.
+    standalone = _parse(*base, "--autotune")
+    assert standalone.concurrency is None and standalone.replicas is None
+    argv = cli.plan_eval(standalone, NOW).argv
+    assert "--concurrency" not in argv and "--replicas" not in argv and "--autotune" not in argv
+    assert runtime_cli.parse_args(argv).concurrency is None
+
+    # Trailing --autotune overrides earlier --concurrency/--replicas (e.g., wrapper defaults).
+    overridden = _parse(*base, "--concurrency", "1", "--replicas", "1", "--autotune",
+                        "--autotune-strategy", "two-phase")
+    assert overridden.concurrency is None and overridden.replicas is None
+    argv = cli.plan_eval(overridden, NOW).argv
+    assert "--concurrency" not in argv and "--replicas" not in argv
+    assert _flag(argv, "--autotune-strategy") == "two-phase"
+    forwarded = hosts.forwarded_options(overridden)
+    assert not ({"--concurrency", "--replicas", "--autotune"} & set(forwarded))
+    assert _flag(forwarded, "--autotune-strategy") == "two-phase"
+
+    # Fixed --concurrency/--replicas after --autotune win.
+    fixed_after = _parse(*base, "--autotune", "--concurrency", "4", "--replicas", "1")
+    assert (fixed_after.concurrency, fixed_after.replicas) == (4, 1)
+    argv = cli.plan_eval(fixed_after, NOW).argv
+    assert _flag(argv, "--concurrency") == "4" and _flag(argv, "--replicas") == "1"
+    forwarded = hosts.forwarded_options(fixed_after)
+    assert _flag(forwarded, "--concurrency") == "4" and _flag(forwarded, "--replicas") == "1"
+    assert "--autotune" not in forwarded
+
+    # Partial --concurrency after --autotune still fails validation.
+    partial = _parse(*base, "--autotune", "--concurrency", "4")
+    with pytest.raises(cli.UsageError, match="--concurrency and --replicas must be given together"):
+        cli.dry_run_report(partial, cli.plan_evals(partial, NOW))
+
+
 def test_default_output_directory_is_new_and_names_the_run(home):
     _runtime(home / "sim")
     base = ["eval", "libero", "libero_10", "--policy", "p.py", "--checkpoint", "/ckpt",

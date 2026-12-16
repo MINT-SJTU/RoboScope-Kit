@@ -404,6 +404,7 @@ class BenchmarkAutotuneController:
         self.started_s = 0.0
         self.deadline_s = 0.0
         self.baseline_key = (bounds.gpu_count, bounds.gpu_count)
+        self.max_workers_per_replica: int | None = None
 
     def run(self) -> dict[str, Any]:
         """Tune within budget and atomically persist every candidate transition."""
@@ -616,6 +617,17 @@ class BenchmarkAutotuneController:
                 ),
             )
             health = _concurrency_health(k, output)
+            replicas_meta = (output.get("server") or {}).get("replicas") or {}
+            per_replica_caps = [
+                int(cap["max_workers_per_replica"])
+                for cap in replicas_meta.values()
+                if isinstance(cap, dict) and cap.get("max_workers_per_replica") is not None
+            ]
+            if per_replica_caps:
+                cap = min(per_replica_caps)
+                self.max_workers_per_replica = (
+                    cap if self.max_workers_per_replica is None else min(self.max_workers_per_replica, cap)
+                )
             elapsed_s = self.clock() - candidate_started
             if elapsed_s >= probe_limits.timeout_s:
                 raise ProbeTimedOut(
@@ -739,7 +751,7 @@ class BenchmarkAutotuneController:
     ) -> None:
         candidate["elapsed_s"] = max(0.0, self.clock() - started_s)
         candidate["progress"] = {
-            "completed_episodes": int(progress["episodes"]),
+            "completed_episodes": int(progress["episodes"]) + int(progress.get("excluded_episodes", 0)),
             "expected_episodes": int(progress["total_episodes"]),
             "successes": int(progress["successes"]),
             "failures": int(progress["failures"]),
@@ -870,6 +882,8 @@ def diagonal_strategy(controller: BenchmarkAutotuneController) -> dict[str, Any]
     path: list[dict[str, Any]] = []
     while not limited:
         cap = controller.worker_cap(incumbent)
+        if controller.max_workers_per_replica is not None:
+            cap = min(cap, base * controller.max_workers_per_replica)
         if incumbent.k >= cap:
             stop_reason = f"worker cap {cap} reached"
             break
@@ -903,7 +917,13 @@ def diagonal_strategy(controller: BenchmarkAutotuneController) -> dict[str, Any]
         if g_next > replica_cap:
             stop_reason += f"; replica cap {replica_cap} reached"
             break
-        k_next = max(incumbent.k, min(round(workers_per_replica * g_next), controller.worker_cap(incumbent)))
+        k_cap = controller.worker_cap(incumbent)
+        if controller.max_workers_per_replica is not None:
+            k_cap = min(k_cap, g_next * controller.max_workers_per_replica)
+        k_next = max(incumbent.k, min(round(workers_per_replica * g_next), k_cap))
+        if g_next > k_next and k_next == incumbent.k:
+            stop_reason += f"; worker cap {k_cap} reached before g={g_next}"
+            break
         memory = controller.predicted_memory_limit(incumbent, k_next, g_next)
         if memory is None:
             k_options = [k_next]
@@ -1062,7 +1082,8 @@ def _concurrency_health(k: int, output: dict[str, Any]) -> dict[str, Any]:
         ),
         "worker_failures": len(recovery["worker_failures"]),
         "oom_events": int(recovery["oom_events"]),
-        "completed_episodes": int(result["episodes"]),
+        # Episodes the benchmark's evaluator excluded complete the probe without a record.
+        "completed_episodes": int(result["episodes"]) + int(result.get("excluded_episodes", 0)),
         "expected_episodes": int(result["total_episodes"]),
         "successes": int(result["successes"]),
         "success_rate": float(result["success_rate"]) if result["success_rate"] is not None else None,
