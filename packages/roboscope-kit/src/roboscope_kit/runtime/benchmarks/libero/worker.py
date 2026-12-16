@@ -6,15 +6,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
-from roboscope_kit import EpisodeContext, Observation, PolicyClient
+from roboscope_kit import ActionChunk, EpisodeContext, EpisodeControl, Observation, PolicyClient
 from roboscope_kit.runtime.benchmark import EvaluationRecord, WorkerLoop, WorkItem, WorkResult
 from roboscope_kit.runtime.benchmark.video import VIDEO_MODES, AsyncVideoWriter, FrameRecorder
 
@@ -59,20 +61,29 @@ class TaskRuntime:
     expected_outcome: str | None = None
 
 
+INTERACTIVE_RPC_TIMEOUT_S = 900.0
+
+
 class PolicyActionQueue:
-    def __init__(self, socket_path: Path) -> None:
+    def __init__(self, socket_path: Path, *, interactive: bool = False) -> None:
         self.socket_path = socket_path
+        self.interactive = bool(interactive)
         self.encoding: str | None = None
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.inference_wait_s = 0.0
         self.last_inferred = False
 
+    def _client(self, *, interactive_rpc: bool = False) -> PolicyClient:
+        if self.interactive or interactive_rpc:
+            return PolicyClient(self.socket_path, timeout_s=INTERACTIVE_RPC_TIMEOUT_S)
+        return PolicyClient(self.socket_path)
+
     def reset(self, context: EpisodeContext) -> None:
         self.episode_id = context.episode_id
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.last_inferred = False
-        with PolicyClient(self.socket_path) as client:
+        with self._client() as client:
             client.reset(context)
             self.encoding = getattr(client, "encoding", None)
 
@@ -81,14 +92,59 @@ class PolicyActionQueue:
         if not self.actions.size:
             request = build_observation(self.episode_id, step, observation, task_description)
             started = time.perf_counter()
-            with PolicyClient(self.socket_path) as client:
-                chunk = client.act(request).actions
+            with self._client() as client:
+                result = client.act(request)
                 self.encoding = getattr(client, "encoding", None)
             self.inference_wait_s += time.perf_counter() - started
+            if isinstance(result, EpisodeControl):
+                raise RuntimeError(f"unexpected interactive policy response: {result!r}")
+            chunk = result.actions
             self.actions = chunk.reshape(1, -1) if chunk.ndim == 1 else chunk
         action = self.actions[0].copy()
         self.actions = self.actions[1:]
         return action
+
+    def act_interactive(
+        self,
+        observation: dict,
+        task_description: str,
+        step: int,
+        *,
+        images_omitted: bool,
+        kinematics: dict[str, Any] | None = None,
+    ) -> ActionChunk | EpisodeControl:
+        self.last_inferred = True
+        request = build_observation(
+            self.episode_id,
+            step,
+            observation,
+            task_description,
+            images_omitted=images_omitted,
+            kinematics=kinematics,
+        )
+        started = time.perf_counter()
+        with self._client(interactive_rpc=True) as client:
+            answer = client.act(request)
+            self.encoding = getattr(client, "encoding", None)
+            while isinstance(answer, EpisodeControl) and answer.kind == "wait":
+                poll_started = time.monotonic()
+                answer = client.poll(self.episode_id)
+                self.encoding = getattr(client, "encoding", None)
+                if (
+                    isinstance(answer, EpisodeControl)
+                    and answer.kind == "wait"
+                    and time.monotonic() - poll_started < 0.02
+                ):
+                    time.sleep(0.05)
+        self.inference_wait_s += time.perf_counter() - started
+        return answer
+
+    def episode_outcome(self, outcome: dict[str, Any]) -> None:
+        if not self.episode_id:
+            return
+        with self._client(interactive_rpc=True) as client:
+            client.episode_outcome(self.episode_id, outcome)
+            self.encoding = getattr(client, "encoding", None)
 
     def end_episode(self) -> None:
         if not self.episode_id:
@@ -97,7 +153,7 @@ class PolicyActionQueue:
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.last_inferred = False
-        with PolicyClient(self.socket_path) as client:
+        with self._client() as client:
             client.end_episode(episode_id)
             self.encoding = getattr(client, "encoding", None)
 
@@ -151,6 +207,11 @@ def parse_args() -> argparse.Namespace:
         "--chunk-camera-rendering",
         action="store_true",
         help="skip unconsumed RGB renders inside settle and action chunks",
+    )
+    parser.add_argument(
+        "--interactive-policy",
+        action="store_true",
+        help="enable interactive EpisodeControl (wait/observe/finish) and state-only steps",
     )
     parser.add_argument(
         "--primary-size",
@@ -215,12 +276,10 @@ def build_observation(
     step: int,
     observation: dict,
     task_description: str,
+    *,
+    images_omitted: bool = False,
+    kinematics: dict[str, Any] | None = None,
 ) -> Observation:
-    primary = np.ascontiguousarray(observation["agentview_image"][::-1, ::-1], dtype=np.uint8)
-    wrist = np.ascontiguousarray(
-        observation["robot0_eye_in_hand_image"][::-1, ::-1],
-        dtype=np.uint8,
-    )
     state = np.concatenate(
         (
             _state_vector(observation, "robot0_eef_pos", 3),
@@ -229,17 +288,91 @@ def build_observation(
             _state_vector(observation, "robot0_joint_pos", 7),
         )
     ).astype(np.float32, copy=False)
+    features: dict[str, Any] = {
+        "state.proprioception": state,
+        "language.instruction": task_description,
+    }
+    metadata: dict[str, Any] = {}
+    if images_omitted:
+        metadata["images_omitted"] = True
+    else:
+        features["images.primary"] = np.ascontiguousarray(
+            observation["agentview_image"][::-1, ::-1], dtype=np.uint8
+        )
+        features["images.wrist"] = np.ascontiguousarray(
+            observation["robot0_eye_in_hand_image"][::-1, ::-1],
+            dtype=np.uint8,
+        )
+    if kinematics is not None:
+        metadata["libero_kinematics"] = kinematics
     return Observation(
         episode_id=episode_id,
         step=step,
         timestamp_s=time.time(),
-        features={
-            "images.primary": primary,
-            "images.wrist": wrist,
-            "state.proprioception": state,
-            "language.instruction": task_description,
-        },
+        features=features,
+        metadata=metadata,
     )
+
+
+def _extract_libero_kinematics(env: object, step: int, max_steps: int) -> dict[str, Any]:
+    """Read non-privileged robot kinematics/controller state for interactive LIBERO policies."""
+    info: dict[str, Any] = {"step": step, "max_steps": max_steps}
+    rs_env = getattr(env, "env", None)
+    sim = getattr(rs_env, "sim", None)
+    robots = getattr(rs_env, "robots", None)
+    if sim is None or not robots:
+        return info
+    robot = robots[0]
+    try:
+        base_id = sim.model.body_name2id("robot0_base")
+        info["base_pos"] = np.asarray(sim.data.body_xpos[base_id], dtype=np.float64).tolist()
+        info["base_rot"] = np.asarray(sim.data.body_xmat[base_id], dtype=np.float64).reshape(3, 3).tolist()
+    except Exception:  # noqa: BLE001
+        pass
+    ctrl = getattr(robot, "controller", None)
+    eef_name = getattr(ctrl, "eef_name", None)
+    if eef_name is not None:
+        try:
+            info["eef_vel"] = np.asarray(sim.data.get_site_xvelp(eef_name), dtype=np.float64).tolist()
+            info["eef_ang_vel"] = np.asarray(sim.data.get_site_xvelr(eef_name), dtype=np.float64).tolist()
+        except Exception:  # noqa: BLE001
+            pass
+    gripper = getattr(robot, "gripper", None)
+    current_action = getattr(gripper, "current_action", None)
+    if current_action is not None:
+        with contextlib.suppress(Exception):
+            info["gripper_opening"] = float(current_action[0])
+    try:
+        joint_positions = sim.data.qpos[robot._ref_joint_pos_indexes]
+        lower_limits, upper_limits = sim.model.jnt_range[robot._ref_joint_indexes].T
+        info["joint_margin"] = float(
+            np.min(np.minimum(joint_positions - lower_limits, upper_limits - joint_positions))
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    if ctrl is not None and getattr(ctrl, "uncoupling", False) and getattr(ctrl, "use_delta", True):
+        try:
+            from robosuite.utils.control_utils import opspace_matrices
+
+            lambda_full, lambda_pos, lambda_ori, _ = opspace_matrices(
+                ctrl.mass_matrix, ctrl.J_full, ctrl.J_pos, ctrl.J_ori
+            )
+            block_inertia = np.zeros((6, 6), dtype=np.float64)
+            block_inertia[:3, :3] = lambda_pos
+            block_inertia[3:, 3:] = lambda_ori
+            raw_scale = getattr(ctrl, "output_max", None)
+            scale = np.asarray(raw_scale, dtype=np.float64).reshape(-1) if raw_scale is not None else None
+            if scale is None or scale.size != 6 or not np.all(np.isfinite(scale)) or np.any(scale <= 0):
+                scale = np.array([0.05] * 3 + [0.5] * 3, dtype=np.float64)
+            coupling = np.linalg.solve(lambda_full, block_inertia) * (scale[None, :] / scale[:, None])
+            if np.all(np.isfinite(coupling)):
+                info["osc_coupling"] = coupling.tolist()
+            kd_over_kp = float(ctrl.kd[0] / ctrl.kp[0])
+            if np.isfinite(kd_over_kp):
+                info["osc_kd_over_kp"] = kd_over_kp
+        except Exception:  # noqa: BLE001
+            pass
+    return info
 
 
 def _state_vector(observation: dict, name: str, expected: int) -> np.ndarray:
@@ -413,6 +546,7 @@ def run_episode(
     save_frames: bool,
     absolute_actions: bool = False,
     chunk_camera_rendering: bool = False,
+    interactive: bool = False,
     camera_counters: dict[str, int] | None = None,
     tracer: LiberoEpisodeTracer | None = None,
     replay_counters: dict[str, float] | None = None,
@@ -430,6 +564,19 @@ def run_episode(
             metadata={"episode_index": episode_index, "instruction": runtime.task_description},
         )
     )
+    final_success = False
+    final_steps = 0
+
+    def _close_episode() -> None:
+        try:
+            if interactive:
+                policy.episode_outcome(
+                    {"success": bool(final_success), "steps": int(final_steps), "max_steps": int(max_steps)}
+                )
+        finally:
+            policy.end_episode()
+
+    primary: BaseException | None = None
     try:
         _reset(runtime)
         observation = runtime.env.set_init_state(runtime.initial_states[episode_index])
@@ -447,7 +594,10 @@ def run_episode(
             set_delta_control(runtime.env, True)
 
         # Videos keep the camera gate: with it, a video holds the frames rendered for policy requests.
-        gate_enabled = chunk_camera_rendering and tracer is None
+        # LIBERO-Plus sensor-noise tasks apply corruptions inside env.step() after _sensor() runs, so
+        # interactive mode skips camera gating whenever env.noise is non-zero to preserve noise frames.
+        interactive_gate = interactive and not bool(getattr(runtime.env, "noise", 0))
+        gate_enabled = (chunk_camera_rendering or interactive_gate) and tracer is None
         cameras = ChunkCameraGate()
         recorded_renders = -1
         try:
@@ -459,12 +609,74 @@ def run_episode(
                     if task_done or runtime.env.env.done:
                         if tracer is not None:
                             tracer.start(observation)
-                        return bool(task_done), 0, time.perf_counter() - started, frames
+                        final_success = bool(task_done)
+                        final_steps = 0
+                        return final_success, 0, time.perf_counter() - started, frames
                 if absolute_actions:
                     set_delta_control(runtime.env, False)
 
                 if tracer is not None:
                     tracer.start(observation)
+
+                if interactive:
+                    action_step = 0
+                    need_images = True
+                    rendered_step: int | None = 0
+                    while action_step < max_steps:
+                        if (
+                            save_frames
+                            and need_images
+                            and (not gate_enabled or cameras.renders != recorded_renders)
+                        ):
+                            recorder.append(observation["agentview_image"])
+                            recorded_renders = cameras.renders
+                        kinematics = _extract_libero_kinematics(runtime.env, action_step, max_steps)
+                        answer = policy.act_interactive(
+                            observation,
+                            runtime.task_description,
+                            action_step,
+                            images_omitted=not need_images,
+                            kinematics=kinematics,
+                        )
+                        if isinstance(answer, EpisodeControl):
+                            if answer.kind == "finish":
+                                break
+                            if answer.kind == "observe":
+                                if rendered_step != action_step and gate_enabled:
+                                    observation = cameras.render_current(runtime.env, observation)
+                                    rendered_step = action_step
+                                need_images = True
+                                continue
+                            raise RuntimeError(f"unexpected interactive policy response: {answer.kind!r}")
+                        raw_actions = np.asarray(answer.actions)
+                        chunk = raw_actions.reshape(1, -1) if raw_actions.ndim == 1 else raw_actions
+                        chunk_len = int(chunk.shape[0])
+                        observe_after = bool(answer.observe_images)
+                        done = False
+                        for idx in range(chunk_len):
+                            if action_step >= max_steps:
+                                break
+                            is_last = idx + 1 == chunk_len or action_step + 1 >= max_steps
+                            if gate_enabled:
+                                cameras.required = observe_after if is_last else False
+                            action = chunk[idx].copy()
+                            observation, _reward, task_done, _info = runtime.env.step(action)
+                            rendered_step = action_step + 1 if (gate_enabled and cameras.required) else None
+                            if tracer is not None:
+                                tracer.record(action_step, action, observation, idx == 0)
+                            action_step += 1
+                            final_steps = action_step
+                            if task_done or runtime.env.env.done:
+                                final_success = bool(task_done)
+                                done = True
+                                break
+                        if done:
+                            return final_success, final_steps, time.perf_counter() - started, frames
+                        need_images = observe_after
+                    final_success = False
+                    final_steps = action_step
+                    return final_success, final_steps, time.perf_counter() - started, frames
+
                 for action_step in range(max_steps):
                     if save_frames and (not gate_enabled or cameras.renders != recorded_renders):
                         recorder.append(observation["agentview_image"])
@@ -483,15 +695,31 @@ def run_episode(
                             getattr(policy, "last_inferred", False),
                         )
                     if task_done or runtime.env.env.done:
-                        return bool(task_done), action_step + 1, time.perf_counter() - started, frames
+                        final_success = bool(task_done)
+                        final_steps = action_step + 1
+                        return final_success, final_steps, time.perf_counter() - started, frames
         finally:
             if camera_counters is not None:
                 camera_counters["camera_renders"] += cameras.renders
                 camera_counters["camera_renders_skipped"] += cameras.skipped
 
+        final_success = False
+        final_steps = max_steps
         return False, max_steps, time.perf_counter() - started, frames
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
-        policy.end_episode()
+        if interactive:
+            if primary is not None:
+                try:
+                    _close_episode()
+                except BaseException as cleanup:
+                    raise primary from cleanup
+            else:
+                _close_episode()
+        else:
+            policy.end_episode()
 
 
 def run_chunk(
@@ -525,6 +753,7 @@ def run_chunk(
                 save_frames=videos is not None and videos.records,
                 absolute_actions=args.action_representation == LIBERO_ABSOLUTE_ACTION,
                 chunk_camera_rendering=args.chunk_camera_rendering,
+                interactive=bool(getattr(args, "interactive_policy", False)),
                 camera_counters=camera_counters,
                 tracer=tracer,
                 replay_counters=replay,
@@ -586,7 +815,16 @@ def run_chunk(
             "elapsed_s": time.perf_counter() - started,
             "inference_wait_s": policy.inference_wait_s - inference_wait_before,
             "policy_encoding": policy.encoding,
-            "chunk_camera_rendering": args.chunk_camera_rendering and trace_dir is None,
+            "chunk_camera_rendering": bool(
+                (
+                    args.chunk_camera_rendering
+                    or (
+                        getattr(args, "interactive_policy", False)
+                        and not getattr(runtime.env, "noise", 0)
+                    )
+                )
+                and trace_dir is None
+            ),
             **camera_counters,
             **replay_totals,
         },
@@ -602,7 +840,7 @@ def main() -> None:
     from libero.libero import benchmark
 
     task_suite = benchmark.get_benchmark_dict()[args.suite]()
-    policy = PolicyActionQueue(args.policy_socket)
+    policy = PolicyActionQueue(args.policy_socket, interactive=args.interactive_policy)
     videos = create_video_writer(args)
     runtime: TaskRuntime | None = None
 

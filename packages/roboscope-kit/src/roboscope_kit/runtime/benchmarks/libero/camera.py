@@ -81,21 +81,36 @@ class ChunkCameraGate:
         self.required = True
         self.renders = 0
         self.skipped = 0
+        self._originals: dict[str, Any] = {}
+        self._cached: dict[str, np.ndarray] = {}
 
-    def _make_sensor(self, original: Any, initial_image: np.ndarray) -> Any:
-        cached = initial_image
+    def _make_sensor(self, name: str, original: Any, initial_image: np.ndarray) -> Any:
+        self._cached[name] = initial_image
 
         @wraps(original)
         def sample(obs_cache: Any) -> np.ndarray:
-            nonlocal cached
             if self.required:
-                cached = original(obs_cache)
+                self._cached[name] = original(obs_cache)
                 self.renders += 1
             else:
                 self.skipped += 1
-            return cached
+            return self._cached[name]
 
         return sample
+
+    def render_current(self, env: Any, observation: Mapping[str, Any]) -> dict[str, Any]:
+        """Render fresh camera frames at the current physics state without stepping or advancing clocks."""
+        updated = dict(observation)
+        if not self._originals:
+            return updated
+        obs_cache = getattr(getattr(env, "env", None), "_obs_cache", None)
+        cache_arg = obs_cache if isinstance(obs_cache, dict) else {}
+        for name, original in self._originals.items():
+            image = original(cache_arg)
+            self._cached[name] = image
+            self.renders += 1
+            updated[name] = image
+        return updated
 
     @contextmanager
     def install(
@@ -115,12 +130,16 @@ class ChunkCameraGate:
         observables = getattr(getattr(env, "env", None), "_observables", None)
         _verify_camera_observables(observables, observation)
         originals = {name: observables[name]._sensor for name in CAMERA_OBSERVATIONS}
+        self._originals = originals
+        self._cached = {}
 
         try:
             for name, original in originals.items():
-                observables[name]._sensor = self._make_sensor(original, observation[name])
+                observables[name]._sensor = self._make_sensor(name, original, observation[name])
             yield
         finally:
             self.required = True
+            self._originals = {}
+            self._cached = {}
             for name, original in originals.items():
                 observables[name]._sensor = original

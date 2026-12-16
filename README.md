@@ -131,6 +131,9 @@ Start from an existing `Policy` for these models and frameworks:
 | [robomimic model zoo](https://robomimic.github.io/docs/model_zoo/robomimic_v0.1.html) | robomimic | [`examples/robomimic/`](examples/robomimic/README.md) |
 | [RT-1-X](https://github.com/google-deepmind/open_x_embodiment) | SimplerEnv | [`examples/rt1/`](examples/rt1/README.md) |
 | [GR00T N1.7](https://github.com/NVIDIA/Isaac-GR00T) | RoboInF | [`examples/roboinf/`](examples/roboinf/README.md) |
+| [PEAR](https://github.com/mit-han-lab/pear) & [TurboRUA](https://github.com/Littleor/TurboRUA) (RUA) | LIBERO, LIBERO-Plus, LIBERO-Pro | [`examples/pear/`](examples/pear/README.md) |
+| [Fast-RUA](https://github.com/roboterax/Fast-RUA) (RUA) | RoboDojo | [`examples/fast_rua/`](examples/fast_rua/README.md) |
+| [HexaShell](https://github.com/HexaFuture/HexaShell) / [PyRUA-Lean](https://github.com/DAGroup-PKU/PyRUA-Lean) (RUA) | RoboDojo | [`examples/hexashell/`](examples/hexashell/README.md), [`examples/pyrua_lean/`](examples/pyrua_lean/README.md) |
 
 ## Results
 

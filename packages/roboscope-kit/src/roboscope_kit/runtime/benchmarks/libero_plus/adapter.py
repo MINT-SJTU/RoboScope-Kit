@@ -125,6 +125,8 @@ class LiberoPlusBenchmarkAdapter:
             )
             if self.config.max_videos is not None:
                 command += ("--max-videos", str(self.config.max_videos))
+        if getattr(context.execution_contract, "interactive", False):
+            command += ("--interactive-policy",)
         image_sizes = context.execution_contract.image_sizes
         for feature, flag in (("images.primary", "--primary-size"), ("images.wrist", "--wrist-size")):
             if feature in image_sizes:
