@@ -37,6 +37,7 @@ VIDEOS_DIR = "videos"
 # Benchmarks whose Workers record with this module; --videos is refused for the others.
 VIDEO_BENCHMARKS = frozenset({
     BenchmarkName.LIBERO, BenchmarkName.LIBERO_PLUS, BenchmarkName.LIBERO_PRO,
+    BenchmarkName.VLA_ARENA,
     BenchmarkName.ROBOTWIN, BenchmarkName.ROBOCASA, BenchmarkName.ROBOCASA365,
 })
 VIDEO_FPS = 10
