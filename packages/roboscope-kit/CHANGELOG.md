@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- Opt-in LIBERO diagnostic replay (`roboscope replay libero <suite> --replay-manifest <file>`, `roboscope_kit.runtime.benchmarks.libero.replay`): work items may supply a SHA-256-verified custom initial state (`init_state`: `.npy`/`.npz`/`.hdf5` path + index), per-item `settle_steps` (including `0`) and `max_steps` overrides, and a SHA-256-verified Policy-free `action_tape` (preserving `float32`/`float64` precision through `env.step`). Adds `--no-render` to run LIBERO's headless `ControlEnv` without OpenGL/EGL or camera rendering for tape replay. Every record and result produced with any diagnostic option is marked `diagnostic: true` (with `diagnostic_reasons` and `final_state` digests), written to `diagnostic_result` without `official_result`, and refused by official aggregation (`LiberoBenchmarkAdapter.aggregate`, `LiberoPlusBenchmarkAdapter.aggregate`, `aggregate_standard_results`) and shard merging (`roboscope merge`, `merge_shard_results`). Default `roboscope eval` behavior is unchanged.
+
 ## 0.15.0 - 2026-12-20
 
 ### Added
