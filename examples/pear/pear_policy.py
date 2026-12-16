@@ -36,6 +36,7 @@ import numpy as np
 from PIL import Image
 
 from roboscope_kit import (
+    ANY_SIZE,
     ActionChunk,
     EpisodeContext,
     EpisodeControl,
@@ -337,6 +338,7 @@ class _KitBridge:
         self._obs_has_images = False
         self._pending: ActionChunk | EpisodeControl | None = None
         self._finished = False
+        self._error: BaseException | None = None
         self._verdict: dict[str, Any] | None = None
         self._abandoned = False
         self.obs_full = 0
@@ -363,6 +365,8 @@ class _KitBridge:
         deadline = time.monotonic() + self.poll_s
         with self._cv:
             while True:
+                if self._error is not None:
+                    raise self._error
                 if self._pending is not None:
                     cmd, self._pending = self._pending, None
                     self._cv.notify_all()
@@ -374,6 +378,13 @@ class _KitBridge:
                     self.waits += 1
                     return EpisodeControl("wait")
                 self._cv.wait(left)
+
+    def fail(self, exc: BaseException) -> None:
+        with self._cv:
+            if self._error is None:
+                self._error = exc
+            self._pending = None
+            self._cv.notify_all()
 
     def conclude(self, verdict: dict[str, Any]) -> None:
         with self._cv:
@@ -497,8 +508,8 @@ class PearPolicy(Policy):
             interactive_benchmarks=LIBERO_BENCHMARKS,
             max_workers_per_replica=1,
             image_sizes={
-                "images.primary": ((size, size),),
-                "images.wrist": ((size, size),),
+                "images.primary": ((size, size), ANY_SIZE),
+                "images.wrist": ((size, size), ANY_SIZE),
             },
             policy_name=self.args.policy_name,
         )
@@ -645,8 +656,9 @@ class PearPolicy(Policy):
         except _EpisodeOver:
             if self._episode_stats["end_reason"] == "running":
                 self._episode_stats["end_reason"] = "env_ended"
-        except Exception as exc:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001
             self._episode_stats["end_reason"] = f"error: {type(exc).__name__}: {exc}"
+            bridge.fail(exc)
         finally:
             bridge.finish()
 

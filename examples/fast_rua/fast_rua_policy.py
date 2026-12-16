@@ -142,6 +142,7 @@ class _KitBridge:
         self._obs_has_images = False
         self._pending: ActionChunk | EpisodeControl | None = None
         self._finished = False
+        self._error: BaseException | None = None
         self._verdict: dict[str, Any] | None = None
         self._abandoned = False
         self.obs_full_count = 0
@@ -178,6 +179,8 @@ class _KitBridge:
         deadline = time.monotonic() + self.poll_s
         with self._cv:
             while True:
+                if self._error is not None:
+                    raise self._error
                 if self._pending is not None:
                     cmd, self._pending = self._pending, None
                     self._cv.notify_all()
@@ -189,6 +192,13 @@ class _KitBridge:
                     self.waits += 1
                     return EpisodeControl("wait")
                 self._cv.wait(left)
+
+    def fail(self, exc: BaseException) -> None:
+        with self._cv:
+            if self._error is None:
+                self._error = exc
+            self._pending = None
+            self._cv.notify_all()
 
     def conclude(self, verdict: dict[str, Any]) -> None:
         with self._cv:
@@ -429,11 +439,21 @@ class FastRUAPolicy(Policy):
         )
 
     def _run_episode(self, bridge: _KitBridge, info: dict[str, Any], ep_dir: Path) -> None:
-        from rua_harness.runtime.episode import Episode
+        try:
+            from rua_harness.motion.driver import EpisodeOver
+            from rua_harness.runtime.episode import Episode
 
-        session = _make_session(bridge, info)
-        settings = self._build_settings()
-        Episode(session, settings, ep_dir).run()
+            try:
+                session = _make_session(bridge, info)
+                settings = self._build_settings()
+                Episode(session, settings, ep_dir).run()
+            except EpisodeOver:
+                pass
+        except BaseException as exc:  # noqa: BLE001
+            if not bridge.over:
+                bridge.fail(exc)
+        finally:
+            bridge.finish()
 
     def _ensure_started(self, obs_dict: dict[str, Any]) -> None:
         if self._thread is not None or self._bridge is None:

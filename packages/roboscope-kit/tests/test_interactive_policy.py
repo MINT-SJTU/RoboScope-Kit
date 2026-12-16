@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from roboscope_kit import (
+    ANY_SIZE,
     ActionChunk,
     BenchmarkName,
     EpisodeContext,
@@ -32,8 +33,9 @@ from roboscope_kit import (
     SessionContext,
     get_benchmark_spec,
 )
+from roboscope_kit.benchmark_specs import benchmark_camera_support
 from roboscope_kit.client import PolicyRemoteError
-from roboscope_kit.policy import PolicyExecutionContract
+from roboscope_kit.policy import PolicyExecutionContract, negotiate_policy_action_contract
 from roboscope_kit.runtime.benchmark.adapters import WorkerContext
 from roboscope_kit.runtime.benchmark.autotune import (
     AutotuneBounds,
@@ -1065,9 +1067,31 @@ def test_pear_and_fast_rua_example_helpers(tmp_path: Path) -> None:
     )
     assert pear_caps.interactive_benchmarks == ("libero", "libero_plus", "libero_pro")
     assert pear_caps.image_sizes == {
-        "images.primary": ((512, 512),),
-        "images.wrist": ((512, 512),),
+        "images.primary": ((512, 512), ANY_SIZE),
+        "images.wrist": ((512, 512), ANY_SIZE),
     }
+
+    for bench, suite in (
+        (BenchmarkName.LIBERO, "libero_spatial"),
+        (BenchmarkName.LIBERO_PRO, "libero_spatial_object"),
+    ):
+        spec = get_benchmark_spec(bench, suite)
+        contract = negotiate_policy_action_contract(
+            spec, pear_caps, camera_support=benchmark_camera_support(spec)
+        )
+        assert contract.interactive is True
+        assert contract.image_sizes == {
+            "images.primary": (512, 512),
+            "images.wrist": (512, 512),
+        }
+
+    plus_spec = get_benchmark_spec(BenchmarkName.LIBERO_PLUS, "libero_spatial")
+    plus_contract = negotiate_policy_action_contract(
+        plus_spec, pear_caps, camera_support=benchmark_camera_support(plus_spec)
+    )
+    assert plus_contract.interactive is True
+    assert "images.primary" not in plus_contract.image_sizes
+    assert plus_contract.image_sizes == {"images.wrist": (512, 512)}
 
     # FastRUAPolicy.load() validates RoboDojo capabilities
     fake_fast_rua = tmp_path / "Fast-RUA"
@@ -1179,3 +1203,235 @@ def test_pear_and_fast_rua_example_helpers(tmp_path: Path) -> None:
     assert "depth" not in converted["vision"]["cam_head"]
     assert "approximate_depth" not in converted["vision"]["cam_left_wrist"]
     assert converted["additional_info"]["rua_harness"]["step_limit"] == 200
+
+
+def test_libero_worker_interactive_disables_camera_gate_for_noisy_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from roboscope_kit.runtime.benchmarks.libero import camera as libero_camera
+    from roboscope_kit.runtime.benchmarks.libero import worker as libero_worker
+
+    monkeypatch.setattr(libero_camera, "_verify_robosuite_version", lambda: None)
+
+    class _NoisyLiberoPlusEnv:
+        noise = 1  # Mirrors LIBERO-Plus ControlEnv post-step sensor corruption flag.
+
+        def __init__(self) -> None:
+            self.env = type("_Inner", (), {"done": False, "_observables": {}, "sim": None, "robots": []})()
+            self.step_calls = 0
+
+        def _make_obs(self, *, noisy: bool) -> dict[str, np.ndarray]:
+            pixel = 222 if noisy else 11
+            return {
+                "agentview_image": np.full((8, 8, 3), pixel, dtype=np.uint8),
+                "robot0_eye_in_hand_image": np.full((8, 8, 3), 33, dtype=np.uint8),
+                "robot0_eef_pos": np.array([0.0, 0.0, 1.0], dtype=np.float32),
+                "robot0_eef_quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+                "robot0_gripper_qpos": np.array([0.04, -0.04], dtype=np.float32),
+                "robot0_joint_pos": np.zeros(7, dtype=np.float32),
+            }
+
+        def reset(self) -> None:
+            pass
+
+        def set_init_state(self, _state: Any) -> dict[str, np.ndarray]:
+            return self._make_obs(noisy=False)
+
+        def step(self, _action: Any):
+            self.step_calls += 1
+            return self._make_obs(noisy=True), 0.0, False, {}
+
+    class _PolicyQueue:
+        def __init__(self) -> None:
+            self.seen_pixels: list[int] = []
+            self.seen_omitted: list[bool] = []
+            self._answers = iter(
+                [
+                    ActionChunk(np.zeros(7, dtype=np.float32), observe_images=False),
+                    EpisodeControl("observe"),
+                    EpisodeControl("finish"),
+                ]
+            )
+
+        def reset(self, _ctx: EpisodeContext) -> None:
+            pass
+
+        def act_interactive(
+            self,
+            obs: dict,
+            _desc: str,
+            _step: int,
+            *,
+            images_omitted: bool,
+            kinematics: dict[str, Any] | None = None,
+        ):
+            del kinematics
+            self.seen_omitted.append(images_omitted)
+            self.seen_pixels.append(int(obs["agentview_image"][0, 0, 0]))
+            return next(self._answers)
+
+        def episode_outcome(self, _outcome: dict[str, Any]) -> None:
+            pass
+
+        def end_episode(self) -> None:
+            pass
+
+    runtime = libero_worker.TaskRuntime(
+        task_id=0,
+        task_description="pick up the bowl",
+        initial_states=np.zeros((1, 1), dtype=np.float32),
+        env=_NoisyLiberoPlusEnv(),
+    )
+    queue = _PolicyQueue()
+    counters = {"camera_renders": 0, "camera_renders_skipped": 0}
+    success, steps, _elapsed, _frames = libero_worker.run_episode(
+        runtime,
+        queue,  # type: ignore[arg-type]
+        0,
+        max_steps=5,
+        settle_steps=1,
+        save_frames=False,
+        interactive=True,
+        camera_counters=counters,
+    )
+    assert success is False
+    assert steps == 1
+    assert counters == {"camera_renders": 0, "camera_renders_skipped": 0}
+    assert queue.seen_omitted == [False, True, False]
+    assert queue.seen_pixels == [222, 222, 222]
+
+
+def test_pear_and_fast_rua_propagate_episode_thread_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    for subdir in ("examples/pear", "examples/fast_rua"):
+        path = str(repo_root / subdir)
+        if path not in sys.path:
+            sys.path.insert(0, path)
+
+    import fast_rua_policy
+    import pear_policy
+
+    def _pear_obs() -> Observation:
+        return Observation(
+            episode_id="ep-1",
+            step=0,
+            features={
+                "images.primary": np.zeros((8, 8, 3), dtype=np.uint8),
+                "images.wrist": np.zeros((8, 8, 3), dtype=np.uint8),
+                "state.proprioception": np.zeros(16, dtype=np.float32),
+                "language.instruction": "pick up the bowl",
+            },
+            metadata={
+                "libero_kinematics": {
+                    "base_pos": [0.0, 0.0, 0.0],
+                    "base_rot": np.eye(3).tolist(),
+                    "eef_vel": [0.0, 0.0, 0.0],
+                    "eef_ang_vel": [0.0, 0.0, 0.0],
+                    "gripper_opening": 1.0,
+                    "joint_margin": 1.0,
+                }
+            },
+        )
+
+    # 1. PEAR infrastructure/HTTP errors must propagate instead of silently ending the episode.
+    pear_err = pear_policy.PearPolicy(
+        pear_policy.parse_args(["--output-dir", str(tmp_path / "pear-err"), "--poll-s", "0.5"])
+    )
+    pear_err.load(
+        SessionContext(
+            session_id="s-pear-err",
+            checkpoint_path=str(tmp_path),
+            benchmark=get_benchmark_spec(BenchmarkName.LIBERO, "libero_spatial"),
+        )
+    )
+    monkeypatch.setattr(
+        pear_policy,
+        "call_openai_chat",
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("vLLM 503 unavailable")),
+    )
+    pear_err.reset(EpisodeContext(episode_id="ep-1", task_id="task-0"))
+    with pytest.raises(RuntimeError, match="vLLM 503 unavailable"):
+        pear_err.act(_pear_obs())
+    pear_err.end_episode("ep-1")
+
+    # 2. PEAR invalid model JSON output still ends the episode cleanly as a normal failure.
+    pear_invalid = pear_policy.PearPolicy(
+        pear_policy.parse_args(["--output-dir", str(tmp_path / "pear-invalid"), "--poll-s", "0.5"])
+    )
+    pear_invalid.load(
+        SessionContext(
+            session_id="s-pear-invalid",
+            checkpoint_path=str(tmp_path),
+            benchmark=get_benchmark_spec(BenchmarkName.LIBERO, "libero_spatial"),
+        )
+    )
+    monkeypatch.setattr(
+        pear_policy,
+        "call_openai_chat",
+        lambda **_kwargs: ("not valid json", "", {"prompt_tokens": 1, "completion_tokens": 1}),
+    )
+    pear_invalid.reset(EpisodeContext(episode_id="ep-1", task_id="task-0"))
+    cmd = pear_invalid.act(_pear_obs())
+    assert isinstance(cmd, EpisodeControl)
+    assert cmd.kind == "finish"
+    assert pear_invalid._episode_stats["invalid_turns"] == 1
+    pear_invalid.end_episode("ep-1")
+
+    # 3. FastRUAPolicy thread exceptions must propagate instead of hanging in wait loops.
+    fake_fast_rua = tmp_path / "Fast-RUA"
+    pkg_dir = fake_fast_rua / "harness" / "src" / "rua_harness"
+    (pkg_dir / "motion").mkdir(parents=True)
+    (pkg_dir / "runtime").mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "motion" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "motion" / "driver.py").write_text(
+        "class EpisodeOver(Exception):\n    pass\n", encoding="utf-8"
+    )
+    (pkg_dir / "runtime" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "runtime" / "episode.py").write_text(
+        "class Episode:\n    def __init__(self, *_a, **_kw): pass\n    def run(self): pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        fast_rua_policy,
+        "_make_session",
+        lambda _bridge, _info: (_ for _ in ()).throw(RuntimeError("bad fast-rua settings")),
+    )
+    fast_rua = fast_rua_policy.FastRUAPolicy(
+        fast_rua_policy.parse_args(
+            [
+                "--fast-rua-dir",
+                str(fake_fast_rua),
+                "--output-dir",
+                str(tmp_path / "fast-rua-err"),
+                "--poll-s",
+                "0.5",
+            ]
+        )
+    )
+    fast_rua.load(
+        SessionContext(
+            session_id="s-fast-rua-err",
+            checkpoint_path=str(tmp_path),
+            benchmark=get_benchmark_spec(BenchmarkName.ROBODOJO, "arx_x5"),
+        )
+    )
+    fast_rua.reset(EpisodeContext(episode_id="ep-1", task_id="task-0"))
+    fast_rua_obs = Observation(
+        episode_id="ep-1",
+        step=0,
+        features={
+            "images.head": np.zeros((4, 4, 3), dtype=np.uint8),
+            "images.left_wrist": np.zeros((4, 4, 3), dtype=np.uint8),
+            "images.right_wrist": np.zeros((4, 4, 3), dtype=np.uint8),
+            "state.joints": np.zeros(14, dtype=np.float32),
+            "state.ee_pose": np.zeros(14, dtype=np.float32),
+            "language.instruction": "stack blocks",
+        },
+        metadata={"robodojo_status": {"step": 0, "step_limit": 200}},
+    )
+    with pytest.raises(RuntimeError, match="bad fast-rua settings"):
+        fast_rua.act(fast_rua_obs)
+    fast_rua.end_episode("ep-1")

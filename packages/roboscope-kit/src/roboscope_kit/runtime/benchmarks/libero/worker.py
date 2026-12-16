@@ -568,7 +568,10 @@ def run_episode(
             set_delta_control(runtime.env, True)
 
         # Videos keep the camera gate: with it, a video holds the frames rendered for policy requests.
-        gate_enabled = (chunk_camera_rendering or interactive) and tracer is None
+        # LIBERO-Plus sensor-noise tasks apply corruptions inside env.step() after _sensor() runs, so
+        # disable camera gating whenever env.noise is non-zero to preserve authentic corrupted frames.
+        has_post_step_noise = bool(getattr(runtime.env, "noise", 0))
+        gate_enabled = (chunk_camera_rendering or interactive) and tracer is None and not has_post_step_noise
         cameras = ChunkCameraGate()
         recorded_renders = -1
         try:
