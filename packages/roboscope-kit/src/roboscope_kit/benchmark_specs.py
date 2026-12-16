@@ -17,6 +17,7 @@ class BenchmarkName(str, Enum):  # noqa: UP042 -- benchmark environments include
     LIBERO = "libero"
     LIBERO_PLUS = "libero_plus"
     LIBERO_PRO = "libero_pro"
+    LIBERO_MAX = "libero_max"
     ROBOCASA = "robocasa"
     ROBOCASA365 = "robocasa365"
     ROBOTWIN = "robotwin"
@@ -131,6 +132,11 @@ class LiberoPlusBenchmarkDefinition(LiberoBenchmarkDefinition):
 class LiberoProBenchmarkDefinition(LiberoBenchmarkDefinition):
     name = BenchmarkName.LIBERO_PRO
     protocol_version = "libero-pro-v1"
+
+
+class LiberoMaxBenchmarkDefinition(LiberoBenchmarkDefinition):
+    name = BenchmarkName.LIBERO_MAX
+    protocol_version = "libero-max-v1"
 
 
 class ManiSkillBenchmarkDefinition(BenchmarkDefinition):
@@ -657,6 +663,7 @@ _DEFINITIONS: dict[BenchmarkName, BenchmarkDefinition] = {
         LiberoBenchmarkDefinition(),
         LiberoPlusBenchmarkDefinition(),
         LiberoProBenchmarkDefinition(),
+        LiberoMaxBenchmarkDefinition(),
 
 
         ManiSkillBenchmarkDefinition(),
@@ -795,6 +802,17 @@ def benchmark_camera_support(
             min_size=LIBERO_MIN_IMAGE_SIZE,
             max_size=maximum,
         )
+    elif benchmark.name == BenchmarkName.LIBERO_MAX.value:
+        # Upstream LIBERO-MAX renders both cameras at one square resolution, and 70% of its cases run on
+        # LIBERO-Plus where the primary-view corruptions require square sizes up to 256x256.
+        for feature in ("images.primary", "images.wrist"):
+            table[feature] = CameraSupport(
+                canonical=LIBERO_CANONICAL_IMAGE_SIZE,
+                min_size=LIBERO_MIN_IMAGE_SIZE,
+                max_size=LIBERO_PLUS_PRIMARY_MAX_IMAGE_SIZE,
+                square=True,
+                size_group="libero_max",
+            )
     elif benchmark.name == BenchmarkName.MANISKILL.value and protocol:
         # Imported here because the ManiSkill runtime imports this module; the profile module reads
         # the manifest protocol without the simulator.

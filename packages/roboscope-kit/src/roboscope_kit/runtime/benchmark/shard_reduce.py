@@ -167,6 +167,8 @@ def _merge_official(benchmark: str, partials: Sequence[Mapping[str, Any]]) -> di
         return merge_task_results(list(partials))
     if benchmark == "roboinf":
         return _merge_roboinf_results(partials)
+    if benchmark == "libero_max":
+        return _merge_libero_max_results(partials)
     raise ValueError(f"no shard reducer for benchmark {benchmark!r}")
 
 
@@ -222,6 +224,91 @@ def _merge_roboinf_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, A
         "macro_TR": mean(row["TR"] for row in tasks.values()),
         "macro_JR": mean(row["JR"] for row in tasks.values()),
     }
+
+
+def _libero_max_partial_counts(
+    partial: Mapping[str, Any],
+) -> tuple[str, int, int, dict[tuple[str, str, str], tuple[int, int, int, int, int, int]]]:
+    from roboscope_kit.runtime.benchmarks.libero_max.protocol import (
+        LIBERO_MAX_BASE_SUITES,
+        LIBERO_MAX_EVENTS,
+        LIBERO_MAX_SOURCES,
+        LIBERO_MAX_TRACKS,
+    )
+
+    if partial.get("partial") is not True or partial.get("formal") is not False:
+        raise ValueError("LIBERO-Max shard official_result is not a partial aggregate")
+    track = partial.get("track")
+    if not isinstance(track, str) or track not in LIBERO_MAX_TRACKS:
+        raise ValueError(f"LIBERO-Max shard track is invalid: {track!r}")
+    expected_formal = LIBERO_MAX_TRACKS[track].expected_cases
+    expected_cases = require_count(partial.get("expected_cases"), "LIBERO-Max expected_cases", minimum=1)
+    formal_target = require_count(partial.get("formal_target"), "LIBERO-Max formal_target", minimum=1)
+    if formal_target != expected_formal:
+        raise ValueError(
+            f"LIBERO-Max shard formal_target {formal_target} disagrees with track {track!r} "
+            f"({expected_formal})"
+        )
+    raw_cells = partial.get("cells")
+    if not isinstance(raw_cells, Mapping):
+        raise ValueError("LIBERO-Max shard cells must be an object")
+    parsed: dict[tuple[str, str, str], tuple[int, int, int, int, int, int]] = {}
+    for cell_key, row in raw_cells.items():
+        if not isinstance(row, Mapping):
+            raise ValueError(f"LIBERO-Max shard cell {cell_key!r} must be an object")
+        src, suite, event = str(row["source"]), str(row["task_suite_name"]), str(row["change_type"])
+        key = (src, suite, event)
+        if cell_key != f"{src}|{suite}|{event}" or key in parsed:
+            raise ValueError(f"LIBERO-Max shard cell key mismatch or duplicate: {cell_key!r}")
+        if (
+            src not in LIBERO_MAX_SOURCES
+            or suite not in LIBERO_MAX_BASE_SUITES
+            or event not in LIBERO_MAX_EVENTS
+        ):
+            raise ValueError(f"out-of-protocol LIBERO-Max shard cell dimensions: {key!r}")
+        cases = require_count(row.get("cases"), f"LIBERO-Max {cell_key} cases")
+        base_s = require_count(row.get("base_success"), f"LIBERO-Max {cell_key} base_success")
+        dyn_s = require_count(row.get("dynamic_success"), f"LIBERO-Max {cell_key} dynamic_success")
+        reg = require_count(row.get("regressed"), f"LIBERO-Max {cell_key} regressed")
+        trig = require_count(row.get("triggered"), f"LIBERO-Max {cell_key} triggered")
+        resp = require_count(row.get("response_reached"), f"LIBERO-Max {cell_key} response_reached")
+        if (
+            base_s > cases
+            or dyn_s > cases
+            or reg < max(0, base_s - dyn_s)
+            or reg > min(base_s, cases - dyn_s)
+            or trig > cases
+            or resp > trig
+        ):
+            raise ValueError(f"LIBERO-Max {cell_key} partial counts are inconsistent")
+        parsed[key] = (cases, base_s, dyn_s, reg, trig, resp)
+    return track, expected_cases, expected_formal, parsed
+
+
+def _merge_libero_max_results(partials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    from roboscope_kit.runtime.benchmarks.libero_max.protocol import aggregate_paired_cells
+
+    tracks: set[str] = set()
+    expected_set: set[int] = set()
+    formal_set: set[int] = set()
+    totals: dict[tuple[str, str, str], list[int]] = {}
+    for partial in partials:
+        track, expected_cases, formal_target, parsed = _libero_max_partial_counts(partial)
+        tracks.add(track)
+        expected_set.add(expected_cases)
+        formal_set.add(formal_target)
+        for key, vals in parsed.items():
+            acc = totals.setdefault(key, [0, 0, 0, 0, 0, 0])
+            for idx, v in enumerate(vals):
+                acc[idx] += v
+    if len(tracks) != 1 or len(expected_set) != 1 or len(formal_set) != 1:
+        raise ValueError("LIBERO-Max shards disagree on track or expected case counts")
+    expected_cases = expected_set.pop()
+    formal_target = formal_set.pop()
+    total_cases = sum(acc[0] for acc in totals.values())
+    if total_cases != expected_cases or total_cases < 1:
+        raise ValueError("LIBERO-Max shard coverage is incomplete")
+    return aggregate_paired_cells(totals, formal_target=formal_target)
 
 
 def _sum_task_tables(
@@ -299,6 +386,12 @@ def _validate_partial_counts(benchmark: str, shard: Mapping[str, Any]) -> None:
             raise ValueError("RoboInF shard expected_cases disagrees with full_total_records")
         episodes = sum(values[0] for values in parsed.values())
         successes = sum(values[1] for values in parsed.values())
+    elif benchmark == "libero_max":
+        _track, expected_cases, _formal_target, parsed = _libero_max_partial_counts(partial)
+        if expected_cases != shard_metadata(shard)["full_total_records"]:
+            raise ValueError("LIBERO-Max shard expected_cases disagrees with full_total_records")
+        episodes = sum(values[0] for values in parsed.values())
+        successes = sum(values[2] for values in parsed.values())
     else:
         rows = partial["tasks"].values() if benchmark == "metaworld" else partial["tasks"]
         episodes = sum(row["episodes"] for row in rows)
@@ -323,6 +416,13 @@ def _validate_official_counts(
             tr_total, standard["successes"], rel_tol=1e-12, abs_tol=1e-12
         ):
             raise ValueError("official result counts disagree with terminal record counts")
+        return
+    if benchmark == "libero_max":
+        if (
+            official.get("cases") != standard["episodes"]
+            or official.get("dynamic_success") != standard["successes"]
+        ):
+            raise ValueError("LIBERO-Max official result counts disagree with terminal record counts")
         return
     if benchmark == "calvin":
         episodes = official["num_sequences"]
