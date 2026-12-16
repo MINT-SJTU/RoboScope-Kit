@@ -139,4 +139,5 @@ PY
 
 cp -- "${UPSTREAM_SUMS}" "${INSTALL_DIR}/upstream-files.sha256"
 cp -- "${MANIFEST}" "${INSTALL_DIR}/benchmark-manifest.json"
+rm -rf -- "${INSTALL_DIR}/self-test"
 "${KIT_PYTHON}" -m roboscope_kit check vla_arena "${INSTALL_DIR}" --output-dir "${INSTALL_DIR}/self-test"
