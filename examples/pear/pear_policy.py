@@ -207,10 +207,10 @@ def _detect_milestone(
         return False
     prev_w = float(prev_state["gripper"]["width"])
     cur_w = float(cur_state["gripper"]["width"])
-    # Grasp closure or release transitions.
-    if prev_w >= 4.5 and 0.6 <= cur_w <= 6.5:
+    # Grasp closure or release transitions (disjoint width bands).
+    if prev_w >= 6.5 and 0.6 <= cur_w < 6.5:
         return True
-    if 0.6 <= prev_w <= 6.5 and cur_w >= 6.5:
+    if 0.6 <= prev_w < 6.5 and cur_w >= 6.5:
         return True
     # Slip / empty close.
     if prev_w >= 0.6 and cur_w <= 0.4:
@@ -487,8 +487,9 @@ class PearPolicy(Policy):
             return str(self.args.api_key)
         if self.args.api_key_file:
             path = Path(self.args.api_key_file).expanduser()
-            if path.is_file():
-                return path.read_text(encoding="utf-8").strip()
+            if not path.is_file():
+                raise FileNotFoundError(f"API key file not found: {path}")
+            return path.read_text(encoding="utf-8").strip()
         return "local"
 
     def load(self, context: SessionContext) -> PolicyCapabilities:
@@ -542,7 +543,13 @@ class PearPolicy(Policy):
             observe_on_demand=self.args.observe_on_demand,
         )
 
-    def _run_episode(self, bridge: _KitBridge, episode_id: str) -> None:
+    def _run_episode(
+        self,
+        bridge: _KitBridge,
+        episode_id: str,
+        episode_index: int,
+        episode_stats: dict[str, Any],
+    ) -> None:
         api_key = self._resolve_api_key()
         turns: list[_CompletedTurn] = []
         prev_state: dict[str, dict[str, float]] | None = None
@@ -571,7 +578,7 @@ class PearPolicy(Policy):
 
                 if self._script_actions is not None:
                     if turn_idx >= len(self._script_actions):
-                        self._episode_stats["end_reason"] = "script_done"
+                        episode_stats["end_reason"] = "script_done"
                         break
                     action = self._script_actions[turn_idx]
                     assistant_msg = {
@@ -593,7 +600,7 @@ class PearPolicy(Policy):
                     req_seed = (
                         None
                         if self.args.seed is None
-                        else int(self.args.seed) + self._episode_index * 1000 + turn_idx
+                        else int(self.args.seed) + episode_index * 1000 + turn_idx
                     )
                     content, reasoning, usage = call_openai_chat(
                         api_base=self.args.api_base,
@@ -609,9 +616,9 @@ class PearPolicy(Policy):
                         seed=req_seed,
                         timeout_s=self.args.request_timeout_s,
                     )
-                    self._episode_stats["llm_wait_s"] += time.monotonic() - t_llm
-                    self._episode_stats["prompt_tokens"] += usage["prompt_tokens"]
-                    self._episode_stats["completion_tokens"] += usage["completion_tokens"]
+                    episode_stats["llm_wait_s"] += time.monotonic() - t_llm
+                    episode_stats["prompt_tokens"] += usage["prompt_tokens"]
+                    episode_stats["completion_tokens"] += usage["completion_tokens"]
                     assistant_msg = {"role": "assistant", "content": content}
                     if reasoning:
                         assistant_msg["reasoning_content"] = reasoning
@@ -619,11 +626,11 @@ class PearPolicy(Policy):
                     try:
                         action = parse_action_json(full_text)
                     except (ValueError, json.JSONDecodeError) as exc:
-                        self._episode_stats["invalid_turns"] += 1
-                        self._episode_stats["end_reason"] = f"invalid_action: {exc}"
+                        episode_stats["invalid_turns"] += 1
+                        episode_stats["end_reason"] = f"invalid_action: {exc}"
                         break
 
-                self._episode_stats["turns"] += 1
+                episode_stats["turns"] += 1
                 is_milestone = _detect_milestone(prev_state, state)
                 turns.append(
                     _CompletedTurn(
@@ -647,17 +654,18 @@ class PearPolicy(Policy):
                     if done_reason is not None:
                         motion_outcome = done_reason
                         break
-                self._episode_stats["motion_outcomes"].append(
+                episode_stats["motion_outcomes"].append(
                     {"turn": turn_idx, "outcome": motion_outcome, "steps": controller.steps_taken}
                 )
-                obs = bridge.observe()
+                if turn_idx + 1 < self.args.max_turns:
+                    obs = bridge.observe()
             else:
-                self._episode_stats["end_reason"] = "max_turns"
+                episode_stats["end_reason"] = "max_turns"
         except _EpisodeOver:
-            if self._episode_stats["end_reason"] == "running":
-                self._episode_stats["end_reason"] = "env_ended"
+            if episode_stats["end_reason"] == "running":
+                episode_stats["end_reason"] = "env_ended"
         except BaseException as exc:  # noqa: BLE001
-            self._episode_stats["end_reason"] = f"error: {type(exc).__name__}: {exc}"
+            episode_stats["end_reason"] = f"error: {type(exc).__name__}: {exc}"
             bridge.fail(exc)
         finally:
             bridge.finish()
@@ -669,10 +677,12 @@ class PearPolicy(Policy):
         if self._thread is None:
             bridge = self._bridge
             episode_id = self._episode_id
+            episode_index = self._episode_index
+            episode_stats = self._episode_stats
             self._thread = threading.Thread(
                 target=self._run_episode,
-                args=(bridge, episode_id),
-                name=f"pear-{self._episode_index}",
+                args=(bridge, episode_id, episode_index, episode_stats),
+                name=f"pear-{episode_index}",
                 daemon=True,
             )
             self._thread.start()

@@ -61,20 +61,29 @@ class TaskRuntime:
     expected_outcome: str | None = None
 
 
+INTERACTIVE_RPC_TIMEOUT_S = 900.0
+
+
 class PolicyActionQueue:
-    def __init__(self, socket_path: Path) -> None:
+    def __init__(self, socket_path: Path, *, interactive: bool = False) -> None:
         self.socket_path = socket_path
+        self.interactive = bool(interactive)
         self.encoding: str | None = None
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.inference_wait_s = 0.0
         self.last_inferred = False
 
+    def _client(self, *, interactive_rpc: bool = False) -> PolicyClient:
+        if self.interactive or interactive_rpc:
+            return PolicyClient(self.socket_path, timeout_s=INTERACTIVE_RPC_TIMEOUT_S)
+        return PolicyClient(self.socket_path)
+
     def reset(self, context: EpisodeContext) -> None:
         self.episode_id = context.episode_id
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.last_inferred = False
-        with PolicyClient(self.socket_path) as client:
+        with self._client() as client:
             client.reset(context)
             self.encoding = getattr(client, "encoding", None)
 
@@ -83,7 +92,7 @@ class PolicyActionQueue:
         if not self.actions.size:
             request = build_observation(self.episode_id, step, observation, task_description)
             started = time.perf_counter()
-            with PolicyClient(self.socket_path) as client:
+            with self._client() as client:
                 result = client.act(request)
                 self.encoding = getattr(client, "encoding", None)
             self.inference_wait_s += time.perf_counter() - started
@@ -114,7 +123,7 @@ class PolicyActionQueue:
             kinematics=kinematics,
         )
         started = time.perf_counter()
-        with PolicyClient(self.socket_path) as client:
+        with self._client(interactive_rpc=True) as client:
             answer = client.act(request)
             self.encoding = getattr(client, "encoding", None)
             while isinstance(answer, EpisodeControl) and answer.kind == "wait":
@@ -133,7 +142,7 @@ class PolicyActionQueue:
     def episode_outcome(self, outcome: dict[str, Any]) -> None:
         if not self.episode_id:
             return
-        with PolicyClient(self.socket_path) as client:
+        with self._client(interactive_rpc=True) as client:
             client.episode_outcome(self.episode_id, outcome)
             self.encoding = getattr(client, "encoding", None)
 
@@ -144,7 +153,7 @@ class PolicyActionQueue:
         self.episode_id = ""
         self.actions = np.empty((0, 7), dtype=np.float32)
         self.last_inferred = False
-        with PolicyClient(self.socket_path) as client:
+        with self._client() as client:
             client.end_episode(episode_id)
             self.encoding = getattr(client, "encoding", None)
 
@@ -341,7 +350,7 @@ def _extract_libero_kinematics(env: object, step: int, max_steps: int) -> dict[s
         )
     except Exception:  # noqa: BLE001
         pass
-    if ctrl is not None and getattr(ctrl, "uncoupling", False):
+    if ctrl is not None and getattr(ctrl, "uncoupling", False) and getattr(ctrl, "use_delta", True):
         try:
             from robosuite.utils.control_utils import opspace_matrices
 
@@ -351,10 +360,16 @@ def _extract_libero_kinematics(env: object, step: int, max_steps: int) -> dict[s
             block_inertia = np.zeros((6, 6), dtype=np.float64)
             block_inertia[:3, :3] = lambda_pos
             block_inertia[3:, 3:] = lambda_ori
-            scale = np.array([0.05] * 3 + [0.5] * 3, dtype=np.float64)
+            raw_scale = getattr(ctrl, "output_max", None)
+            scale = np.asarray(raw_scale, dtype=np.float64).reshape(-1) if raw_scale is not None else None
+            if scale is None or scale.size != 6 or not np.all(np.isfinite(scale)) or np.any(scale <= 0):
+                scale = np.array([0.05] * 3 + [0.5] * 3, dtype=np.float64)
             coupling = np.linalg.solve(lambda_full, block_inertia) * (scale[None, :] / scale[:, None])
-            info["osc_coupling"] = coupling.tolist()
-            info["osc_kd_over_kp"] = float(ctrl.kd[0] / ctrl.kp[0])
+            if np.all(np.isfinite(coupling)):
+                info["osc_coupling"] = coupling.tolist()
+            kd_over_kp = float(ctrl.kd[0] / ctrl.kp[0])
+            if np.isfinite(kd_over_kp):
+                info["osc_kd_over_kp"] = kd_over_kp
         except Exception:  # noqa: BLE001
             pass
     return info
@@ -551,6 +566,17 @@ def run_episode(
     )
     final_success = False
     final_steps = 0
+
+    def _close_episode() -> None:
+        try:
+            if interactive:
+                policy.episode_outcome(
+                    {"success": bool(final_success), "steps": int(final_steps), "max_steps": int(max_steps)}
+                )
+        finally:
+            policy.end_episode()
+
+    primary: BaseException | None = None
     try:
         _reset(runtime)
         observation = runtime.env.set_init_state(runtime.initial_states[episode_index])
@@ -569,9 +595,9 @@ def run_episode(
 
         # Videos keep the camera gate: with it, a video holds the frames rendered for policy requests.
         # LIBERO-Plus sensor-noise tasks apply corruptions inside env.step() after _sensor() runs, so
-        # disable camera gating whenever env.noise is non-zero to preserve authentic corrupted frames.
-        has_post_step_noise = bool(getattr(runtime.env, "noise", 0))
-        gate_enabled = (chunk_camera_rendering or interactive) and tracer is None and not has_post_step_noise
+        # interactive mode skips camera gating whenever env.noise is non-zero to preserve noise frames.
+        interactive_gate = interactive and not bool(getattr(runtime.env, "noise", 0))
+        gate_enabled = (chunk_camera_rendering or interactive_gate) and tracer is None
         cameras = ChunkCameraGate()
         recorded_renders = -1
         try:
@@ -622,7 +648,7 @@ def run_episode(
                                 need_images = True
                                 continue
                             raise RuntimeError(f"unexpected interactive policy response: {answer.kind!r}")
-                        raw_actions = np.asarray(answer.actions, dtype=np.float32)
+                        raw_actions = np.asarray(answer.actions)
                         chunk = raw_actions.reshape(1, -1) if raw_actions.ndim == 1 else raw_actions
                         chunk_len = int(chunk.shape[0])
                         observe_after = bool(answer.observe_images)
@@ -639,9 +665,9 @@ def run_episode(
                             if tracer is not None:
                                 tracer.record(action_step, action, observation, idx == 0)
                             action_step += 1
+                            final_steps = action_step
                             if task_done or runtime.env.env.done:
                                 final_success = bool(task_done)
-                                final_steps = action_step
                                 done = True
                                 break
                         if done:
@@ -680,12 +706,20 @@ def run_episode(
         final_success = False
         final_steps = max_steps
         return False, max_steps, time.perf_counter() - started, frames
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
         if interactive:
-            policy.episode_outcome(
-                {"success": bool(final_success), "steps": int(final_steps), "max_steps": int(max_steps)}
-            )
-        policy.end_episode()
+            if primary is not None:
+                try:
+                    _close_episode()
+                except BaseException as cleanup:
+                    raise primary from cleanup
+            else:
+                _close_episode()
+        else:
+            policy.end_episode()
 
 
 def run_chunk(
@@ -781,7 +815,16 @@ def run_chunk(
             "elapsed_s": time.perf_counter() - started,
             "inference_wait_s": policy.inference_wait_s - inference_wait_before,
             "policy_encoding": policy.encoding,
-            "chunk_camera_rendering": args.chunk_camera_rendering and trace_dir is None,
+            "chunk_camera_rendering": bool(
+                (
+                    args.chunk_camera_rendering
+                    or (
+                        getattr(args, "interactive_policy", False)
+                        and not getattr(runtime.env, "noise", 0)
+                    )
+                )
+                and trace_dir is None
+            ),
             **camera_counters,
             **replay_totals,
         },
@@ -797,7 +840,7 @@ def main() -> None:
     from libero.libero import benchmark
 
     task_suite = benchmark.get_benchmark_dict()[args.suite]()
-    policy = PolicyActionQueue(args.policy_socket)
+    policy = PolicyActionQueue(args.policy_socket, interactive=args.interactive_policy)
     videos = create_video_writer(args)
     runtime: TaskRuntime | None = None
 

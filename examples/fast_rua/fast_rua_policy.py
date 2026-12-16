@@ -321,9 +321,13 @@ def _make_session(bridge: _KitBridge, info: dict[str, Any]):
             self._ensure_images()
             return self.snap.images
 
-        def cameras_now(self, cams=None):
+        def _find(self, *args, **kwargs):
             self._ensure_images()
-            return super().cameras_now(cams)
+            return super()._find(*args, **kwargs)
+
+        def _measure(self, *args, **kwargs):
+            self._ensure_images()
+            return super()._measure(*args, **kwargs)
 
         def _to_world(self, cam, xy, *, z=None, pair=None):
             if z is None and pair is None:
@@ -413,10 +417,15 @@ class FastRUAPolicy(Policy):
             "responses": self.args.responses,
             "history_reasoning": self.args.history_reasoning,
         }
+        api_key_file = str(self.args.api_key_file or "").strip()
+        if api_key_file and not Path(api_key_file).expanduser().is_file():
+            raise FileNotFoundError(f"API key file not found: {api_key_file}")
         settings = Settings.from_config(cfg)
         explicit_key = str(self.args.api_key or "").strip()
         if explicit_key:
             settings.api_key = lambda: explicit_key  # type: ignore[method-assign]
+        elif not api_key_file:
+            settings.api_key = lambda: "local-eval"  # type: ignore[method-assign]
         return settings
 
     def _stop_current(self) -> None:
@@ -516,7 +525,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", default=str(Path.home() / ".roboscope" / "fast-rua-runs"))
     parser.add_argument("--api", choices=("openai", "anthropic"), default="openai")
     parser.add_argument("--api-base", default="http://127.0.0.1:18080/v1")
-    parser.add_argument("--api-key", default="local-eval")
+    parser.add_argument("--api-key", default="")
     parser.add_argument("--api-key-file", default="")
     parser.add_argument("--model", default="fast-rua")
     parser.add_argument("--reasoning-effort", default="")

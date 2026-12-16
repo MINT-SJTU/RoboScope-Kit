@@ -22,6 +22,8 @@ fi
 mkdir -p "$(dirname "${REPO_DIR}")" "$(dirname "${ENV_DIR}")"
 if [[ ! -d "${REPO_DIR}/.git" ]]; then
   git clone --no-checkout "${FAST_RUA_URL}" "${REPO_DIR}"
+fi
+if [[ ! -d "${REPO_DIR}/harness/src" ]]; then
   git -C "${REPO_DIR}" checkout --detach "${FAST_RUA_COMMIT}"
 fi
 
