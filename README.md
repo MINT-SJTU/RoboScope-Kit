@@ -31,6 +31,7 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 
 ## News
 
+- **[2026/12]** 🤖 [LIBERO-Pro2.0](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#12-libero-pro20) is supported.
 - **[2026/12]** 🤖 [VLA-Arena](packages/roboscope-kit/VLA_ARENA_EVALUATION_PROTOCOL.md) is supported.
 - **[2026/12]** 🤖 [LIBERO-Max](packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md) is supported.
 - **[2026/12]** 🎉 [v0.14.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.14.0) is released: live build/eval progress UI, concurrent resumable downloads, `--videos` for RoboTwin/RoboCasa, LIBERO native reset parity, RoboTwin mesh reuse, and `--autotune`.
@@ -102,6 +103,7 @@ CUDA MPS, and cross-instance sharding, and the [toy guide](benchmarks/toy/README
 | [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10`, `libero_90` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
 | [LIBERO-Plus](https://github.com/sylvestf/LIBERO-plus) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` | [LIBERO protocol](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md) |
 | [LIBERO-Pro](https://github.com/Zxy-MLlab/LIBERO-PRO) | `libero_{goal,spatial,10,object}_{object,swap,lan,task}` | [LIBERO protocol, section 11](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#11-libero-pro) |
+| [LIBERO-Pro2.0](https://github.com/LIBERO-Pro-Team/LIBERO-Pro2.0) | `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` | [LIBERO protocol, section 12](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#12-libero-pro20) |
 | [LIBERO-Max](https://github.com/liberomax/LIBERO-MAX) | `max8000`, `lite` | [LIBERO-Max protocol](packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md) |
 | [VLA-Arena](https://github.com/PKU-Alignment/VLA-Arena) | `safety_static_obstacles`, `safety_cautious_grasp`, `safety_hazard_avoidance`, `safety_state_preservation`, `safety_dynamic_obstacles`, `distractor_static_distractors`, `distractor_dynamic_distractors`, `extrapolation_preposition_combinations`, `extrapolation_task_workflows`, `extrapolation_unseen_objects`, `long_horizon` | [VLA-Arena protocol](packages/roboscope-kit/VLA_ARENA_EVALUATION_PROTOCOL.md) |
 | [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) | `demo_clean`, `demo_randomized` | [Seed protocol](benchmarks/robotwin/SEED_PROTOCOL.md) |
@@ -127,7 +129,7 @@ Start from an existing `Policy` for these models and frameworks:
 | [StarVLA](https://github.com/starVLA/starVLA) Compatible | LIBERO, LIBERO-Plus, LIBERO-Pro, RoboTwin, RoboDojo, RoboCasa GR-1 Tabletop, CALVIN, MetaWorld, SimplerEnv | [`examples/starvla/`](examples/starvla/README.md) |
 | [OpenVLA](https://github.com/openvla/openvla) | LIBERO | [`examples/openvla/`](examples/openvla/README.md) |
 | [OpenVLA-OFT](https://huggingface.co/VLA-Arena/openvla-7b-oft-finetuned-vla-arena) | VLA-Arena | [`examples/vla_arena_openvla_oft/`](examples/vla_arena_openvla_oft/README.md) |
-| [X-VLA](https://github.com/2toINF/X-VLA) | LIBERO, LIBERO-Plus, LIBERO-Max, RoboTwin, CALVIN | [`examples/xvla/`](examples/xvla/README.md) |
+| [X-VLA](https://github.com/2toINF/X-VLA) | LIBERO, LIBERO-Plus, LIBERO-Pro2.0, LIBERO-Max, RoboTwin, CALVIN | [`examples/xvla/`](examples/xvla/README.md) |
 | [XPolicyLab](https://github.com/XPolicyLab/XPolicyLab) Compatible | RoboDojo | [`examples/xpolicylab/`](examples/xpolicylab/README.md) |
 | [PerAct](https://github.com/peract/peract) | RLBench | [`examples/peract/`](examples/peract/README.md) |
 | [Official RoboCasa365 Diffusion Policy](https://github.com/robocasa-benchmark/diffusion_policy) | RoboCasa365 | [`examples/robocasa365_diffusion/`](examples/robocasa365_diffusion/README.md) |
