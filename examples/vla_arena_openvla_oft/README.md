@@ -25,7 +25,7 @@ A `roboscope-kit` `Policy` example for the public OpenVLA-OFT checkpoint
 
    ```bash
    roboscope build vla_arena ./runtimes/vla_arena
-   roboscope check vla_arena --runtime ./runtimes/vla_arena
+   roboscope check vla_arena ./runtimes/vla_arena
    ```
 
 2. **Download and SHA-256-verify the public OpenVLA-OFT checkpoint:**
