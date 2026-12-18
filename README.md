@@ -31,21 +31,25 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 
 ## News
 
-- **[2026/12]** 🤖 [LIBERO-Pro2.0](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#12-libero-pro20) is supported.
-- **[2026/12]** 🤖 [VLA-Arena](packages/roboscope-kit/VLA_ARENA_EVALUATION_PROTOCOL.md) is supported.
-- **[2026/12]** 🤖 [LIBERO-Max](packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md) is supported.
+- **[2026/12]** 🤖 [LIBERO-Pro2.0](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#12-libero-pro20), [VLA-Arena](packages/roboscope-kit/VLA_ARENA_EVALUATION_PROTOCOL.md), and [LIBERO-Max](packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md) are supported!
 - **[2026/12]** 🎉 [v0.14.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.14.0) is released: live build/eval progress UI, concurrent resumable downloads, `--videos` for RoboTwin/RoboCasa, LIBERO native reset parity, RoboTwin mesh reuse, and `--autotune`.
 - **[2026/12]** 🤝 [StarVLA](https://github.com/starVLA/starVLA) integrated RoboScope Kit as an optional [fast-evaluation extension](https://github.com/starVLA/starVLA/tree/starVLA_dev/examples/modelExtensions/RoboScope-Kit) ([PR #526](https://github.com/starVLA/starVLA/pull/526)) for LIBERO, RoboTwin 2.0, CALVIN, and RoboDojo.
+- **[2026/11]** 📄 [Technical report v2](https://arxiv.org/abs/2611.03850v2) is out with new 4-GPU (**15.8×**) and 1-GPU (**13.2×**) RoboTwin Easy results.
+- **[2026/11]** 🎉 RoboScope Kit is released! See the [technical report](https://arxiv.org/abs/2611.03850).
+
+<details>
+<summary>Earlier releases and benchmark updates</summary>
+
 - **[2026/12]** 🎉 [v0.13.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.13.0) is released: multi-host SSH build and eval, `--resume`, automatic build mirrors, LIBERO videos & failure tracing, and RoboTwin MessagePack.
 - **[2026/12]** 🎉 [v0.12.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.12.0) is released: `roboscope build` builds every benchmark.
 - **[2026/11]** 🤖 [RoboInF](benchmarks/roboinf/README.md) (`test` and `test_random`) is supported.
-- **[2026/11]** 📄 [Technical report v2](https://arxiv.org/abs/2611.03850v2) is out with new 4-GPU (**15.8×**) and 1-GPU (**13.2×**) RoboTwin Easy results.
 - **[2026/11]** 🤖 [RoboCasa365](packages/roboscope-kit/docs/robocasa365-protocol.md) is supported.
 - **[2026/11]** 🤖 [SimplerEnv](packages/roboscope-kit/SIMPLER_ENV_EVALUATION_PROTOCOL.md) is supported.
 - **[2026/11]** 🤖 [RLBench](packages/roboscope-kit/RLBENCH_EVALUATION_PROTOCOL.md) (the PerAct 18-task suite) is supported.
 - **[2026/11]** 🤖 [robomimic](packages/roboscope-kit/ROBOMIMIC_EVALUATION_PROTOCOL.md) and [LIBERO-Pro](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#11-libero-pro) are supported.
-- **[2026/11]** 🎉 RoboScope Kit is released! See the [technical report](https://arxiv.org/abs/2611.03850).
 - **[2026/11]** 🤖 [RoboDojo](benchmarks/robodojo/README.md) is supported.
+
+</details>
 
 ## Highlights
 
