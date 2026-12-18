@@ -1,4 +1,4 @@
-"""Generate a circular-avatar contributors image from the GitHub API."""
+"""Generate a circular-avatar contributors image from GitHub commit history."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-API_BASE = "https://api.github.com"
+GRAPHQL_URL = "https://api.github.com/graphql"
 USER_AGENT = "roboscope-kit-contributors-generator"
 DEFAULT_COLUMNS = 12
 DEFAULT_AVATAR_SIZE = 64
@@ -26,25 +26,49 @@ DEFAULT_SCALE = 2
 BORDER_RGBA = (192, 192, 192, 220)
 FETCH_ATTEMPTS = 3
 
-
-def _github_headers(token: str | None) -> dict[str, str]:
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": USER_AGENT,
-        "X-GitHub-Api-Version": "2022-11-28",
+HISTORY_QUERY = """
+query($owner: String!, $name: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef {
+      target {
+        ... on Commit {
+          history(first: 100, after: $cursor) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              authors(first: 20) {
+                nodes {
+                  user {
+                    login
+                    databaseId
+                    avatarUrl
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
+  }
+}
+"""
 
 
-def _fetch_bytes(url: str, headers: dict[str, str]) -> tuple[bytes, dict[str, str]]:
+def _fetch_bytes(
+    url: str,
+    headers: dict[str, str],
+    *,
+    data: bytes | None = None,
+) -> bytes:
     last_error: Exception | None = None
     for attempt in range(1, FETCH_ATTEMPTS + 1):
-        request = urllib.request.Request(url, headers=headers)
+        request = urllib.request.Request(url, data=data, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                return response.read(), dict(response.headers.items())
+                return response.read()
         except (urllib.error.URLError, TimeoutError) as exc:
             last_error = exc
             if attempt < FETCH_ATTEMPTS:
@@ -53,41 +77,69 @@ def _fetch_bytes(url: str, headers: dict[str, str]) -> tuple[bytes, dict[str, st
     raise last_error
 
 
-def _parse_next_link(link_header: str | None) -> str | None:
-    if not link_header:
-        return None
-    for part in link_header.split(","):
-        pieces = [piece.strip() for piece in part.split(";")]
-        if len(pieces) < 2:
-            continue
-        if 'rel="next"' in pieces[1:] and pieces[0].startswith("<") and pieces[0].endswith(">"):
-            return pieces[0][1:-1]
-    return None
-
-
 def fetch_contributors(repo: str, token: str | None, max_count: int) -> list[dict[str, Any]]:
-    contributors: list[dict[str, Any]] = []
-    url: str | None = f"{API_BASE}/repos/{repo}/contributors?per_page=100"
-    headers = _github_headers(token)
+    if not token:
+        raise RuntimeError("GITHUB_TOKEN or GH_TOKEN is required to query the GitHub GraphQL API")
+    owner, sep, name = repo.partition("/")
+    if not sep or not owner or not name:
+        raise ValueError(f"invalid repository name: {repo!r} (expected owner/name)")
 
-    while url and len(contributors) < max_count:
-        raw, response_headers = _fetch_bytes(url, headers)
-        page = json.loads(raw)
-        next_url = _parse_next_link(response_headers.get("Link") or response_headers.get("link"))
-        if not isinstance(page, list) or not page:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+
+    counts: dict[str, int] = {}
+    users: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+
+    while True:
+        payload = json.dumps(
+            {
+                "query": HISTORY_QUERY,
+                "variables": {"owner": owner, "name": name, "cursor": cursor},
+            }
+        ).encode("utf-8")
+        response = json.loads(_fetch_bytes(GRAPHQL_URL, headers, data=payload))
+        if response.get("errors"):
+            raise RuntimeError(f"GitHub GraphQL error: {response['errors']}")
+
+        repo_data = response.get("data", {}).get("repository")
+        if not repo_data or not repo_data.get("defaultBranchRef"):
+            raise RuntimeError(f"could not read default branch history for {repo}")
+
+        history = repo_data["defaultBranchRef"]["target"]["history"]
+        for commit in history["nodes"]:
+            seen_in_commit: set[str] = set()
+            for actor in commit["authors"]["nodes"]:
+                user = actor.get("user")
+                if not user:
+                    continue
+                login = user.get("login", "")
+                avatar_url = user.get("avatarUrl", "")
+                if not login or not avatar_url or login.endswith("[bot]"):
+                    continue
+                if login in seen_in_commit:
+                    continue
+                seen_in_commit.add(login)
+                counts[login] = counts.get(login, 0) + 1
+                users[login] = {
+                    "login": login,
+                    "database_id": user.get("databaseId") or 0,
+                    "avatar_url": avatar_url,
+                }
+
+        page_info = history["pageInfo"]
+        if not page_info["hasNextPage"]:
             break
-        for entry in page:
-            login = entry.get("login", "")
-            if entry.get("type") == "Bot" or login.endswith("[bot]"):
-                continue
-            if not entry.get("avatar_url"):
-                continue
-            contributors.append(entry)
-            if len(contributors) >= max_count:
-                break
-        url = next_url
+        cursor = page_info["endCursor"]
 
-    return contributors
+    ordered = sorted(
+        users.values(),
+        key=lambda entry: (-counts[entry["login"]], entry["database_id"]),
+    )
+    return ordered[:max_count]
 
 
 def _avatar_fetch_url(avatar_url: str, size_px: int) -> str:
@@ -100,7 +152,7 @@ def _avatar_fetch_url(avatar_url: str, size_px: int) -> str:
 
 def _download_avatar(entry: dict[str, Any], size_px: int) -> Image.Image:
     url = _avatar_fetch_url(entry["avatar_url"], size_px)
-    raw, _ = _fetch_bytes(url, {"User-Agent": USER_AGENT})
+    raw = _fetch_bytes(url, {"User-Agent": USER_AGENT})
     with Image.open(io.BytesIO(raw)) as img:
         return img.convert("RGBA").resize((size_px, size_px), Image.Resampling.LANCZOS)
 
