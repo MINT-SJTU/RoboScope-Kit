@@ -225,7 +225,7 @@ what a pull request needs. Performance pull requests need a same-machine A/B mea
 ## Contributors
 
 <a href="https://github.com/MINT-SJTU/RoboScope-Kit/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=MINT-SJTU/RoboScope-Kit" alt="RoboScope Kit contributors" />
+  <img src="https://raw.githubusercontent.com/MINT-SJTU/RoboScope-Kit/contributors/contributors.webp" width="812" alt="RoboScope Kit contributors" />
 </a>
 
 ## Related projects

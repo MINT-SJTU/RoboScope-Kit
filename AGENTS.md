@@ -135,7 +135,7 @@ Squash and merge pull requests into `main` (or `release/*` for backports) once `
 passes, using the PR title as the squash commit title. Delete the head branch after its PR is merged; fork
 contributors can delete their own branches. Before merging, check for open PRs that use the head branch as
 their base: deleting it can retarget them, so check their base and diff afterwards. Keep long-lived branches
-such as `website-dist` and active `release/*` branches.
+such as `website-dist`, `contributors`, and active `release/*` branches.
 
 ## Python compatibility
 
