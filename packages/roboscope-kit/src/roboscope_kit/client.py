@@ -78,8 +78,12 @@ class PolicyClient:
         if self._connection is not None:
             return
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        connection.settimeout(self.timeout_s)
-        connection.connect(self.socket_path)
+        try:
+            connection.settimeout(self.timeout_s)
+            connection.connect(self.socket_path)
+        except BaseException:
+            connection.close()
+            raise
         self._connection = connection
 
     def wait_until_ready(self, timeout_s: float) -> dict[str, Any]:
