@@ -130,7 +130,8 @@ libero_max negotiates `query_interval=30` automatically from X-VLA's declared ch
 [`xvla_lerobot_policy.py`](xvla_lerobot_policy.py) runs `lerobot/xvla-libero` with LeRobot's X-VLA, the model path
 of LIBERO-Pro2.0's reference xVLA runner, on `libero_pro_2` (absolute end-effector actions, 30-action chunks, noise
 seeded per episode). Its environment is Python 3.12 with `lerobot[xvla]==0.6.1` (the last release whose LIBERO
-processor takes the runner's `robot_state` input) and `roboscope-kit`:
+processor takes the runner's `robot_state` input) and `roboscope-kit`. Use the SDK from this checkout
+so the server runs model calls on one persistent thread across Worker connections.
 
 ```bash
 hf download lerobot/xvla-libero --revision 12e8783e996944f5c97e490d37d4c145484ed70a --local-dir ckpt/xvla-libero

@@ -22,15 +22,13 @@ The flow-matching noise of every episode comes from its own random stream, seede
 environment seed when the episode starts, as LIBERO-Pro2.0's adapter contract asks. Episodes that
 share this Policy replica keep separate streams, so a result does not depend on how Workers interleave.
 
-The Policy server answers every connection on a new thread. PyTorch keeps cuBLAS and cuDNN handles, their
-workspaces and the cuDNN benchmark cache per thread, so the model is loaded and run on one thread of its
-own; otherwise every request would pay a new handle and a new cuDNN algorithm search and keep its memory.
+The SDK server runs Policy calls on one persistent thread, so PyTorch can reuse thread-local
+CUDA resources across Worker connections.
 """
 
 from __future__ import annotations
 
 import os
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -93,10 +91,9 @@ class XvlaLeRobotPolicy(Policy):
     def __init__(self) -> None:
         self.policy = None
         self._rng: dict[str, tuple[Any, Any]] = {}
-        self._model_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xvla-model")
 
     def load(self, context: SessionContext) -> PolicyCapabilities:
-        return self._model_thread.submit(self._load, context).result()
+        return self._load(context)
 
     def _load(self, context: SessionContext) -> PolicyCapabilities:
         import torch  # noqa: PLC0415
@@ -146,7 +143,7 @@ class XvlaLeRobotPolicy(Policy):
         )
 
     def reset(self, context: EpisodeContext) -> None:
-        self._model_thread.submit(self._reset, context).result()
+        self._reset(context)
 
     def _reset(self, context: EpisodeContext) -> None:
         import torch  # noqa: PLC0415
@@ -162,7 +159,7 @@ class XvlaLeRobotPolicy(Policy):
         self._rng.pop(episode_id, None)
 
     def act(self, observation: Observation) -> ActionChunk:
-        return self._model_thread.submit(self._act, observation).result()
+        return self._act(observation)
 
     def _act(self, observation: Observation) -> ActionChunk:
         import torch  # noqa: PLC0415
@@ -194,7 +191,6 @@ class XvlaLeRobotPolicy(Policy):
     def unload(self) -> None:
         self.policy = None
         self._rng.clear()
-        self._model_thread.shutdown()
 
 
 def normalize_declared_image_views(policy: Any) -> None:
