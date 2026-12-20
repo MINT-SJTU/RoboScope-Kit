@@ -623,6 +623,12 @@ The GPU must be in Default or Exclusive-Process compute mode, and the host must 
 devices, so a Policy must not change `CUDA_VISIBLE_DEVICES`. Under MPS, a fatal GPU error in one client can
 affect the other clients on the same GPU, simulators included.
 
+## Policy execution
+
+Each `PolicyServer` runs Policy calls, including batched actions and unload, on one persistent thread.
+Workers can reconnect without losing thread-local model resources. Use a new server instance to restart
+after shutdown. The server cannot interrupt an in-flight call that never returns.
+
 ## RoboTwin Policy transport
 
 RoboTwin's Python 3.8 launcher loads Kit's `protocol.py` directly (via `ROBOSCOPE_PROTOCOL_MODULE`, matching

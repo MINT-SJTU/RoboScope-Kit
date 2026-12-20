@@ -16,6 +16,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ### Performance
 
+- Run Policy calls on one persistent thread per server so reconnecting Workers can reuse thread-local inference resources, including cuDNN algorithm caches (#317).
+
 - General RoboDojo simulator and Kit runtime optimizations for RUA workloads (zero model-specific patches; stratified cleanly across `--eval-mode strict` and `--eval-mode fast`; verified on Colab NVIDIA L4 24 GB with RoboDojo `a2bf7a7e`):
   - **Protocol-level on-demand visual capture (`ActionChunk(observe_images=False)` + `EpisodeControl("observe")`)**: during closed-loop motion trajectories, `_state_only_raw` suppresses `obs_manager.capture_manager` to return exact upstream joint/EE/gripper state without GPU→CPU camera readback or 2.76 MB frame IPC; `--eval-mode strict` renders every step exactly once (reusing the already-rendered camera buffer on `EpisodeControl("observe")` to avoid double-rendering and match native RTX pixel noise floor), while `--eval-mode fast` skips intermediate RTX renders and flushes `fast_render_warmup_frames` (`3`) renders before each on-demand `get_obs()`.
   - **Disable unused native `ffmpeg` video streams (`ROBOSCOPE_ROBODOJO_SKIP_VIDEO=1`)**: Kit's RoboDojo Worker skips upstream's 3 per-worker `libx264` `ffmpeg` encoders when native scratch videos are discarded (`0` `ffmpeg` processes per worker).

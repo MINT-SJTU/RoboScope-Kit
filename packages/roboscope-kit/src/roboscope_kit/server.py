@@ -11,12 +11,14 @@ import socket
 import threading
 import traceback
 import uuid
+from collections.abc import Callable
 from concurrent.futures import Future
+from contextlib import suppress
 from dataclasses import replace
 from enum import Enum
 from pathlib import Path
 from queue import Empty, Queue
-from typing import Any
+from typing import Any, TypeVar
 
 from roboscope_kit.image_sizes import IMAGE_SIZE_FEATURES, apply_image_sizes, camera_support_from_dict
 from roboscope_kit.policy import (
@@ -43,6 +45,7 @@ from roboscope_kit.protocol import (
 )
 
 DEFAULT_SOCKET_PATH = "/tmp/roboscope-inference.sock"
+_T = TypeVar("_T")
 SHUTDOWN_TIMEOUT_S = 2
 LOGGER = logging.getLogger(__name__)
 
@@ -65,14 +68,54 @@ class PolicyServer:
         self.context: SessionContext | None = None
         self.capabilities: PolicyCapabilities | None = None
         self._request_lock = threading.Lock()
+        self._cleanup_started = threading.Event()
         self._batch_lock = threading.Lock()
         self._batch_queue: Queue[tuple[dict[str, Any], Future] | None] = Queue()
         self._batch_thread: threading.Thread | None = None
         self._batch_stopping = False
+        self._readers: set[socket.socket] = set()
+        self._policy_queue: Queue[Callable[[], None] | None] | None = None
+
+    def _policy_loop(self) -> None:
+        assert self._policy_queue is not None
+        while (task := self._policy_queue.get()) is not None:
+            task()
+            del task  # Do not hold the last observation while waiting for the next request.
+        # Even if serve() timed out, finish cleanup after the in-flight call returns.
+        with self._request_lock:
+            try:
+                self._close_policy()
+            except Exception:
+                LOGGER.exception("Policy cleanup failed during server shutdown")
+
+    def _on_policy_thread(self, fn: Callable[..., _T], *args: Any) -> _T:
+        # Callers hold _request_lock, preserving order across batched and ordinary requests.
+        if self._policy_queue is None:  # A standalone connection has no server loop.
+            return fn(*args)
+        future: Future[_T] = Future()
+
+        def run() -> None:
+            try:
+                future.set_result(fn(*args))
+            except BaseException as exc:
+                future.set_exception(exc)
+
+        with self._batch_lock:
+            if self._batch_stopping:
+                raise ProtocolError("policy server is shutting down")
+            self._policy_queue.put(run)
+        return future.result()
 
     def serve(self) -> None:
+        with self._batch_lock:
+            if self._policy_queue is not None:
+                raise RuntimeError("PolicyServer can only be started once")
+            self._policy_queue = Queue()
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         self.socket_path.unlink(missing_ok=True)
+        # Keep I/O on connection threads, but reuse thread-local CUDA resources across clients.
+        worker = threading.Thread(target=self._policy_loop, name="policy-inference", daemon=True)
+        worker.start()
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
                 listener.bind(str(self.socket_path))
@@ -91,19 +134,17 @@ class PolicyServer:
                     ).start()
         finally:
             self._stop_batching()
-            try:
-                if self._request_lock.acquire(timeout=SHUTDOWN_TIMEOUT_S):
-                    try:
-                        self._close_policy()
-                    finally:
-                        self._request_lock.release()
-                else:
-                    self.state = PolicyState.CLOSED
-                    LOGGER.warning("Policy shutdown timed out waiting for an active request")
-            finally:
+            # _stop_batching closes admission under the same lock as queue submission.
+            self._policy_queue.put(None)
+            # Bound only the active request. Once unload starts (including via a
+            # client request), keep the process alive until the worker finishes.
+            if self._cleanup_started.wait(SHUTDOWN_TIMEOUT_S):
+                worker.join()
                 if self._batch_thread is not None:
                     self._batch_thread.join(timeout=SHUTDOWN_TIMEOUT_S)
-                self.socket_path.unlink(missing_ok=True)
+            else:
+                LOGGER.warning("Policy shutdown timed out; cleanup will follow the active request")
+            self.socket_path.unlink(missing_ok=True)
 
     def _serve_client(self, connection: socket.socket) -> None:
         with connection:
@@ -114,7 +155,15 @@ class PolicyServer:
             request: dict[str, Any] | None = None
             encoding: Encoding = "json"
             try:
-                received = receive_frame(connection)
+                with self._batch_lock:
+                    if self._batch_stopping:
+                        return
+                    self._readers.add(connection)
+                try:
+                    received = receive_frame(connection)
+                finally:
+                    with self._batch_lock:
+                        self._readers.remove(connection)
                 if received is None:
                     return
                 request, encoding = received
@@ -128,7 +177,7 @@ class PolicyServer:
                     response = self._submit_action(request)
                 else:
                     with self._request_lock:
-                        response = self._handle(request)
+                        response = self._on_policy_thread(self._handle, request)
             except Exception as exc:
                 request_id = str(request.get("request_id") or "") if request is not None else ""
                 response = self._error_response(exc, request_id=request_id)
@@ -181,10 +230,13 @@ class PolicyServer:
                 pending.append(item)
             with self._request_lock:
                 try:
-                    self._handle_action_batch(pending)
+                    self._on_policy_thread(self._handle_action_batch, pending)
                 except BaseException as exc:
                     # A worker failure must resolve every waiting connection.
-                    if self.state not in {PolicyState.CLOSED, PolicyState.UNLOADING}:
+                    if not isinstance(exc, ProtocolError) and self.state not in {
+                        PolicyState.CLOSED,
+                        PolicyState.UNLOADING,
+                    }:
                         self._mark_failed("act", exc)
                     for request, future in pending:
                         if not future.done():
@@ -275,7 +327,10 @@ class PolicyServer:
                 raise TypeError("interactive Policy must implement poll() and episode_outcome()")
             self.context = context
             self.capabilities = capabilities
-            self.state = PolicyState.READY
+            with self._batch_lock:
+                if self._batch_stopping:
+                    raise ProtocolError("policy server is shutting down")
+                self.state = PolicyState.READY
             return {"state": self.state.value, "capabilities": capabilities.to_dict()}
         if operation == "reset":
             self._require_state(operation, PolicyState.READY)
@@ -362,10 +417,24 @@ class PolicyServer:
         with self._batch_lock:
             if not self._batch_stopping:
                 self._batch_stopping = True
+                # Wake idle connections without interrupting replies to in-flight calls.
+                for connection in self._readers:
+                    with suppress(OSError):
+                        connection.shutdown(socket.SHUT_RD)
                 if self._batch_thread is not None:
+                    # Reject queued requests even if the current batch is blocked.
+                    while True:
+                        try:
+                            item = self._batch_queue.get_nowait()
+                        except Empty:
+                            break
+                        if item is not None:
+                            _, future = item
+                            future.set_exception(ProtocolError("policy server is shutting down"))
                     self._batch_queue.put(None)
 
     def _close_policy(self) -> None:
+        self._cleanup_started.set()
         self._stop_batching()
         if self.state in {PolicyState.UNLOADING, PolicyState.CLOSED}:
             return

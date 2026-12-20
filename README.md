@@ -59,7 +59,8 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 - 🧩 **One interface:** every supported benchmark runs through the same `Policy` API and sends its canonical
   observations unchanged.
 - ⚙️ **Measured concurrency:** simulator Workers and Policy replicas run as separate pools. Autotune sizes both
-  from real probe episodes, or you fix them with `--concurrency` and `--replicas`.
+  from real probe episodes, or you fix them with `--concurrency` and `--replicas`. Each Policy server runs
+  Policy calls on one persistent thread across Worker connections.
 - 🌐 **Scale-out (Beta):** an evaluation can be sharded deterministically across GPU machines over SSH and
   merged afterwards. See the [multi-host guide](packages/roboscope-kit/docs/multi-host.md).
 - 📦 **Reproducible environments:** each benchmark's simulator is built from pinned sources by one script.
