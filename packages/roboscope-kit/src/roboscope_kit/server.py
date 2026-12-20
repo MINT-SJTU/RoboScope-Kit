@@ -68,6 +68,7 @@ class PolicyServer:
         self.context: SessionContext | None = None
         self.capabilities: PolicyCapabilities | None = None
         self._request_lock = threading.Lock()
+        self._cleanup_started = threading.Event()
         self._batch_lock = threading.Lock()
         self._batch_queue: Queue[tuple[dict[str, Any], Future] | None] = Queue()
         self._batch_thread: threading.Thread | None = None
@@ -135,11 +136,14 @@ class PolicyServer:
             self._stop_batching()
             # _stop_batching closes admission under the same lock as queue submission.
             self._policy_queue.put(None)
-            worker.join(timeout=SHUTDOWN_TIMEOUT_S)
-            if worker.is_alive():
+            # Bound only the active request. Once unload starts (including via a
+            # client request), keep the process alive until the worker finishes.
+            if self._cleanup_started.wait(SHUTDOWN_TIMEOUT_S):
+                worker.join()
+                if self._batch_thread is not None:
+                    self._batch_thread.join(timeout=SHUTDOWN_TIMEOUT_S)
+            else:
                 LOGGER.warning("Policy shutdown timed out; cleanup will follow the active request")
-            if self._batch_thread is not None:
-                self._batch_thread.join(timeout=SHUTDOWN_TIMEOUT_S)
             self.socket_path.unlink(missing_ok=True)
 
     def _serve_client(self, connection: socket.socket) -> None:
@@ -229,7 +233,10 @@ class PolicyServer:
                     self._on_policy_thread(self._handle_action_batch, pending)
                 except BaseException as exc:
                     # A worker failure must resolve every waiting connection.
-                    if self.state not in {PolicyState.CLOSED, PolicyState.UNLOADING}:
+                    if not isinstance(exc, ProtocolError) and self.state not in {
+                        PolicyState.CLOSED,
+                        PolicyState.UNLOADING,
+                    }:
                         self._mark_failed("act", exc)
                     for request, future in pending:
                         if not future.done():
@@ -427,6 +434,7 @@ class PolicyServer:
                     self._batch_queue.put(None)
 
     def _close_policy(self) -> None:
+        self._cleanup_started.set()
         self._stop_batching()
         if self.state in {PolicyState.UNLOADING, PolicyState.CLOSED}:
             return

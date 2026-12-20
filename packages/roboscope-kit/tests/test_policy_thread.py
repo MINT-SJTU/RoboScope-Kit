@@ -24,6 +24,7 @@ from roboscope_kit import (
     SessionContext,
     get_benchmark_spec,
 )
+from roboscope_kit.protocol import ProtocolError
 
 
 def _observation(i):
@@ -71,7 +72,9 @@ def _gate_first_pair(server, monkeypatch):
     return queued
 
 
-@pytest.mark.parametrize("coalesce, fail", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "coalesce, fail", [(False, None), (True, None), (True, RuntimeError), (True, ProtocolError)]
+)
 def test_policy_thread_across_connections(coalesce, fail, monkeypatch):
     calls = []
 
@@ -100,7 +103,7 @@ def test_policy_thread_across_connections(coalesce, fail, monkeypatch):
             record("batch")
             if fail:
                 assert len(observations) == 2
-                raise RuntimeError("two requests failed together")
+                raise fail("two requests failed together")
             return super().act_batch(observations)
 
         def end_episode(self, episode_id):
@@ -147,7 +150,10 @@ def test_policy_thread_across_connections(coalesce, fail, monkeypatch):
                     client.reset(EpisodeContext(episode_id=str(i), task_id="0"))
                 with ThreadPoolExecutor(max_workers=count) as pool:
                     list(pool.map(request, range(count)))
-                if fail:
+                if fail is ProtocolError:
+                    assert server.state is PolicyState.READY
+                    assert server._failure is None
+                elif fail:
                     assert server.state is PolicyState.FAILED
                 else:
                     for i in range(count):
@@ -225,7 +231,6 @@ def test_shutdown_finishes_active_requests_and_closes_connections(monkeypatch, c
     active = threading.Event()
     release = threading.Event()
     unloading = threading.Event()
-    finish = threading.Event()
     calls = []
 
     class BlockedPolicy(Policy):
@@ -251,7 +256,6 @@ def test_shutdown_finishes_active_requests_and_closes_connections(monkeypatch, c
         def unload(self):
             calls.append("unload")
             unloading.set()
-            assert finish.wait(10)
 
     _interrupt_listener(monkeypatch, interrupt)
     with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(5) as pool:
@@ -303,9 +307,62 @@ def test_shutdown_finishes_active_requests_and_closes_connections(monkeypatch, c
                 assert client._connection.recv(1) == b""
             finally:
                 release.set()
-                finish.set()
         if coalesce:
             server._batch_thread.join(3)
             assert not server._batch_thread.is_alive()
         assert calls[-1] == "unload"
         assert sorted(calls[:-1]) == (["0", "1"] if coalesce else ["0"])
+
+
+@pytest.mark.parametrize("client_unload", [False, True])
+def test_shutdown_waits_for_unload(monkeypatch, client_unload):
+    interrupt = threading.Event()
+    unloading = threading.Event()
+    finish = threading.Event()
+    calls = []
+
+    class SlowCleanup(Policy):
+        def load(self, context):
+            return PolicyCapabilities(
+                supported_benchmarks=(BenchmarkName.LIBERO.value,),
+                required_features=("language.instruction",),
+                supported_action_chunk_sizes=(1,),
+            )
+
+        def act(self, observation):
+            raise AssertionError("unexpected inference during shutdown")
+
+        def unload(self):
+            calls.append("started")
+            unloading.set()
+            assert finish.wait(5)
+            calls.append("finished")
+
+    _interrupt_listener(monkeypatch, interrupt)
+    with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(2) as pool:
+        path = Path(directory) / "p.sock"
+        server = PolicyServer(SlowCleanup(), path)
+        serving = pool.submit(server.serve)
+        client = PolicyClient(path, timeout_s=5)
+        client.wait_until_ready(5)
+        with client:
+            spec = get_benchmark_spec(BenchmarkName.LIBERO, "libero_goal")
+            client.load(SessionContext(session_id="s", checkpoint_path="/unused", benchmark=spec))
+            try:
+                if client_unload:
+                    pending = pool.submit(client.unload)
+                    assert unloading.wait(3)
+                interrupt.set()
+                assert unloading.wait(3)
+                # Outlast the accept poll and the shortened active-request timeout.
+                with pytest.raises(TimeoutError):
+                    serving.result(timeout=0.5)
+            finally:
+                finish.set()
+            with pytest.raises(OSError, match="listener interrupted"):
+                serving.result(timeout=3)
+            if client_unload:
+                pending.result(timeout=3)
+            assert calls == ["started", "finished"]
+            assert server.state is PolicyState.CLOSED
+            assert not path.exists()
