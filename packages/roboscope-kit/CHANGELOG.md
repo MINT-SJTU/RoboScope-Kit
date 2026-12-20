@@ -4,6 +4,8 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-20
+
 ### Added
 
 - LIBERO-Pro2.0 (`roboscope eval libero_pro_2`, protocol `libero-pro-2-v1`): the held-out test split of LIBERO-Pro2.0, 339 task-perturbation instances (BASE, 22 static and 20 runtime perturbations of eight held-out LIBERO tasks) in four suites (`libero_spatial`, `libero_object`, `libero_goal`, `libero_10`), 30 seeded episodes each from initial state 0. `benchmarks/libero_pro_2/build-runtime.sh` builds the pinned upstream commit with its checksummed Git LFS assets and checks every BDDL file against the task manifest; the worker reproduces one upstream evaluation session per episode and sends the Policy the instruction in force at every step. `--trace` and `--videos` are supported.
