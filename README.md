@@ -31,6 +31,7 @@ Each benchmark is wrapped once in an adapter around its own evaluator, so its ru
 
 ## News
 
+- **[2026/12]** ⚡ [RoboDojo](#robodojo) `--eval-mode fast` reaches **4.03×** speedup on VLA (`Simate_beta`) and **3.21×** on Agent / RUA ([PyRUA-Lean](examples/pyrua_lean/README.md) VLM replay); ready-made policies also include [HexaShell](examples/hexashell/README.md) and [Fast-RUA](examples/fast_rua/README.md).
 - **[2026/12]** 🤖 [LIBERO-Pro2.0](packages/roboscope-kit/LIBERO_EVALUATION_PROTOCOL.md#12-libero-pro20), [VLA-Arena](packages/roboscope-kit/VLA_ARENA_EVALUATION_PROTOCOL.md), and [LIBERO-Max](packages/roboscope-kit/LIBERO_MAX_EVALUATION_PROTOCOL.md) are supported!
 - **[2026/12]** 🎉 [v0.14.0](https://github.com/MINT-SJTU/RoboScope-Kit/releases/tag/v0.14.0) is released: live build/eval progress UI, concurrent resumable downloads, `--videos` for RoboTwin/RoboCasa, LIBERO native reset parity, RoboTwin mesh reuse, and `--autotune`.
 - **[2026/12]** 🤝 [StarVLA](https://github.com/starVLA/starVLA) integrated RoboScope Kit as an optional [fast-evaluation extension](https://github.com/starVLA/starVLA/tree/starVLA_dev/examples/modelExtensions/RoboScope-Kit) ([PR #526](https://github.com/starVLA/starVLA/pull/526)) for LIBERO, RoboTwin 2.0, CALVIN, and RoboDojo.
