@@ -23,11 +23,15 @@ step, so the gain is limited to the GPU time the native mode leaves idle.
   textures, render shapes, render bodies) with recorders. Task code, actor builders and the URDF loader run
   unchanged, physics is created as usual, and lights and cameras are recorded with the same random draws.
   Each episode's scene setup becomes an ordered event log that is sent to the service once; every
-  observation then sends only the poses of the recorded entities and the cameras. The evaluator runs with
-  `CUDA_VISIBLE_DEVICES` empty.
+  observation then sends only the poses of the recorded entities, the cameras, and the current ambient
+  and scene light colors (kept as `float32` to match SAPIEN's `RenderSystem`, so `demo_randomized`
+  `crazy_random_light` updates run upstream `Base_Task._update_render()` unchanged with identical RNG
+  draws and zero extra RPCs). The evaluator runs with `CUDA_VISIBLE_DEVICES` empty.
 - **Render services** (`roboscope_robotwin_render.py`). Each episode's events are replayed with the real
   classes into a new render-only scene on the service's one renderer, exactly as a native evaluator builds a
-  new scene per episode. The service renders the head and wrist cameras (the cameras the Policy reads; the
+  new scene per episode. Before each frame's `scene.update_render()`, the service applies the latest entity
+  and camera poses together with any changed ambient or scene light colors. The service renders the head and
+  wrist cameras (the cameras the Policy reads; the
   launcher's lean-camera and skip-unread patches select the same ones natively), returns RGB through shared
   memory, and clears SAPIEN's resource cache every five episodes per connected evaluator, as the native
   evaluator does per process.
@@ -52,10 +56,11 @@ In the installed `<install-dir>/benchmark-manifest.json`, set:
 }
 ```
 
-Central rendering supports `demo_clean` with qpos actions, a seed cache (formal runs always have one) and
-videos off. `demo_randomized` changes light colors during episodes, which the services do not replay; EE
-actions and runs without a seed cache need cuRobo on the GPU in the evaluator. Other combinations are
-rejected before the run starts. Service logs are written to `<output-dir>/render-services/`.
+Central rendering supports `demo_clean` and `demo_randomized` (including per-frame `crazy_random_light`
+updates) with qpos actions, a seed cache (formal runs always have one) and videos off. EE actions and runs
+without a seed cache need cuRobo on the GPU in the evaluator. Other combinations are rejected before the
+run starts. Existing runtimes need `roboscope build robotwin <install-dir>` to refresh
+`roboscope_robotwin_render.py`. Service logs are written to `<output-dir>/render-services/`.
 
 Autotune selects `K`/`g` for the configured mode. Use `--cuda-mps` with it: with only the services' renderers
 on the GPU, MPS lets Policy replicas overlap (+4–7%), while in native mode it added 0.9%.
@@ -81,6 +86,26 @@ and manifest (`defaults.negotiated_central_camera_sizes: true`). Older runtimes,
 cameras independently.
 
 ## Measurements
+
+### `demo_randomized` parity (2026-12-21)
+
+Same-machine 1-GPU strict A/B checks (RTX 4090, pinned RoboTwin `0fe7d15a` with verified
+`background_texture`, two render services per GPU) matched native on every outcome, terminal step, and
+per-request SHA-256 hash of all three RGB images, `state.joints`, and output action chunks:
+
+- Deterministic image-dependent hashing Policy: `5 × 12 = 60` episodes (`672` Policy requests, including
+  five `crazy_random_light=True` episodes from the frozen seed cache) and `50 × 1 = 50` episodes (`620`
+  requests across all 50 tasks), with zero OOM, Worker, or render-service errors.
+- OpenPI `pi0.5` Policy: `2 × 10 = 20` episodes (`200` requests, including two `crazy_random_light=True`
+  episodes); `central K8/G1` cut evaluation time by `1.31×` vs. `native K4/G1` (`196.75 → 149.93 s`,
+  steady `67.20 → 104.89 steps/s`) with comparable peak GPU memory (`23,430` vs. `23,450 MiB`).
+- A standalone 8× RTX 4090 central run across all `50 × 100 = 5,000` `demo_randomized` episodes
+  (`2,220,956` steps, `K=64 / G=8`, 16 render services, PyTorch-converted public RoboTwin 2.0 OpenPI
+  `pi0.5` checkpoint) completed all 5,000 episodes (including all 106 `crazy_random_light=True` episodes)
+  with flat peak GPU memory (`28,997–30,276 MiB` per GPU) and zero OOM, Worker, or render-service errors.
+
+These checks ran on a Python 3.12 RoboTwin runtime rather than `build-runtime.sh`'s CPython 3.8.20
+(`roboscope_robotwin_render.py` is verified against CPython 3.8 syntax).
 
 ### Negotiated camera sizes (2026-12-10)
 
@@ -190,7 +215,7 @@ from the start.
 
 ## Limitations
 
-- Multi-GPU runs and full 5,000-episode runs have not been measured.
+- Full 5,000-episode native-vs-central parity and multi-GPU speedup comparisons have not been measured.
 - A service failure interrupts every Worker connected to it; their tasks are requeued and rerun. Like any
   other Worker failure, a Worker restarts once; a second failure of the same Worker stops the run.
 - Results match native rendering on the same machine; RoboTwin rollouts on different machines are not

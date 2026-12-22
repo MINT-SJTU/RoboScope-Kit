@@ -644,7 +644,7 @@ With `"render_mode": "central"` in the RoboTwin manifest's `defaults`, RoboTwin 
 and two render services per GPU (`render_services_per_gpu`) ray-trace their observations, instead of every
 evaluator holding its own renderer on the GPU. The saved GPU memory fits more Workers and replicas; on one
 RTX 4090 with CUDA MPS, 500 `demo_clean` episodes ran 1.44× faster by evaluation time than native rendering
-with every outcome and terminal step unchanged. It supports `demo_clean` with qpos actions and videos off. See
+with every outcome and terminal step unchanged. It supports `demo_clean` and `demo_randomized` with qpos actions and videos off. See
 [RoboTwin central rendering](https://github.com/MINT-SJTU/RoboScope-Kit/blob/main/benchmarks/robotwin/CENTRAL_RENDER.md).
 
 ## LIBERO-Pro runtime options

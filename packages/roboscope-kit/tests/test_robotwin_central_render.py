@@ -132,7 +132,6 @@ def _wait_until(condition, timeout_s: float = 10.0) -> None:
         ({"render_mode": "remote"}, "native or central"),
         ({"render_services_per_gpu": 0}, "render_services_per_gpu"),
         ({"render_service_path": None}, "render_service_path"),
-        ({"suite": "demo_randomized"}, "demo_clean"),
         ({"video_mode": "all"}, "no videos"),
         ({"seed_cache_dir": None}, "seed cache"),
     ),
@@ -140,6 +139,22 @@ def _wait_until(condition, timeout_s: float = 10.0) -> None:
 def test_central_config_rejects_unsupported_settings(overrides: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         _config(**overrides)
+
+
+def test_central_config_accepts_demo_randomized(tmp_path: Path) -> None:
+    config = _config(suite="demo_randomized")
+    assert config.suite == "demo_randomized"
+    assert config.render_mode == "central"
+
+    with pytest.raises(ValueError, match="seed cache"):
+        _config(suite="demo_randomized", seed_cache_dir=None)
+    with pytest.raises(ValueError, match="no videos"):
+        _config(suite="demo_randomized", video_mode="all")
+
+    adapter = RoboTwinBenchmarkAdapter(config)
+    with pytest.raises(ValueError, match="qpos"):
+        adapter.worker_process(_context(tmp_path, representation="robotwin.ee-compact-quat-v1"))
+    assert adapter.render_services is None
 
 
 def test_native_config_needs_none_of_the_central_settings() -> None:
@@ -467,6 +482,297 @@ def test_state_digest_covers_entity_and_camera_poses(render_module) -> None:
     moved[1, 2] = 1e-3
     assert render_module.state_digest(moved, cameras) != digest
     assert render_module.state_digest(bodies, cameras[:2]) != digest
+
+
+def test_state_digest_covers_light_state(render_module) -> None:
+    bodies = np.zeros((2, 7), dtype=np.float32)
+    cameras = np.ones((3, 7), dtype=np.float32)
+    ambient = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+    lights = np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], dtype=np.float32)
+    base_no_lights = render_module.state_digest(bodies, cameras)
+    digest = render_module.state_digest(bodies, cameras, ambient, lights)
+
+    assert digest != base_no_lights
+    assert render_module.state_digest(bodies, cameras, ambient.copy(), lights.copy()) == digest
+    assert render_module.state_digest(bodies, cameras, ambient + np.float32(1e-3), lights) != digest
+    moved_lights = lights.copy()
+    moved_lights[1, 0] = np.float32(0.41)
+    assert render_module.state_digest(bodies, cameras, ambient, moved_lights) != digest
+    assert render_module.state_digest(bodies, cameras, ambient, lights[:1]) != digest
+
+
+def _fake_sapien_for_recorders():
+    class Pose:
+        def __init__(self, p=(0.0, 0.0, 0.0), q=(1.0, 0.0, 0.0, 0.0)) -> None:
+            self.p, self.q = np.asarray(p, dtype=np.float64), np.asarray(q, dtype=np.float64)
+
+    class Entity:
+        def add_component(self, component):
+            return self
+
+    class Scene:
+        def add_entity(self, entity):
+            return entity
+
+        def remove_entity(self, entity):
+            return None
+
+        def set_ambient_light(self, color):
+            return None
+
+        def add_directional_light(self, direction, color, shadow=False):
+            return None
+
+        def add_point_light(self, position, color, shadow=False):
+            return None
+
+        def add_spot_light(self, position, direction, inner_fov, outer_fov, color, shadow=False):
+            return None
+
+        def add_area_light_for_ray_tracing(self, pose, color, half_width, half_height):
+            return None
+
+        def update_render(self):
+            return None
+
+    sapien = types.ModuleType("sapien")
+    sapien.Pose = Pose
+    sapien.Entity = Entity
+    sapien.Scene = Scene
+    sapien.render = types.SimpleNamespace()
+    sapien.pysapien = types.SimpleNamespace(render=types.SimpleNamespace())
+    return sapien
+
+
+def test_recorded_lights_and_ambient_light_track_float32_updates(
+    render_module, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sapien = _fake_sapien_for_recorders()
+    monkeypatch.setitem(sys.modules, "sapien", sapien)
+    render_module.install_recorders()
+
+    scene = sapien.Scene()
+    initial_ambient, initial_colors = render_module.light_state(scene)
+    assert initial_ambient.dtype == np.float32 and initial_ambient.tolist() == [0.0, 0.0, 0.0]
+    assert initial_colors.shape == (0, 3) and initial_colors.dtype == np.float32
+
+    scene.set_ambient_light([0.5, 0.25, 0.75])
+    dl = scene.add_directional_light([0, 0.5, -1], [0.1, 0.2, 0.3], shadow=True)
+    pl = scene.add_point_light([1, 0, 1.8], color=[0.4, 0.5, 0.6], shadow=True)
+    sl = scene.add_spot_light([0, 0, 1], [0, 0, -1], 0.3, 0.6, [0.7, 0.8, 0.9])
+    al = scene.add_area_light_for_ray_tracing(sapien.Pose(), [0.2, 0.4, 0.6], 0.5, 0.5)
+
+    # Reading ambient_light returns a defensive float32 copy.
+    ambient_copy = scene.ambient_light
+    assert ambient_copy.dtype == np.float32
+    np.testing.assert_array_equal(ambient_copy, np.array([0.5, 0.25, 0.75], dtype=np.float32))
+    ambient_copy[0] = 0.0
+    assert scene.ambient_light[0] == np.float32(0.5)
+
+    # Setup events are frozen on send; subsequent light color updates stay local.
+    spec = render_module.scene_events(scene)
+    assert len(spec["events"]) == 5
+
+    dl.set_color([0.123456789, 0.2, 0.3])
+    pl.color = [0.987654321, 0.5, 0.6]
+    sl.set_color([0.0, 1.0, 0.0])
+    al.set_color([1.0, 0.0, 1.0])
+    scene.ambient_light = np.array([0.2, 0.3, 0.4], dtype=np.float64)
+    assert len(spec["events"]) == 5  # no extra setup events recorded after send
+
+    ambient, colors = render_module.light_state(scene)
+    np.testing.assert_array_equal(ambient, np.array([0.2, 0.3, 0.4], dtype=np.float32))
+    np.testing.assert_array_equal(dl.get_color(), np.array([0.123456789, 0.2, 0.3], dtype=np.float32))
+    np.testing.assert_array_equal(pl.color, np.array([0.987654321, 0.5, 0.6], dtype=np.float32))
+    assert colors.shape == (4, 3) and colors.dtype == np.float32
+    np.testing.assert_array_equal(colors[2], np.array([0.0, 1.0, 0.0], dtype=np.float32))
+    np.testing.assert_array_equal(colors[3], np.array([1.0, 0.0, 1.0], dtype=np.float32))
+
+    # Unsupported post-setup mutations and creating lights after send remain rejected.
+    with pytest.raises(RuntimeError, match="does not support changing a add_point_light"):
+        pl.set_pose(sapien.Pose())
+    with pytest.raises(RuntimeError, match="does not support add_point_light after scene setup"):
+        scene.add_point_light([0, 0, 1], [1, 1, 1])
+
+
+def test_crazy_random_light_update_matches_native_rng_and_ambient_walk(
+    render_module, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sapien = _fake_sapien_for_recorders()
+    monkeypatch.setitem(sys.modules, "sapien", sapien)
+    render_module.install_recorders()
+
+    class NativeLight:
+        def __init__(self, color) -> None:
+            self.color = np.asarray(color, dtype=np.float32).reshape(3)
+
+        def set_color(self, color) -> None:
+            self.color = np.asarray(color, dtype=np.float32).reshape(3)
+
+    class NativeScene:
+        def __init__(self) -> None:
+            self._ambient = np.zeros(3, dtype=np.float32)
+
+        @property
+        def ambient_light(self):
+            return self._ambient.copy()
+
+        def set_ambient_light(self, color) -> None:
+            self._ambient = np.asarray(color, dtype=np.float32).reshape(3)
+
+    def run_update_loop(scene, point_lights, direction_lights, seed):
+        np.random.seed(seed)
+        for _ in range(100):
+            for light in point_lights:
+                light.set_color([np.random.rand(), np.random.rand(), np.random.rand()])
+            for light in direction_lights:
+                light.set_color([np.random.rand(), np.random.rand(), np.random.rand()])
+            now_ambient_light = scene.ambient_light
+            now_ambient_light = np.clip(np.array(now_ambient_light) + np.random.rand(3) * 0.2 - 0.1, 0, 1)
+            scene.set_ambient_light(now_ambient_light)
+        return np.random.rand(4)
+
+    native_scene = NativeScene()
+    native_scene.set_ambient_light([0.5, 0.5, 0.5])
+    native_dir = [NativeLight([0.5, 0.5, 0.5])]
+    native_pts = [NativeLight([1, 1, 1]), NativeLight([1, 1, 1])]
+    native_tail = run_update_loop(native_scene, native_pts, native_dir, seed=100019)
+
+    cpu_scene = sapien.Scene()
+    cpu_scene.set_ambient_light([0.5, 0.5, 0.5])
+    cpu_dir = [cpu_scene.add_directional_light([0, 0.5, -1], [0.5, 0.5, 0.5], shadow=True)]
+    cpu_pts = [
+        cpu_scene.add_point_light([1, 0, 1.8], [1, 1, 1], shadow=True),
+        cpu_scene.add_point_light([-1, 0, 1.8], [1, 1, 1], shadow=True),
+    ]
+    render_module.scene_events(cpu_scene)
+    cpu_tail = run_update_loop(cpu_scene, cpu_pts, cpu_dir, seed=100019)
+
+    ambient, colors = render_module.light_state(cpu_scene)
+    np.testing.assert_array_equal(cpu_tail, native_tail)
+    np.testing.assert_array_equal(ambient, native_scene.ambient_light)
+    expected_colors = np.stack([native_dir[0].color, native_pts[0].color, native_pts[1].color])
+    np.testing.assert_array_equal(colors, expected_colors)
+
+
+def test_episode_scene_replays_per_frame_light_updates(
+    render_module, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events_log = []
+
+    class FakeLight:
+        def __init__(self, kind, color) -> None:
+            self.kind = kind
+            self.color = np.asarray(color, dtype=np.float32).reshape(3)
+            self.calls = []
+
+        def set_color(self, color) -> None:
+            arr = np.asarray(color, dtype=np.float32).reshape(3)
+            self.color = arr
+            self.calls.append(arr.copy())
+            events_log.append(("set_color", self.kind, arr.tolist()))
+
+    class FakeScene:
+        def __init__(self, systems) -> None:
+            self.ambient_calls = []
+            self.lights = []
+
+        def set_ambient_light(self, color) -> None:
+            arr = np.asarray(color, dtype=np.float32).reshape(3)
+            self.ambient_calls.append(arr.copy())
+            events_log.append(("set_ambient_light", arr.tolist()))
+
+        def add_directional_light(self, direction, color, shadow=False):
+            light = FakeLight("directional", color)
+            self.lights.append(light)
+            return light
+
+        def add_point_light(self, position, color, shadow=False):
+            light = FakeLight("point", color)
+            self.lights.append(light)
+            return light
+
+        def add_camera(self, name, **kwargs):
+            return SimpleNamespace(entity=SimpleNamespace(pose=None), **kwargs)
+
+        def update_render(self) -> None:
+            events_log.append(("update_render",))
+
+    class FakeCamera:
+        collect_wrist_camera = True
+
+        def __init__(self, **kwargs) -> None:
+            pass
+
+        def load_camera(self, scene) -> None:
+            self.left_camera = scene.add_camera("left_camera", width=320, height=240)
+            self.right_camera = scene.add_camera("right_camera", width=320, height=240)
+            self.static_camera_name = ["head_camera"]
+            self.static_camera_list = [scene.add_camera("head_camera", width=320, height=240)]
+
+        def update_picture(self) -> None:
+            events_log.append(("update_picture",))
+
+        def get_rgb(self):
+            img = np.zeros((240, 320, 3), dtype=np.uint8)
+            return {name: {"rgb": img} for name in ("head_camera", "left_camera", "right_camera")}
+
+        def get_config(self):
+            return dict.fromkeys(("head_camera", "left_camera", "right_camera"), {})
+
+    class Pose:
+        def __init__(self, p=(0.0, 0.0, 0.0), q=(1.0, 0.0, 0.0, 0.0)) -> None:
+            self.p, self.q = p, q
+
+    sapien = types.ModuleType("sapien")
+    sapien.Scene = FakeScene
+    sapien.Pose = Pose
+    sapien.render = SimpleNamespace(RenderSystem=object)
+    monkeypatch.setitem(sys.modules, "sapien", sapien)
+    camera_module = types.ModuleType("envs.camera.camera")
+    camera_module.Camera = FakeCamera
+    monkeypatch.setitem(sys.modules, "envs.camera.camera", camera_module)
+
+    spec = {
+        "events": [
+            {"kind": "set_ambient_light", "args": [[0.5, 0.5, 0.5]], "kwargs": {"__dict__": []}},
+            {"kind": "add_directional_light", "args": [[0, 0.5, -1], [0.2, 0.3, 0.4]],
+             "kwargs": {"__dict__": [["shadow", True]]}},
+            {"kind": "add_point_light", "args": [[1, 0, 1.8], [0.8, 0.9, 1.0]],
+             "kwargs": {"__dict__": [["shadow", True]]}},
+            {"kind": "cameras", "kwargs": {"__dict__": []}},
+        ]
+    }
+    ep_scene = render_module.EpisodeScene(spec, render_module.Realizer())
+    assert len(ep_scene.lights) == 2
+    events_log.clear()
+
+    empty_bodies = np.empty((0, 7), dtype=np.float32)
+    cam_poses = np.zeros((3, 7), dtype=np.float32)
+    init_ambient = np.array([0.5, 0.5, 0.5], dtype=np.float32)
+    init_colors = np.array([[0.2, 0.3, 0.4], [0.8, 0.9, 1.0]], dtype=np.float32)
+
+    # Unchanged colors issue zero redundant set_ambient_light / set_color calls.
+    ep_scene.render(empty_bodies, cam_poses, ambient_light=init_ambient, light_colors=init_colors)
+    assert events_log == [("update_render",), ("update_picture",)]
+
+    # Changed colors are applied before scene.update_render().
+    events_log.clear()
+    new_ambient = np.array([0.4, 0.5, 0.6], dtype=np.float32)
+    new_colors = np.array([[0.9, 0.8, 0.7], [0.8, 0.9, 1.0]], dtype=np.float32)
+    ep_scene.render(empty_bodies, cam_poses, ambient_light=new_ambient, light_colors=new_colors)
+    assert events_log == [
+        ("set_ambient_light", new_ambient.tolist()),
+        ("set_color", "directional", new_colors[0].tolist()),
+        ("update_render",),
+        ("update_picture",),
+    ]
+
+    with pytest.raises(RuntimeError, match="does not match the episode scene"):
+        ep_scene.render(empty_bodies, cam_poses, ambient_light=new_ambient, light_colors=new_colors[:1])
+
+    ep_scene.close()
+    assert ep_scene.lights == []
 
 
 # --------------------------------------------------------------------------- negotiated camera sizes
