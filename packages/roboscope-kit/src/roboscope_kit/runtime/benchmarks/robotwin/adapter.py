@@ -95,11 +95,10 @@ class RoboTwinRuntimeConfig:
                     "RoboTwin central rendering needs runtime.render_service_path and a positive "
                     "render_services_per_gpu"
                 )
-            if self.suite != "demo_clean" or self.seed_cache_dir is None or self.video_mode != "none":
-                # demo_randomized changes light colors during episodes, which the services do not replay;
-                # without a seed cache the expert path needs cuRobo on the GPU; videos read every camera.
+            if self.seed_cache_dir is None or self.video_mode != "none":
+                # Without a seed cache the expert path needs cuRobo on the GPU; videos read every camera.
                 raise ValueError(
-                    "RoboTwin central rendering supports demo_clean with a seed cache and no videos"
+                    "RoboTwin central rendering requires a seed cache and no videos"
                 )
 
 
