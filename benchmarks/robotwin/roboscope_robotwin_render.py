@@ -9,7 +9,7 @@ an OIDN denoiser on the GPU. With ``render_mode: central`` the evaluators run wi
   so task code, actor builders and the URDF loader run unchanged while physics is created as usual.
   Each episode's scene setup records an ordered event log (lights, every entity's render body and the
   camera setup), which is sent to the service once per episode; afterwards each observation sends only
-  the poses of the recorded entities and the cameras.
+  the poses of the recorded entities, the cameras, and the current ambient and scene light colors.
 * Service side (``python roboscope_robotwin_render.py --socket PATH``). It replays each episode's events
   with the real ``sapien.render`` classes into a new render-only scene on one shared renderer, exactly
   as a native evaluator builds a new scene per episode, renders the head and wrist cameras and returns
@@ -65,6 +65,24 @@ CAMERA_KWARGS = ("camera", "left_embodiment_config", "pcd_crop", "pcd_down_sampl
 UNSUPPORTED_DATA = (
     "depth", "pointcloud", "observer", "third_view", "mesh_segmentation", "actor_segmentation",
 )
+LIGHT_CREATION_KINDS = (
+    "add_directional_light", "add_point_light", "add_spot_light", "add_area_light_for_ray_tracing",
+)
+_LIGHT_COLOR_ARG_INDEX = {
+    "add_directional_light": 1,
+    "add_point_light": 1,
+    "add_spot_light": 4,
+    "add_area_light_for_ray_tracing": 1,
+}
+
+
+def _as_color(color):
+    return np.asarray(color, dtype=np.float32).reshape(3)
+
+
+def _extract_light_color(kind, args, kwargs):
+    color = kwargs["color"] if "color" in kwargs else args[_LIGHT_COLOR_ARG_INDEX[kind]]
+    return _as_color(color)
 
 
 # --------------------------------------------------------------------------- recorded visual events
@@ -133,6 +151,8 @@ class _Registry:
         self.events = []
         self.entities = []  # (entity, recorded render body) in scene-add order
         self.removed = set()  # indices of entities removed after the events were sent
+        self.ambient_light = np.zeros(3, dtype=np.float32)
+        self.light_colors = []  # float32 RGB per recorded light in creation order
         self.sent = False
 
 
@@ -145,8 +165,24 @@ def _registry(scene):
 
 
 class _RecordedLight:
-    def __init__(self, kind):
+    def __init__(self, kind, registry, index):
         self.kind = kind
+        self._registry = registry
+        self._index = index
+
+    @property
+    def color(self):
+        return self._registry.light_colors[self._index].copy()
+
+    @color.setter
+    def color(self, value):
+        self.set_color(value)
+
+    def get_color(self):
+        return self.color
+
+    def set_color(self, color):
+        self._registry.light_colors[self._index] = _as_color(color)
 
     def __getattr__(self, name):
         raise RuntimeError(f"central rendering does not support changing a {self.kind} after scene setup")
@@ -201,20 +237,35 @@ def install_recorders():
         registry.removed.update(indices)
         return fresh_remove_entity(self, entity)
 
+    def get_ambient_light(self):
+        return _registry(self).ambient_light.copy()
+
+    def set_ambient_light(self, color):
+        registry = _registry(self)
+        registry.ambient_light = _as_color(color)
+        if not registry.sent:
+            event = {"kind": "set_ambient_light", "args": encode([color]), "kwargs": encode({})}
+            registry.events.append(event)
+
     def light(kind):
         def record(self, *args, **kwargs):
+            registry = _registry(self)
+            if registry.sent:
+                raise RuntimeError(f"central rendering does not support {kind} after scene setup")
             event = {"kind": kind, "args": encode(list(args)), "kwargs": encode(dict(kwargs))}
-            _registry(self).events.append(event)
-            return _RecordedLight(kind)
+            registry.events.append(event)
+            index = len(registry.light_colors)
+            registry.light_colors.append(_extract_light_color(kind, args, kwargs))
+            return _RecordedLight(kind, registry, index)
 
         return record
 
     sapien.Entity.add_component = add_component
     sapien.Scene.add_entity = add_entity
     sapien.Scene.remove_entity = remove_entity
-    sapien.Scene.set_ambient_light = light("set_ambient_light")
-    lights = ("add_directional_light", "add_point_light", "add_spot_light", "add_area_light_for_ray_tracing")
-    for kind in lights:
+    sapien.Scene.set_ambient_light = set_ambient_light
+    sapien.Scene.ambient_light = property(get_ambient_light, set_ambient_light)
+    for kind in LIGHT_CREATION_KINDS:
         if hasattr(sapien.Scene, kind):
             setattr(sapien.Scene, kind, light(kind))
     sapien.Scene.update_render = lambda self: None
@@ -242,14 +293,30 @@ def entity_poses(scene):
     return poses
 
 
+def light_state(scene):
+    """Current ambient and scene light colors as float32 arrays matching SAPIEN's RenderSystem."""
+
+    registry = _registry(scene)
+    ambient = np.asarray(registry.ambient_light, dtype=np.float32).reshape(3).copy()
+    if registry.light_colors:
+        colors = np.stack(registry.light_colors).astype(np.float32, copy=False)
+    else:
+        colors = np.empty((0, 3), dtype=np.float32)
+    return ambient, colors
+
+
 def pack_pose(pose):
     return np.r_[pose.p, pose.q].astype(np.float32)
 
 
-def state_digest(body_poses, camera_poses):
+def state_digest(body_poses, camera_poses, ambient_light=None, light_colors=None):
     digest = hashlib.sha256()
     digest.update(np.ascontiguousarray(body_poses, dtype=np.float32).tobytes())
     digest.update(np.ascontiguousarray(camera_poses, dtype=np.float32).tobytes())
+    if ambient_light is not None:
+        digest.update(np.ascontiguousarray(ambient_light, dtype=np.float32).tobytes())
+    if light_colors is not None:
+        digest.update(np.ascontiguousarray(light_colors, dtype=np.float32).tobytes())
     return digest.hexdigest()
 
 
@@ -314,11 +381,13 @@ class RenderClient:
         self.images = np.ndarray(reply["shape"], dtype=np.uint8, buffer=self.memory.buf)
         return reply
 
-    def render(self, body_poses, camera_poses):
+    def render(self, body_poses, camera_poses, ambient_light=None, light_colors=None):
         self.frame += 1
-        digest = state_digest(body_poses, camera_poses)
+        digest = state_digest(body_poses, camera_poses, ambient_light, light_colors)
         reply = self._request({"kind": "render", "episode": self.episode, "frame": self.frame,
-                               "body_poses": body_poses, "camera_poses": camera_poses, "digest": digest},
+                               "body_poses": body_poses, "camera_poses": camera_poses,
+                               "ambient_light": ambient_light, "light_colors": light_colors,
+                               "digest": digest},
                               "rendered")
         if reply["episode"] != self.episode or reply["frame"] != self.frame or reply["digest"] != digest:
             raise RuntimeError("RoboTwin render service answered a different frame")
@@ -360,7 +429,13 @@ class RemoteCameras:
                 self.poses[self.names.index(name)] = pack_pose(pose)
 
     def update_picture(self):
-        self.images, self.config = self.client.render(entity_poses(self.task.scene), self.poses.copy())
+        ambient_light, light_colors = light_state(self.task.scene)
+        self.images, self.config = self.client.render(
+            entity_poses(self.task.scene),
+            self.poses.copy(),
+            ambient_light=ambient_light,
+            light_colors=light_colors,
+        )
 
     def get_rgb(self):
         if self.images is None:
@@ -498,13 +573,6 @@ def install_worker(robotwin_root, address, camera_sizes=None):
         _registry(self.scene).events.append(event)
         self.scene.step()
 
-    def update_render(self):
-        if self.crazy_random_light:
-            raise RuntimeError("central rendering does not support per-frame light changes")
-        self.cameras.update_wrist_camera(
-            self.robot.left_camera.get_pose(), self.robot.right_camera.get_pose()
-        )
-
     def close_env(self, clear_cache=False):
         # The service owns every GPU resource and clears its cache itself.
         _PENDING_BODIES.clear()
@@ -526,7 +594,6 @@ def install_worker(robotwin_root, address, camera_sizes=None):
 
     Base_Task.setup_scene = setup_scene
     Base_Task.load_camera = load_camera
-    Base_Task._update_render = update_render
     Base_Task.close_env = close_env
     Base_Task._init_task_env_ = init_task_env
 
@@ -616,6 +683,9 @@ class EpisodeScene:
 
         self.scene = sapien.Scene([sapien.render.RenderSystem()])
         self.entities = []
+        self.lights = []
+        self._ambient_light = np.zeros(3, dtype=np.float32)
+        self._light_colors = []
         cameras = None
         for event in spec["events"]:
             kind = event["kind"]
@@ -629,7 +699,15 @@ class EpisodeScene:
                 cameras = Camera(**realizer.decode(event["kwargs"]))
                 cameras.load_camera(_LeanCameraScene(self.scene, event.get("sizes")))
             else:
-                getattr(self.scene, kind)(*realizer.decode(event["args"]), **realizer.decode(event["kwargs"]))
+                args = realizer.decode(event["args"])
+                kwargs = realizer.decode(event["kwargs"])
+                result = getattr(self.scene, kind)(*args, **kwargs)
+                if kind == "set_ambient_light":
+                    color = args[0] if args else kwargs["color"]
+                    self._ambient_light = _as_color(color)
+                elif kind in LIGHT_CREATION_KINDS:
+                    self.lights.append(result)
+                    self._light_colors.append(_extract_light_color(kind, args, kwargs))
         if cameras is None:
             raise RuntimeError("the recorded scene never loaded its cameras")
         # The front camera exists, as in the native scene, but is not rendered (see the launcher's
@@ -652,15 +730,28 @@ class EpisodeScene:
             raise RuntimeError(f"central rendering needs one image size for all cameras; got {sorted(sizes)}")
         self.image_shape = (len(self.camera_names), *sizes.pop(), 3)
 
-    def render(self, body_poses, camera_poses):
+    def render(self, body_poses, camera_poses, ambient_light=None, light_colors=None):
         import sapien
 
         if len(body_poses) != len(self.entities) or len(camera_poses) != len(self.camera_entities):
+            raise RuntimeError("render request does not match the episode scene")
+        if light_colors is not None and len(light_colors) != len(self.lights):
             raise RuntimeError("render request does not match the episode scene")
         for entity, pose in zip(self.entities, body_poses):
             entity.pose = sapien.Pose(pose[:3], pose[3:])
         for entity, pose in zip(self.camera_entities, camera_poses):
             entity.pose = sapien.Pose(pose[:3], pose[3:])
+        if ambient_light is not None:
+            ambient = _as_color(ambient_light)
+            if not np.array_equal(ambient, self._ambient_light):
+                self.scene.set_ambient_light(ambient)
+                self._ambient_light = ambient.copy()
+        if light_colors is not None:
+            for index, (light, color) in enumerate(zip(self.lights, light_colors)):
+                color_f32 = _as_color(color)
+                if not np.array_equal(color_f32, self._light_colors[index]):
+                    light.set_color(color_f32)
+                    self._light_colors[index] = color_f32.copy()
         self.scene.update_render()
         self.cameras.update_picture()
         images = {name: value["rgb"] for name, value in self.cameras.get_rgb().items()}
@@ -668,6 +759,8 @@ class EpisodeScene:
 
     def close(self):
         self.entities.clear()
+        self.lights.clear()
+        self._light_colors.clear()
         self.camera_entities.clear()
         self.cameras = None
         self.scene = None
@@ -768,10 +861,20 @@ def serve(address, parent_pid):
             expected = (state.episode, state.frame + 1)
             if state.scene is None or (message["episode"], message["frame"]) != expected:
                 raise RuntimeError("out-of-order render request")
-            if state_digest(message["body_poses"], message["camera_poses"]) != message["digest"]:
+            ambient_light = message.get("ambient_light")
+            light_colors = message.get("light_colors")
+            if (
+                state_digest(message["body_poses"], message["camera_poses"], ambient_light, light_colors)
+                != message["digest"]
+            ):
                 raise RuntimeError("render request digest mismatch")
             began = time.perf_counter()
-            images, config = state.scene.render(message["body_poses"], message["camera_poses"])
+            images, config = state.scene.render(
+                message["body_poses"],
+                message["camera_poses"],
+                ambient_light=ambient_light,
+                light_colors=light_colors,
+            )
             for index, name in enumerate(state.scene.camera_names):
                 state.images[index] = images[name]
             state.frame = message["frame"]

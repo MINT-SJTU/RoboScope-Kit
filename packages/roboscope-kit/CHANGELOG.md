@@ -4,6 +4,10 @@ Platform-only release notes from earlier versions are omitted; other changes rel
 
 ## Unreleased
 
+### Added
+
+- RoboTwin central rendering (`render_mode: central`) now supports `demo_randomized`, including per-frame `crazy_random_light` updates (tracked in `float32` on CPU workers with upstream `Base_Task._update_render()` RNG parity, included in `render` requests and `state_digest`, and replayed by render services before `scene.update_render()`). Keeps the existing qpos, seed-cache, and no-video requirements. Rebuild existing runtimes to update `roboscope_robotwin_render.py`.
+
 ## 0.15.0 - 2026-12-20
 
 ### Added
