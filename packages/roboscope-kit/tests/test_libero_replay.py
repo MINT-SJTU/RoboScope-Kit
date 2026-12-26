@@ -138,12 +138,14 @@ class _StubPolicy:
         self.inference_wait_s = 0.0
         self.encoding = "json"
         self.reset_calls = 0
+        self.reset_contexts: list[object] = []
         self.step_calls = 0
         self.end_calls = 0
         self.actions = np.empty((0, 7), dtype=np.float32)
 
-    def reset(self, _context: object) -> None:
+    def reset(self, context: object) -> None:
         self.reset_calls += 1
+        self.reset_contexts.append(context)
 
     def step(self, _obs: dict, _desc: str, _step: int) -> np.ndarray:
         self.step_calls += 1
@@ -204,6 +206,7 @@ def test_default_eval_work_items_and_records_stay_free_of_diagnostic_fields(
     assert "diagnostic_reasons" not in result.metadata
     assert "no_render" not in result.metadata
     assert result.records[0].metadata == {"task_id": 0, "episode_index": 0}
+    assert [ctx.episode_id for ctx in policy.reset_contexts] == ["task-0000-episode-0000"]
     assert np.array_equal(env.loaded_states[0], suite_states[0])
     # Official aggregation accepts untouched default results.
     official = adapter.aggregate([result])
@@ -459,6 +462,7 @@ def test_worker_custom_init_state_with_policy_and_reset_zero_alignment(
     # Second custom-state item aligned reset history back to 0 (rebuilding env since history=None).
     assert len(created) == 2
     assert policy.reset_calls == 2
+    assert [ctx.episode_id for ctx in policy.reset_contexts] == ["custom-0", "custom-1"]
     assert policy.step_calls == 4
     assert policy.end_calls == 2
 
@@ -796,6 +800,48 @@ def test_cli_replay_dry_run_and_validation_without_gpu_or_policy(
     )
     assert code == cli.EXIT_USAGE
     assert "--no-render cannot be combined with --videos" in capsys.readouterr().err
+
+    # Passing --policy/--checkpoint against an all-tape manifest (even without --no-render)
+    # is refused so no unused Policy server pool is launched.
+    dummy_policy = tmp_path / "dummy_policy.py"
+    dummy_policy.write_text("# dummy\n", encoding="utf-8")
+    dummy_ckpt = tmp_path / "ckpt"
+    dummy_ckpt.mkdir()
+    code = cli.main(
+        [
+            "replay",
+            "libero",
+            "libero_spatial",
+            "--replay-manifest",
+            str(replay_manifest),
+            "--runtime",
+            str(runtime),
+            "--policy",
+            str(dummy_policy),
+            "--checkpoint",
+            str(dummy_ckpt),
+        ]
+    )
+    assert code == cli.EXIT_USAGE
+    assert "action_tape" in capsys.readouterr().err
+
+
+def test_run_libero_replay_rejects_unused_policy_for_all_tape_manifest(tmp_path: Path) -> None:
+    from roboscope_kit.runtime.benchmark.manifest import load_benchmark_manifest
+    from roboscope_kit.runtime.benchmarks.libero.replay import run_libero_replay
+
+    runtime = _make_runtime(tmp_path / "rt")
+    manifest = load_benchmark_manifest(runtime / "benchmark-manifest.json")
+    replay_manifest = load_replay_manifest(_make_replay_manifest(tmp_path), num_tasks=10)
+    with pytest.raises(ValueError, match="action_tape"):
+        run_libero_replay(
+            manifest=manifest,
+            suite="libero_spatial",
+            replay_manifest=replay_manifest,
+            output_dir=tmp_path / "out",
+            policy=object(),  # type: ignore[arg-type]
+            checkpoint_path=tmp_path,
+        )
 
 
 def test_cli_replay_executes_and_reports_diagnostic_json_summary(

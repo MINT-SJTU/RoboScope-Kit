@@ -403,11 +403,17 @@ Supported diagnostic controls (all opt-in):
   suite's 50 evaluation states.
 - **Per-item `settle_steps` and `max_steps`**: override the worker defaults per item, including
   `settle_steps: 0` to start immediately from the supplied initial state without dummy settle actions.
+  Note that LIBERO's `OffScreenRenderEnv` and `ControlEnv` default to an internal environment
+  `horizon` of `1000` steps; items with `settle_steps + max_steps > 1000` terminate early at
+  LIBERO's 1000-step environment horizon (default `roboscope eval` environment construction is
+  unchanged).
 - **Policy-free action tape (`action_tape`)**: `path` (`.npy`, `.npz`, or `.hdf5`/`.h5` with `key`)
   and required `sha256`. Actions must be finite `float32` or `float64` with shape `(N, 7)` (or
   `(7,)`) and preserve their exact dtype through `env.step(...)`. When every item supplies an
-  `action_tape`, `--policy` and `--checkpoint` are not required and no Policy process is started.
-  Items without an `action_tape` run against `--policy` and `--checkpoint` as usual.
+  `action_tape`, `--policy` and `--checkpoint` must be omitted (passing them is refused so no
+  unused Policy replica is launched). Items without an `action_tape` run against `--policy` and
+  `--checkpoint` as usual; when an item sets a custom `record_id`, that `record_id` is forwarded as
+  `EpisodeContext.episode_id` so multiple custom-state items for the same task do not collide.
 - **Headless no-render mode (`--no-render`)**: creates LIBERO's `ControlEnv` with
   `use_camera_obs=False, has_renderer=False, has_offscreen_renderer=False` and disables MuJoCo
   OpenGL initialization (`MUJOCO_GL=disabled`), running action-tape replay on CPU without a GPU or

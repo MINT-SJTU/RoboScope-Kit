@@ -918,6 +918,11 @@ def run_libero_replay(
         raise ValueError(
             "replay manifest contains items without action_tape; supply --policy and --checkpoint"
         )
+    if not replay_manifest.requires_policy and (policy is not None or checkpoint_path is not None):
+        raise ValueError(
+            "every item in the replay manifest supplies an action_tape; "
+            "omit policy and checkpoint_path"
+        )
     if (policy is None) != (checkpoint_path is None):
         raise ValueError("--policy and --checkpoint must be given together")
     if no_render and policy is not None:

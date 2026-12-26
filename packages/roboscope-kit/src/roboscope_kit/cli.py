@@ -1229,6 +1229,11 @@ def plan_replay(args: argparse.Namespace, now: datetime | None = None) -> Replay
         raise UsageError(
             "replay manifest contains items without action_tape; supply --policy and --checkpoint"
         )
+    if not replay_manifest.requires_policy and (args.policy is not None or args.checkpoint is not None):
+        raise UsageError(
+            "every item in the replay manifest supplies an action_tape; "
+            "omit --policy and --checkpoint"
+        )
 
     policy_config_path: Path | None = None
     policy = None

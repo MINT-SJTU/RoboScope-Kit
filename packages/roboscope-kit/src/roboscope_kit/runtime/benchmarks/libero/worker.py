@@ -625,10 +625,15 @@ def run_episode(
     action_tape: np.ndarray | None = None,
     no_render: bool = False,
     final_state_out: dict[str, Any] | None = None,
+    episode_id: str | None = None,
 ) -> tuple[bool, int, float, list[np.ndarray]]:
     if action_tape is None and policy is None:
         raise ValueError("LIBERO worker requires a Policy or an action_tape")
-    episode_id = f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
+    resolved_episode_id = (
+        episode_id
+        if episode_id is not None
+        else f"task-{runtime.task_id:04d}-episode-{episode_index:04d}"
+    )
     if init_state is None:
         replayed_resets, reset_replay_s, restored = align_reset_history(runtime, episode_index)
         if replay_counters is not None:
@@ -648,7 +653,7 @@ def run_episode(
         assert policy is not None
         policy.reset(
             EpisodeContext(
-                episode_id=episode_id,
+                episode_id=resolved_episode_id,
                 task_id=str(runtime.task_id),
                 metadata={"episode_index": episode_index, "instruction": runtime.task_description},
             )
@@ -946,6 +951,7 @@ def run_chunk(
                 action_tape=action_tape_array,
                 no_render=no_render,
                 final_state_out=final_state,
+                episode_id=custom_record_id,
             )
             for name, value in replay.items():
                 replay_totals[name] += value
