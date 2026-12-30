@@ -723,21 +723,74 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Serve PEAR and TurboRUA checkpoints on LIBERO suites via RoboScope Kit"
     )
-    parser.add_argument("--api-base", default="http://127.0.0.1:8000/v1")
-    parser.add_argument("--model", default="Qwen3.5-4B-TurboRUA-RL")
-    parser.add_argument("--api-key", default="")
-    parser.add_argument("--api-key-file", default="")
-    parser.add_argument("--policy-name", default="pear")
-    parser.add_argument("--output-dir", default=str(Path.home() / ".roboscope" / "pear-runs"))
-    parser.add_argument("--image-size", type=int, default=512)
-    parser.add_argument("--image-format", choices=("png", "jpeg"), default="png")
-    parser.add_argument("--jpeg-quality", type=int, default=90)
-    parser.add_argument("--temperature", type=float, default=0.6)
-    parser.add_argument("--top-p", type=float, default=0.95)
-    parser.add_argument("--max-tokens", type=int, default=16384)
-    parser.add_argument("--max-turns", type=int, default=40)
-    parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--reasoning-effort", default="")
+    parser.add_argument(
+        "--api-base",
+        default="http://127.0.0.1:8000/v1",
+        help="Base URL of the OpenAI-compatible server, without /chat/completions (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--model",
+        default="Qwen3.5-4B-TurboRUA-RL",
+        help="Model name sent to the server (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--api-key", default="", help="API key sent to the server; takes precedence over --api-key-file."
+    )
+    parser.add_argument(
+        "--api-key-file", default="", help="File to read the API key from when --api-key is not set."
+    )
+    parser.add_argument(
+        "--policy-name", default="pear", help="Policy name reported to the Kit (default: %(default)s)."
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=str(Path.home() / ".roboscope" / "pear-runs"),
+        help="Directory for the per-episode profile_ep_*.json summaries (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--image-size",
+        type=int,
+        default=512,
+        help="Preferred width and height of both camera images, in pixels (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--image-format",
+        choices=("png", "jpeg"),
+        default="png",
+        help="Encoding of the camera images sent to the model (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--jpeg-quality",
+        type=int,
+        default=90,
+        help="JPEG quality, used only with --image-format jpeg (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--temperature", type=float, default=0.6, help="Sampling temperature (default: %(default)s)."
+    )
+    parser.add_argument(
+        "--top-p", type=float, default=0.95, help="Nucleus sampling probability (default: %(default)s)."
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=16384,
+        help="Maximum tokens the model may generate per turn, including thinking (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--max-turns", type=int, default=40, help="Maximum model turns per episode (default: %(default)s)."
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Base sampling seed, offset per episode and turn; by default no seed is sent.",
+    )
+    parser.add_argument(
+        "--reasoning-effort",
+        default="",
+        help="Value passed as reasoning_effort via chat_template_kwargs; not sent when empty.",
+    )
     parser.add_argument(
         "--enable-thinking",
         action=argparse.BooleanOptionalAction,
@@ -762,22 +815,47 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=0,
         help="TurboRUA sliding context compaction trigger (0 disables compaction; paper uses 20).",
     )
-    parser.add_argument("--context-keep-first", type=int, default=1)
-    parser.add_argument("--context-keep-recent", type=int, default=3)
+    parser.add_argument(
+        "--context-keep-first",
+        type=int,
+        default=1,
+        help="Number of earliest turns kept in full when context is compacted (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--context-keep-recent",
+        type=int,
+        default=3,
+        help="Number of latest turns kept in full when context is compacted (default: %(default)s).",
+    )
     parser.add_argument(
         "--context-compact-evicted",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Retain text-only state/action summaries for evicted middle turns.",
     )
-    parser.add_argument("--context-max-milestones", type=int, default=4)
+    parser.add_argument(
+        "--context-max-milestones",
+        type=int,
+        default=4,
+        help="Maximum milestone turns (grasp, release, slip, yaw turn) kept in full (default: %(default)s).",
+    )
     parser.add_argument(
         "--script",
         default="",
         help="Optional JSON file of deterministic PEAR/TurboRUA actions for simulator profiling.",
     )
-    parser.add_argument("--request-timeout-s", type=float, default=300.0)
-    parser.add_argument("--poll-s", type=float, default=5.0)
+    parser.add_argument(
+        "--request-timeout-s",
+        type=float,
+        default=300.0,
+        help="Seconds to wait for the server to respond before a model request fails (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--poll-s",
+        type=float,
+        default=5.0,
+        help="Seconds to wait for the next action before telling the Kit to wait (default: %(default)s).",
+    )
     parser.add_argument(
         "--observe-on-demand",
         action=argparse.BooleanOptionalAction,
