@@ -197,6 +197,15 @@ VLA track (`Simate_beta`, 126 episodes across 42 `arx_x5` tasks × 3 layouts; `s
 | --- | --- | ---: | ---: | ---: | :---: |
 | [Diffusion Policy](https://huggingface.co/robocasa/robocasa365_checkpoints) | `K4/G2`, CUDA MPS | 163.5 min (Kit, unopt.) | **80.8 min** | **2.02×** (93.2 vs. 46.1 steps/s) | [📊](docs/results.md#robocasa365) |
 
+#### Comparing with the full evaluation
+
+[![Full RoboCasa365 protocol, 2,500 episodes. View the published Diffusion Policy result.](https://img.shields.io/badge/RoboCasa365%20%C2%B7%20full%20suite-2%2C500%20episodes-2C6660)](https://physicalysis.com/rankings/manipulation/kitchens?maker=columbia#chart "View the results on Physicalysis")
+
+The [timing example](examples/robocasa365_diffusion/README.md) uses `--episodes 5` per task, or 250 episodes.
+For all 2,500 episodes, use `target50` with `--episodes 50` and check `full_suite` in the [run results](packages/roboscope-kit/docs/robocasa365-protocol.md#frozen-workload).
+
+The [published Diffusion Policy result](https://robocasa.ai/leaderboard.html) used RoboCasa 1.0.0. Kit runs 1.0.1, so matching the episode count still leaves a version difference.
+
 ### ManiSkill
 
 1,100 episodes (11 official tasks) on one RTX 4090, matching all native records:
